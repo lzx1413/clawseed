@@ -130,6 +130,18 @@ class SessionHistoryTest {
         val unused = SessionSummary("unused", name = "Unused draft")
         assertEquals(listOf(sent), groupSessionsByPersona(listOf(unused, sent), "").single().sessions)
     }
+
+    @Test fun taskSessionsHaveTheirOwnGroupAndCanBeSearchedByTaskName() {
+        val taskSession = SessionSummary("task-session", persona = "Research", messageCount = 1)
+        val regular = SessionSummary("regular", persona = "Research", messageCount = 1)
+        val history = buildSessionHistory(
+            listOf(taskSession, regular), "morning",
+            taskSessions = mapOf("task-session" to ("task:morning" to "Morning briefing")),
+        )
+        assertEquals(listOf("task-session"), history.groups.single().sessions.map { it.id })
+        assertEquals("Morning briefing", history.groups.single().label)
+        assertEquals("task:morning", history.groups.single().key)
+    }
     @Test fun personaDeletionIncludesPinsSearchHiddenAndEmptySessionsButNotOtherPersonas() {
         val sessions = listOf(
             SessionSummary("pin", persona = "Research", messageCount = 1),

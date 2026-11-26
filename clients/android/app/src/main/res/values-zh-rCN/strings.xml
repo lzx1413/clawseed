@@ -804,4 +804,17 @@
     <string name="drawer_bulk_includes_current">选中项包含当前会话。</string>
 <string name="settings_proot_runtime_phase_verify">正在校验内置运行环境…</string>
 <string name="settings_proot_runtime_phase_check">正在检查 Node.js、Python 及子进程…</string>
+    <string name="task_mode_new">每次新会话</string>
+    <string name="task_mode_dedicated">任务专属会话</string>
+    <string name="task_mode_existing">续接指定聊天</string>
+    <string name="task_persona">执行分身</string>
+    <string name="task_pending_binding">等待会话绑定</string>
+    <string name="task_runs">运行记录</string>
+    <string name="task_binding_missing">所选聊天或分身已删除，或绑定已变更。请编辑任务后继续。</string>
+    <string name="task_unconfirmed">结果待确认</string>
+    <string name="task_missed">已错过计划时间</string>
+    <string name="task_source">定时任务</string>
+    <string name="task_skipped">已跳过重叠运行</string>
+    <string name="task_mode_label">会话模式</string>
+    <string name="task_existing_requires_chat">续接指定聊天需要先选择一个聊天。</string>
 </resources>

@@ -47,7 +47,15 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
     fun updateTask(taskId: String, updated: ScheduledTask) {
         viewModelScope.launch {
             ScheduledTaskManager.cancelAlarm(getApplication(), taskId)
-            store.updateTaskById(taskId) { updated.copy(id = taskId) }
+            store.updateTaskById(taskId) { current ->
+                current.copy(name = updated.name, message = updated.message, hour = updated.hour,
+                    minute = updated.minute, repeat = updated.repeat, repeatDays = updated.repeatDays,
+                    persona = updated.persona, sessionMode = updated.sessionMode,
+                    sessionId = if (current.sessionMode == updated.sessionMode &&
+                        updated.sessionMode == dev.clawseed.demo.scheduled.TaskSessionMode.DEDICATED &&
+                        current.persona == updated.persona) current.sessionId else updated.sessionId,
+                    nextTriggerAt = null)
+            }
             val task = store.tasksAsList().find { it.id == taskId }
             if (task != null && task.enabled) {
                 ScheduledTaskManager.scheduleAlarm(getApplication(), task)
@@ -57,7 +65,7 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
 
     fun toggleTask(taskId: String, enabled: Boolean) {
         viewModelScope.launch {
-            store.updateTaskById(taskId) { it.copy(enabled = enabled) }
+            store.updateTaskById(taskId) { it.copy(enabled = enabled, nextTriggerAt = null) }
             val task = store.tasksAsList().find { it.id == taskId }
             if (task != null) {
                 if (task.enabled) {

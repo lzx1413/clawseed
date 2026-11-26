@@ -84,6 +84,8 @@ import dev.clawseed.demo.ui.settings.UpdateCheckResult
 import dev.clawseed.demo.ui.settings.SettingsViewModel
 import dev.clawseed.sdk.core.model.PersonaInfo
 import dev.clawseed.sdk.core.model.SessionSummary
+import dev.clawseed.demo.scheduled.ScheduledTaskStore
+import dev.clawseed.demo.scheduled.isAi
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -103,10 +105,20 @@ fun SessionDrawer(
     viewModel: SessionsViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val taskDefinitions by ScheduledTaskStore(LocalContext.current).tasks.collectAsState(initial = emptyList())
+    val taskSessions = remember(taskDefinitions) {
+        taskDefinitions
+            .filter { it.isAi && it.sessionMode in setOf(
+                dev.clawseed.demo.scheduled.TaskSessionMode.DEDICATED,
+                dev.clawseed.demo.scheduled.TaskSessionMode.NEW,
+            ) }
+            .flatMap { task -> task.sessionIds.map { sessionId -> sessionId to ("task:${task.id}" to task.name) } }
+            .toMap()
+    }
     var showAbout by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    val history = remember(uiState.sessions, query, uiState.pinnedSessionIds) {
-        buildSessionHistory(uiState.sessions, query, uiState.pinnedSessionIds)
+    val history = remember(uiState.sessions, query, uiState.pinnedSessionIds, taskSessions) {
+        buildSessionHistory(uiState.sessions, query, uiState.pinnedSessionIds, taskSessions)
     }
     val groups = history.groups
     var deletionRequest by remember { mutableStateOf<PersonaDeletionRequest?>(null) }
@@ -332,14 +344,20 @@ fun SessionDrawer(
                             else groupKey !in uiState.collapsedPersonaKeys
                             item(key = "persona:$groupKey", contentType = "persona") {
                                 PersonaGroupHeader(
-                                    persona = group.persona,
+                                    persona = group.label,
+                                    isTaskGroup = group.taskId != null,
                                     personaVisuals = uiState.personaVisuals,
                                     expanded = expanded,
                                     sessionCount = group.sessions.size + group.pinnedCount,
                                     actionsEnabled = !deleting && !selectionMode,
                                     onDeleteAll = {
                                         deletionRequest = PersonaDeletionRequest(
-                                            group.persona, personaSessionIds(uiState.sessions, group.persona),
+                                            group.label ?: stringResource(R.string.drawer_default_persona),
+                                            if (group.taskId != null) {
+                                                taskSessions.filterValues { it.first == "task:${group.taskId}" }.keys.toList()
+                                            } else {
+                                                personaSessionIds(uiState.sessions, group.persona)
+                                            },
                                         )
                                     },
                                     onClick = {
@@ -408,6 +426,7 @@ fun SessionDrawer(
 @Composable
 private fun PersonaGroupHeader(
     persona: String?,
+    isTaskGroup: Boolean = false,
     personaVisuals: Map<String, PersonaInfo>,
     expanded: Boolean,
     sessionCount: Int,
@@ -427,7 +446,7 @@ private fun PersonaGroupHeader(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (persona != null) {
+        if (persona != null && !isTaskGroup) {
             PersonaDot(
                 persona,
                 Modifier.size(24.dp),

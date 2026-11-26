@@ -10,9 +10,12 @@ internal data class SessionPersonaGroup(
     val persona: String?,
     val sessions: List<SessionSummary>,
     val pinnedCount: Int = 0,
+    val taskId: String? = null,
+    val taskName: String? = null,
 ) {
     // Prefix named personas so a real name cannot collide with the default group.
-    val key: String get() = persona?.let { "persona:$it" } ?: "default"
+    val key: String get() = taskId?.let { "task:$it" } ?: persona?.let { "persona:$it" } ?: "default"
+    val label: String? get() = taskName ?: persona
 }
 
 internal data class SessionHistory(
@@ -26,9 +29,10 @@ internal fun sessionPersona(session: SessionSummary): String? = session.persona?
 internal fun personaSessionIds(sessions: List<SessionSummary>, persona: String?): List<String> =
     sessions.filter { sessionPersona(it) == persona?.takeIf(String::isNotBlank) }.map { it.id }.distinct()
 
-private fun matchesSession(session: SessionSummary, term: String): Boolean {
+private fun matchesSession(session: SessionSummary, term: String, taskName: String? = null): Boolean {
     return session.messageCount > 0 && (term.isEmpty() || session.name.orEmpty().contains(term, ignoreCase = true) ||
-        session.persona.orEmpty().contains(term, ignoreCase = true) || session.id.contains(term, ignoreCase = true))
+        session.persona.orEmpty().contains(term, ignoreCase = true) || session.id.contains(term, ignoreCase = true) ||
+        taskName.orEmpty().contains(term, ignoreCase = true))
 }
 
 private fun sessionActivityMillis(session: SessionSummary): Long =
@@ -39,10 +43,11 @@ internal fun buildSessionHistory(
     sessions: List<SessionSummary>,
     query: String,
     pinnedSessionIds: Set<String> = emptySet(),
+    taskSessions: Map<String, Pair<String, String>> = emptyMap(),
 ): SessionHistory {
     val term = query.trim()
     val sorted = sessions.asSequence()
-        .filter { matchesSession(it, term) }
+        .filter { matchesSession(it, term, taskSessions[it.id]?.second) }
         .map { it to sessionActivityMillis(it) }
         .sortedWith(
             compareByDescending<Pair<SessionSummary, Long>> { it.second }
@@ -52,12 +57,16 @@ internal fun buildSessionHistory(
         .toList()
     return SessionHistory(
         pinned = sorted.filter { it.id in pinnedSessionIds },
-        groups = sorted.groupBy(::sessionPersona).map { (persona, entries) ->
+        groups = sorted.groupBy { taskSessions[it.id]?.first ?: "persona:${sessionPersona(it) ?: "default"}" }.map { (groupKey, entries) ->
+            val task = entries.firstNotNullOfOrNull { taskSessions[it.id] }
+            val persona = if (task == null) sessionPersona(entries.first()) else null
             // Keep headers for personas with only pins so bulk actions remain reachable.
             SessionPersonaGroup(
                 persona,
                 entries.filter { it.id !in pinnedSessionIds },
                 entries.count { it.id in pinnedSessionIds },
+                taskId = task?.first?.removePrefix("task:"),
+                taskName = task?.second,
             )
         },
     )

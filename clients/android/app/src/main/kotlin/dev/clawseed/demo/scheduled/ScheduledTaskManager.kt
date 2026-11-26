@@ -13,20 +13,22 @@ object ScheduledTaskManager {
 
     private const val TAG = "ScheduledTaskManager"
 
-    fun scheduleAlarm(context: Context, task: ScheduledTask) {
+    fun scheduleAlarm(context: Context, task: ScheduledTask) = install(context, task)
+
+    private fun install(context: Context, task: ScheduledTask) {
         if (!task.enabled) {
             cancelAlarm(context, task.id)
             return
         }
 
-        val triggerMillis = nextTriggerMillis(task)
-        if (triggerMillis <= System.currentTimeMillis()) {
+        val triggerMillis = task.nextTriggerAt ?: nextTriggerMillis(task)
+        if (!task.isAi && triggerMillis <= System.currentTimeMillis()) {
             Log.w(TAG, "Task ${task.id} next trigger is in the past, skipping")
             return
         }
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pendingIntent = createPendingIntent(context, task.id)
+        val pendingIntent = createPendingIntent(context, task.id, triggerMillis)
 
         // Android 12+: check exact alarm permission
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -132,9 +134,10 @@ object ScheduledTaskManager {
         return day == Calendar.SATURDAY || day == Calendar.SUNDAY
     }
 
-    private fun createPendingIntent(context: Context, taskId: String): PendingIntent {
+    private fun createPendingIntent(context: Context, taskId: String, planned: Long = 0): PendingIntent {
         val intent = Intent(context, ClawseedService::class.java).apply {
             putExtra(ClawseedService.EXTRA_TASK_ID, taskId)
+            putExtra(ClawseedService.EXTRA_PLANNED_AT, planned)
         }
         return PendingIntent.getService(
             context,

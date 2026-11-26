@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
             ScheduledTaskManager.rescheduleAll(this@MainActivity)
             val store = ScheduledTaskStore(this@MainActivity)
             store.ensureDefaultTasks(this@MainActivity)
-            store.resetStuckRunningTasks()
+            store.resetInterruptedRuns()
         }
 
         // Handle session ID from notification tap

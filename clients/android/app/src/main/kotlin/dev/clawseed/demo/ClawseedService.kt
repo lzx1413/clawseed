@@ -92,7 +92,7 @@ class ClawseedService : Service() {
 
     @Volatile private var isBound = false
     private var everStartedInteractively = false
-    @Volatile private var taskChannel = Channel<String>(Channel.UNLIMITED)
+    @Volatile private var taskChannel = Channel<Pair<String, Long?>>(Channel.UNLIMITED)
     private val unbindSignal = Channel<Unit>(capacity = 1)
     @Volatile private var serviceJob: Job? = null
     @Volatile private var gatewayFailed = false
@@ -137,12 +137,13 @@ class ClawseedService : Service() {
         }
 
         val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
+        val plannedAt = intent?.getLongExtra(EXTRA_PLANNED_AT, 0L)?.takeIf { it > 0 }
 
         if (taskId != null) {
             if (gatewayFailed) {
                 scope.launch { failAndNotify(taskId, getString(R.string.svc_gateway_start_failed)) }
             } else {
-                val result = taskChannel.trySend(taskId)
+                val result = taskChannel.trySend(taskId to plannedAt)
                 if (result.isClosed) {
                     scope.launch { failAndNotify(taskId, getString(R.string.svc_gateway_start_failed)) }
                 } else {
@@ -236,8 +237,8 @@ class ClawseedService : Service() {
     private suspend fun taskConsumerLoop() {
         while (true) {
             select<Unit> {
-                taskChannel.onReceive { taskId ->
-                    executeScheduledTask(taskId)
+                taskChannel.onReceive { (taskId, plannedAt) ->
+                    executeScheduledTask(taskId, plannedAt)
                 }
                 unbindSignal.onReceive {
                     // Woken by unbind, fall through to shutdown check
@@ -258,19 +259,18 @@ class ClawseedService : Service() {
         }
     }
 
-    private suspend fun executeScheduledTask(taskId: String) {
+    private suspend fun executeScheduledTask(taskId: String, plannedAt: Long? = null) {
         val store = ScheduledTaskStore(this)
-        val task = store.tasksAsList().find { it.id == taskId }
-        if (task == null || !task.enabled) return
+        val original = store.tasksAsList().find { it.id == taskId }
+        if (original == null || !original.enabled) return
 
-        if (task.isWebDavBackup) {
-            executeWebDavBackup(taskId, task)
+        if (original.isWebDavBackup) {
+            executeWebDavBackup(taskId, original)
             return
         }
 
-        // Alarm-type tasks: show ringing notification, don't execute AI
-        if (task.isAlarm) {
-            showAlarmNotification(task)
+        if (original.isAlarm) {
+            showAlarmNotification(original)
             store.updateTaskById(taskId) { it.copy(
                 lastRunAt = System.currentTimeMillis(),
                 lastStatus = TaskStatus.SUCCESS,
@@ -280,54 +280,27 @@ class ClawseedService : Service() {
             return
         }
 
-        updateNotification(getString(R.string.svc_notification_executing, task.name))
+        val claimed = store.claim(taskId, plannedAt) ?: return
+        val run = claimed.runs.last()
+        val finalSessionId = run.sessionId
+        updateNotification(getString(R.string.svc_notification_executing, claimed.name))
 
-        // Ensure session ID exists — generate one if not set
-        var sessionId = task.sessionId
-        if (sessionId.isNullOrBlank()) {
-            sessionId = java.util.UUID.randomUUID().toString()
-            store.updateTaskById(taskId) { it.copy(sessionId = sessionId) }
-        }
-
-        // Use WebSocket session so remote tools (device_info, get_location, etc.) are available
-        val finalSessionId = sessionId
         try {
-            val config = gateway.localConfig()
-            val session = dev.clawseed.sdk.core.ClawSeed.createSession(config)
-
-            // Register remote tools for this service session
+            val session = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
             registerServiceTools(session)
-
-            // Connect with the session ID (independent of the shared SessionManager)
-            session.connect(finalSessionId)
-
-            // Bridge CETP external tools
+            session.connect(finalSessionId, run.persona?.takeIf { it != "default" })
             runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(session.tools) }
 
-            // Wait for connection
             val connected = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
                 while (session.connectionState.value != dev.clawseed.sdk.core.model.ConnectionState.CONNECTED) {
                     kotlinx.coroutines.delay(200)
                 }
                 true
             } ?: false
+            if (!connected) throw IllegalStateException(getString(R.string.svc_connection_timeout))
 
-            if (!connected) {
-                showTaskErrorNotification(task, getString(R.string.svc_connection_timeout), finalSessionId)
-                store.updateTaskById(taskId) { current ->
-                    current.copy(
-                        lastRunAt = System.currentTimeMillis(),
-                        lastStatus = TaskStatus.FAILED,
-                        lastError = getString(R.string.svc_connection_timeout),
-                    )
-                }
-                ScheduledTaskManager.onTaskFired(this, taskId)
-                return
-            }
-
-            // Collect response and title from events
             val responseBuilder = StringBuilder()
-            var sessionTitle: String? = null
+            var error: String? = null
             val responseJob = scope.launch {
                 session.events.collect { event ->
                     when (event) {
@@ -335,73 +308,35 @@ class ClawseedService : Service() {
                             responseBuilder.clear()
                             responseBuilder.append(event.fullResponse)
                         }
-                        is dev.clawseed.sdk.core.model.ChatEvent.TitleUpdated -> {
-                            sessionTitle = event.title
-                        }
-                        is dev.clawseed.sdk.core.model.ChatEvent.Error -> {
-                            responseBuilder.clear()
-                            responseBuilder.append("Error: ${event.message}")
-                        }
-                        else -> {}
+                        is dev.clawseed.sdk.core.model.ChatEvent.Error -> error = event.message
+                        else -> Unit
                     }
                 }
             }
-
-            // Send message
-            session.sendMessage(task.message)
-
-            // Wait for Done event (up to 5 minutes)
-            val done = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
-                while (responseBuilder.isEmpty()) {
-                    kotlinx.coroutines.delay(500)
-                }
-                true
+            session.sendMessage(claimed.message)
+            val completed = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
+                while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(500)
+                responseBuilder.isNotEmpty() || error != null
             } ?: false
-
-            // Wait a bit longer for title generation to complete
-            if (done) {
-                kotlinx.coroutines.delay(3000)
-            }
-
             responseJob.cancel()
             session.disconnect()
 
             val response = responseBuilder.toString()
-            if (response.isNotEmpty() && !response.startsWith("Error:")) {
-                val actualSessionId = session.sessionInfo.value?.sessionId ?: finalSessionId
-                showTaskResultNotification(task, response, actualSessionId)
-                store.updateTaskById(taskId) { current ->
-                    current.copy(
-                        lastRunAt = System.currentTimeMillis(),
-                        lastStatus = TaskStatus.SUCCESS,
-                        lastResult = response.take(500),
-                        lastError = null,
-                    )
-                }
+            if (completed && response.isNotBlank() && error == null) {
+                store.finishRun(taskId, run.id, TaskStatus.SUCCESS, response)
+                showTaskResultNotification(claimed, response, finalSessionId)
             } else {
-                showTaskErrorNotification(task, response.ifBlank { getString(R.string.svc_no_response) }, finalSessionId)
-                store.updateTaskById(taskId) { current ->
-                    current.copy(
-                        lastRunAt = System.currentTimeMillis(),
-                        lastStatus = TaskStatus.FAILED,
-                        lastResult = null,
-                        lastError = response.ifBlank { getString(R.string.svc_no_response) }.take(200),
-                    )
-                }
+                val message = error ?: response.ifBlank { getString(R.string.svc_no_response) }
+                store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
+                showTaskErrorNotification(claimed, message, finalSessionId)
             }
         } catch (e: Exception) {
-            showTaskErrorNotification(task, e.message ?: getString(R.string.svc_execution_failed), finalSessionId)
-            store.updateTaskById(taskId) { current ->
-                current.copy(
-                    lastRunAt = System.currentTimeMillis(),
-                    lastStatus = TaskStatus.FAILED,
-                    lastResult = null,
-                    lastError = e.message?.take(200),
-                )
-            }
+            val message = e.message ?: getString(R.string.svc_execution_failed)
+            store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
+            showTaskErrorNotification(claimed, message, finalSessionId)
+        } finally {
+            ScheduledTaskManager.onTaskFired(this, taskId)
         }
-
-        ScheduledTaskManager.onTaskFired(this, taskId)
     }
 
     private suspend fun executeWebDavBackup(taskId: String, task: ScheduledTask) {
@@ -619,8 +554,8 @@ class ClawseedService : Service() {
         return dev.clawseed.sdk.core.tool.ToolResult.Success(result.toString())
     }
 
-    private suspend fun drainClosedChannel(channel: Channel<String>) {
-        for (taskId in channel) {
+    private suspend fun drainClosedChannel(channel: Channel<Pair<String, Long?>>) {
+        for ((taskId, _) in channel) {
             failAndNotify(taskId, getString(R.string.svc_gateway_start_failed))
         }
     }
@@ -953,6 +888,7 @@ class ClawseedService : Service() {
     companion object {
         private const val REBIND_GRACE_PERIOD_MS = 1_000L
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_PLANNED_AT = "planned_at"
         const val EXTRA_ALARM_DISMISS = "alarm_dismiss"
         private const val CHANNEL_ID = "clawseed_gateway"
         private const val CHANNEL_ID_TASKS = "scheduled_tasks"

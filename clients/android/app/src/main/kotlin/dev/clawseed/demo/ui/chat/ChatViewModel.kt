@@ -20,6 +20,7 @@ import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.data.ToolCallInfo
 import dev.clawseed.demo.data.TurnState
 import dev.clawseed.demo.scheduled.ScheduledTask
+import dev.clawseed.demo.scheduled.TaskSessionMode
 import dev.clawseed.demo.ui.chat.markdown.toSpeakableText
 import dev.clawseed.demo.scheduled.ScheduledTaskManager
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
@@ -1380,16 +1381,17 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 "properties":{
                     "operation":{"type":"string","enum":["list","add","delete"],"description":"操作类型"},
                     "name":{"type":"string","description":"任务名称（add时必填）"},
-                    "message":{"type":"string","description":"到时间后发送给AI执行的消息内容（add时必填）"},
+                    "message":{"type":"string","description":"完整、可独立执行的指令，写清本次讨论中需要引用的对象"},
                     "hour":{"type":"integer","description":"执行时间-小时0-23（add时必填）"},
                     "minute":{"type":"integer","description":"执行时间-分钟0-59（add时必填）"},
                     "repeat":{"type":"string","enum":["once","daily","weekday"],"description":"重复模式，默认daily"},
+                    "session_mode":{"type":"string","enum":["new","dedicated","existing"],"description":"默认new；跨次跟踪用dedicated；明确接着当前聊天才用existing"},
                     "task_id":{"type":"string","description":"任务ID（delete时必填）"}
                 },
                 "required":["operation"]
             }""",
         ) { args ->
-            handleScheduledTask(args)
+            handleScheduledTask(args, session)
         }
 
         session.tools.register(
@@ -1725,7 +1727,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         _uiState.value = _uiState.value.copy(authPrompt = next)
     }
 
-    private suspend fun handleScheduledTask(args: kotlinx.serialization.json.JsonObject): ToolResult {
+    private suspend fun handleScheduledTask(args: kotlinx.serialization.json.JsonObject, session: ClawSeedSession): ToolResult {
         val op = args["operation"]?.jsonPrimitive?.content ?: return ToolResult.Failure("Missing operation parameter")
         val ctx = getApplication<Application>()
         val store = ScheduledTaskStore(ctx)
@@ -1743,6 +1745,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                             put("minute", task.minute)
                             put("repeat", task.repeat.name.lowercase())
                             put("enabled", task.enabled)
+                            task.persona?.let { put("persona", it) }
+                            task.sessionMode?.let { put("session_mode", it.name.lowercase()) }
                             task.lastRunAt?.let { put("last_run_at", it) }
                             task.lastStatus?.let { put("last_status", it.name.lowercase()) }
                             task.lastError?.let { put("last_error", it) }
@@ -1770,20 +1774,27 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     "weekday" -> TaskRepeat.WEEKDAY
                     else -> return ToolResult.Failure("repeat must be once/daily/weekday")
                 }
-                val currentSid = currentSession?.sessionInfo?.value?.sessionId
+                val source = session.sessionInfo.value ?: return ToolResult.Failure("Chat session is not ready")
+                val modeName = args["session_mode"]?.jsonPrimitive?.content ?: "new"
+                val mode = TaskSessionMode.entries.find { it.name.equals(modeName, ignoreCase = true) }
+                    ?: return ToolResult.Failure("Invalid session_mode")
                 val task = ScheduledTask(
                     name = name,
                     message = message,
                     hour = hour,
                     minute = minute,
                     repeat = repeat,
-                    sessionId = currentSid,
+                    sessionId = source.sessionId.takeIf { mode == TaskSessionMode.EXISTING },
+                    persona = source.persona ?: "default",
+                    sessionMode = mode,
                 )
                 store.addTask(task)
                 ScheduledTaskManager.scheduleAlarm(ctx, task)
                 return ToolResult.Success(buildJsonObject {
                     put("id", task.id)
                     put("name", task.name)
+                    put("persona", task.persona)
+                    put("session_mode", mode.name.lowercase())
                     put("scheduled", "${String.format("%02d:%02d", hour, minute)} ${repeatStr}")
                 }.toString())
             }

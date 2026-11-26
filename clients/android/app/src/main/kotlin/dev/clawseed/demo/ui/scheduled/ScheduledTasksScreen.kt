@@ -71,6 +71,7 @@ import dev.clawseed.demo.i18n.label
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.TaskRepeat
 import dev.clawseed.demo.scheduled.TaskStatus
+import dev.clawseed.demo.scheduled.TaskSessionMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -283,6 +284,13 @@ private fun TaskCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
+            Text(
+                stringResource(task.sessionMode?.labelRes ?: R.string.task_mode_new) +
+                    " · " + (task.persona ?: "default"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             val next = nextScheduledRun(task, nowMillis)
             Text(
                 when {
@@ -451,7 +459,7 @@ private fun TaskDetailsDialog(
                             Text(it)
                         }
                     }
-                    task.sessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
+                    (task.sessionId ?: task.sessionIds.lastOrNull())?.takeIf { it.isNotBlank() }?.let { sessionId ->
                         ClawSeedTextButton(onClick = { onOpenSession(sessionId) }) {
                             Text(stringResource(R.string.task_open_session))
                         }
@@ -486,6 +494,7 @@ private fun TaskDialog(
     var repeatDays by remember { mutableStateOf(initialTask?.repeatDays.orEmpty().toSet()) }
     var hour by remember { mutableStateOf(initialTask?.hour ?: 8) }
     var minute by remember { mutableStateOf(initialTask?.minute ?: 0) }
+    var sessionMode by remember { mutableStateOf(initialTask?.sessionMode ?: TaskSessionMode.NEW) }
     var showTimePicker by remember { mutableStateOf(false) }
     if (showTimePicker) {
         val timeState = androidx.compose.material3.rememberTimePickerState(hour, minute, is24Hour = true)
@@ -556,6 +565,25 @@ private fun TaskDialog(
                         }
                     }
                 }
+
+                Text(stringResource(R.string.task_mode_label), style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TaskSessionMode.entries.forEach { mode ->
+                        ClawSeedChoiceChip(
+                            selected = sessionMode == mode,
+                            onClick = { sessionMode = mode },
+                            label = { Text(stringResource(mode.labelRes)) },
+                        )
+                    }
+                }
+                if (sessionMode == TaskSessionMode.EXISTING && initialTask?.sessionId == null) {
+                    Text(stringResource(R.string.task_existing_requires_chat), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -570,11 +598,14 @@ private fun TaskDialog(
                                 minute = minute,
                                 repeat = repeat,
                                 repeatDays = if (repeat == TaskRepeat.CUSTOM) repeatDays.sorted() else emptyList(),
+                                sessionMode = sessionMode,
+                                persona = initialTask?.persona ?: "default",
                             ),
                         )
                     }
                 },
-                enabled = name.isNotBlank() && message.isNotBlank() && (repeat != TaskRepeat.CUSTOM || repeatDays.isNotEmpty()),
+                enabled = name.isNotBlank() && message.isNotBlank() && (repeat != TaskRepeat.CUSTOM || repeatDays.isNotEmpty()) &&
+                    (sessionMode != TaskSessionMode.EXISTING || initialTask?.sessionId != null),
             ) {
                 Text(stringResource(R.string.common_confirm))
             }

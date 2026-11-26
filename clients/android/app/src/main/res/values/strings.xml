@@ -804,4 +804,17 @@
     <string name="drawer_bulk_includes_current">The selection includes the current conversation.</string>
 <string name="settings_proot_runtime_phase_verify">Verifying bundled runtime…</string>
 <string name="settings_proot_runtime_phase_check">Checking Node.js, Python and subprocesses…</string>
+    <string name="task_mode_new">New chat each run</string>
+    <string name="task_mode_dedicated">Task chat</string>
+    <string name="task_mode_existing">Existing chat</string>
+    <string name="task_persona">Execution persona</string>
+    <string name="task_pending_binding">Waiting for session binding</string>
+    <string name="task_runs">Run history</string>
+    <string name="task_binding_missing">The selected chat or persona was removed or its binding changed. Edit this task to continue.</string>
+    <string name="task_unconfirmed">Result needs confirmation</string>
+    <string name="task_missed">Missed scheduled time</string>
+    <string name="task_source">Scheduled task</string>
+    <string name="task_skipped">Skipped overlapping run</string>
+    <string name="task_mode_label">Session mode</string>
+    <string name="task_existing_requires_chat">Existing chat mode requires a selected chat.</string>
 </resources>
