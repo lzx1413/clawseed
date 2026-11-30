@@ -239,6 +239,17 @@ impl SqliteSessionBackend {
 
 #[async_trait]
 impl SessionBackend for SqliteSessionBackend {
+    fn store_media_bytes(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        kind: &str,
+        declared_mime: Option<&str>,
+        bytes: &[u8],
+    ) -> anyhow::Result<(String, String)> {
+        Self::store_media_bytes(self, session_key, user_id, kind, declared_mime, bytes)
+    }
+
     fn upload_image(
         &self,
         session_key: &str,

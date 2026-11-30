@@ -245,6 +245,51 @@ impl clawseed_tools::plugins::PluginMediaStore for SqliteSessionBackend {
 }
 
 impl SqliteSessionBackend {
+    pub(super) fn store_media_bytes(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        kind: &str,
+        declared_mime: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(String, String)> {
+        ensure!(
+            (1..=MAX_MEDIA_BYTES).contains(&(bytes.len() as u64)),
+            "Invalid media file or size"
+        );
+        let mime = media_mime(&bytes[..bytes.len().min(128)], kind)?;
+        ensure!(
+            declared_mime.is_none_or(|declared| declared == mime),
+            "Declared media MIME does not match file"
+        );
+
+        std::fs::create_dir_all(&self.asset_dir)?;
+        let mut copy = tempfile::NamedTempFile::new_in(&self.asset_dir)?;
+        std::io::Write::write_all(&mut copy, bytes)?;
+        copy.as_file().sync_all()?;
+        let id = format!("gateway_asset_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        ensure!(
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_key=? AND user_id=?)",
+                params![session_key, user_id],
+                |row| row.get::<_, bool>(0)
+            )?,
+            "Media session is unavailable"
+        );
+        copy.persist_noclobber(self.asset_dir.join(&id))?;
+        if let Err(error) = tx.execute(
+            "INSERT INTO media_assets(id,session_key,mime) VALUES (?,?,?)",
+            params![id, session_key, mime],
+        ) {
+            let _ = std::fs::remove_file(self.asset_dir.join(&id));
+            return Err(error.into());
+        }
+        tx.commit()?;
+        Ok((id, mime.to_string()))
+    }
+
     pub(super) fn read_asset(&self, key: &str, user: &str, id: &str) -> Result<(File, String)> {
         let conn = self.conn.lock();
         let mime = conn.query_row("SELECT mime FROM media_assets a JOIN sessions s USING(session_key) WHERE a.id=? AND s.session_key=? AND s.user_id=?", params![id,key,user], |row| row.get(0))?;

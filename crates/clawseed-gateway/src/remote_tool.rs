@@ -10,8 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use clawseed_api::tool::{Tool, ToolPresentation, ToolResult};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use clawseed_api::tool::{ContentBlock, MediaReference, Tool, ToolPresentation, ToolResult};
+use clawseed_api::tool_context::ToolContext;
 use tokio::sync::{mpsc, oneshot};
+
+use crate::session_backend::SessionBackend;
 
 /// Default timeout for remote tool invocations (30 seconds).
 const REMOTE_TOOL_TIMEOUT_SECS: u64 = 30;
@@ -51,6 +55,18 @@ pub struct RemoteToolResult {
     pub error: Option<String>,
     /// Structured media or other rich content returned by the remote tool.
     pub presentation: Option<ToolPresentation>,
+    /// Media payloads referenced by relative paths in `presentation`.
+    pub assets: Vec<RemoteToolAsset>,
+}
+
+/// A remote tool artifact transferred to the gateway before presentation.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RemoteToolAsset {
+    pub path: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(alias = "content", alias = "data")]
+    pub content_base64: String,
 }
 
 /// Handle shared between ws.rs and RemoteTool instances.
@@ -63,6 +79,8 @@ pub struct RemoteToolRegistryHandle {
     pub request_tx: mpsc::Sender<RemoteToolRequest>,
     /// Registered tool specs, updated when client sends register_tools
     pub specs: HashMap<String, RemoteToolSpec>,
+    /// Session-owned asset storage used to materialize remote tool artifacts.
+    pub asset_store: Option<Arc<dyn SessionBackend>>,
 }
 
 impl RemoteToolRegistryHandle {
@@ -71,6 +89,7 @@ impl RemoteToolRegistryHandle {
         Self {
             request_tx,
             specs: HashMap::new(),
+            asset_store: None,
         }
     }
 
@@ -154,7 +173,7 @@ impl Tool for RemoteTool {
     async fn execute(
         &self,
         args: serde_json::Value,
-        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+        ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         let call_id = uuid::Uuid::new_v4().to_string();
         let (response_tx, response_rx) = oneshot::channel();
@@ -179,12 +198,16 @@ impl Tool for RemoteTool {
         // Wait for response with timeout
         match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await
         {
-            Ok(Ok(result)) => Ok(ToolResult {
-                success: result.success,
-                output: result.output,
-                error: result.error,
-                presentation: result.presentation,
-            }),
+            Ok(Ok(result)) => {
+                let mut result = result;
+                materialize_remote_media(&self.handle, ctx, &mut result).await?;
+                Ok(ToolResult {
+                    success: result.success,
+                    output: result.output,
+                    error: result.error,
+                    presentation: result.presentation,
+                })
+            }
             Ok(Err(_)) => Ok(ToolResult {
                 success: false,
                 output: String::new(),
@@ -203,10 +226,135 @@ impl Tool for RemoteTool {
     }
 }
 
+async fn materialize_remote_media(
+    handle: &RemoteToolRegistryHandle,
+    ctx: &dyn ToolContext,
+    result: &mut RemoteToolResult,
+) -> anyhow::Result<()> {
+    let Some(mut presentation) = result.presentation.take() else {
+        return Ok(());
+    };
+    let mut refs = Vec::new();
+    for block in &presentation.blocks {
+        match block {
+            ContentBlock::Image { media, .. } => refs.push(("image", media)),
+            ContentBlock::Audio { media, .. } => refs.push(("audio", media)),
+            ContentBlock::Video { media, .. } => refs.push(("video", media)),
+            ContentBlock::Link {
+                thumbnail: Some(media),
+                ..
+            } => refs.push(("image", media)),
+            ContentBlock::SearchResults { items, .. } => refs.extend(
+                items
+                    .iter()
+                    .filter_map(|item| item.thumbnail.as_ref().map(|media| ("image", media))),
+            ),
+            _ => (),
+        }
+    }
+    let path_refs: Vec<_> = refs
+        .iter()
+        .filter_map(|(kind, media)| {
+            media
+                .path
+                .as_ref()
+                .map(|path| (*kind, path.clone(), media.mime_type.clone()))
+        })
+        .collect();
+    if path_refs.is_empty() {
+        presentation.validate()?;
+        result.presentation = Some(presentation);
+        return Ok(());
+    }
+
+    let backend = handle
+        .asset_store
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Media storage unavailable for remote tool output"))?
+        .clone();
+    let user = ctx
+        .user_context()
+        .ok_or_else(|| anyhow::anyhow!("Missing session identity"))?;
+    let session_id = user
+        .session_id
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("Missing session ID"))?;
+    let session_key = format!("gw_{session_id}");
+    let mut replacements = HashMap::new();
+    for (kind, path, declared_mime) in path_refs {
+        if replacements.contains_key(&path) {
+            continue;
+        }
+        let asset = result
+            .assets
+            .iter()
+            .find(|asset| asset.path == path)
+            .ok_or_else(|| anyhow::anyhow!("Remote media payload missing for path: {path}"))?;
+        let bytes = STANDARD
+            .decode(&asset.content_base64)
+            .map_err(|error| anyhow::anyhow!("Invalid remote media payload for {path}: {error}"))?;
+        let backend_for_call = backend.clone();
+        let session_key_for_call = session_key.clone();
+        let user_id = user.user_id.clone();
+        let declared = declared_mime.or_else(|| asset.mime_type.clone());
+        let stored = tokio::task::spawn_blocking(move || {
+            backend_for_call.store_media_bytes(
+                &session_key_for_call,
+                &user_id,
+                kind,
+                declared.as_deref(),
+                &bytes,
+            )
+        })
+        .await??;
+        replacements.insert(path, stored);
+    }
+
+    for block in &mut presentation.blocks {
+        match block {
+            ContentBlock::Image { media, .. }
+            | ContentBlock::Audio { media, .. }
+            | ContentBlock::Video { media, .. } => replace_media(media, &replacements),
+            ContentBlock::Link {
+                thumbnail: Some(media),
+                ..
+            } => replace_media(media, &replacements),
+            ContentBlock::SearchResults { items, .. } => {
+                for item in items {
+                    if let Some(media) = item.thumbnail.as_mut() {
+                        replace_media(media, &replacements);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    presentation.validate()?;
+    result.presentation = Some(presentation);
+    Ok(())
+}
+
+fn replace_media(media: &mut MediaReference, replacements: &HashMap<String, (String, String)>) {
+    let Some(path) = media.path.as_ref() else {
+        return;
+    };
+    let Some((asset_id, mime)) = replacements.get(path) else {
+        return;
+    };
+    media.path = None;
+    media.asset_id = Some(asset_id.clone());
+    media.url = None;
+    media.mime_type = Some(mime.clone());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_backend::SessionBackend;
+    use crate::session_sqlite::SqliteSessionBackend;
+    use clawseed_agent::context::AgentToolContext;
     use clawseed_api::tool_context::ToolContext;
+    use clawseed_api::user_profile::UserContext;
 
     /// Minimal ToolContext stub for tests.
     struct StubToolContext;
@@ -302,6 +450,7 @@ mod tests {
                     output: "success output".into(),
                     error: None,
                     presentation: None,
+                    assets: Vec::new(),
                 });
             }
         });
@@ -313,6 +462,86 @@ mod tests {
         assert!(result.success);
         assert_eq!(result.output, "success output");
         assert!(result.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_tool_materializes_media_before_returning_presentation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = Arc::new(SqliteSessionBackend::new(tmp.path()).unwrap());
+        backend
+            .bind_session_user("gw_remote", crate::LOCAL_OWNER_USER_ID)
+            .unwrap();
+        let mut image_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(2, 3))
+            .write_to(
+                &mut std::io::Cursor::new(&mut image_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut raw_handle = RemoteToolRegistryHandle::new(tx);
+        raw_handle.asset_store = Some(backend.clone());
+        let handle = Arc::new(raw_handle);
+        let tool = RemoteTool::new(
+            "image_tool".into(),
+            "Image tool".into(),
+            serde_json::json!({"type": "object"}),
+            handle,
+        );
+        let encoded = STANDARD.encode(&image_bytes);
+        tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                let presentation = ToolPresentation::new(vec![ContentBlock::Image {
+                    media: MediaReference {
+                        path: Some("outputs/result.png".into()),
+                        asset_id: None,
+                        url: None,
+                        mime_type: Some("image/png".into()),
+                        thumbnail_url: None,
+                        width: None,
+                        height: None,
+                        duration_ms: None,
+                    },
+                    alt: Some("result".into()),
+                }]);
+                let _ = req.response_tx.send(RemoteToolResult {
+                    success: true,
+                    output: "ready".into(),
+                    error: None,
+                    presentation: Some(presentation),
+                    assets: vec![RemoteToolAsset {
+                        path: "outputs/result.png".into(),
+                        mime_type: Some("image/png".into()),
+                        content_base64: encoded,
+                    }],
+                });
+            }
+        });
+
+        let ctx = AgentToolContext::new(
+            tmp.path().into(),
+            Some(UserContext {
+                user_id: crate::LOCAL_OWNER_USER_ID.into(),
+                session_id: Some("remote".into()),
+                persona_id: None,
+            }),
+            None,
+            None,
+            vec![],
+        );
+        let result = tool.execute(serde_json::json!({}), &ctx).await.unwrap();
+        let presentation = result.presentation.unwrap();
+        let value = serde_json::to_value(&presentation).unwrap();
+        let asset_id = value["blocks"][0]["media"]["asset_id"].as_str().unwrap();
+        assert!(value["blocks"][0]["media"].get("path").is_none());
+        let (mut file, mime) = backend
+            .open_asset("gw_remote", crate::LOCAL_OWNER_USER_ID, asset_id)
+            .unwrap();
+        let mut saved = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut saved).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(saved, image_bytes);
     }
 
     #[tokio::test]
@@ -335,6 +564,7 @@ mod tests {
                     output: String::new(),
                     error: Some("Permission denied".into()),
                     presentation: None,
+                    assets: Vec::new(),
                 });
             }
         });

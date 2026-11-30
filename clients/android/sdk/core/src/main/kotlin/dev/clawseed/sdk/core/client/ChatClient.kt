@@ -2,6 +2,7 @@ package dev.clawseed.sdk.core.client
 
 import dev.clawseed.sdk.core.model.ChatEvent
 import dev.clawseed.sdk.core.model.ConnectionState
+import dev.clawseed.sdk.core.tool.ToolAsset
 import dev.clawseed.sdk.core.tool.ToolRegistry
 import dev.clawseed.sdk.core.tool.ToolResult
 import kotlinx.coroutines.CoroutineScope
@@ -312,7 +313,7 @@ internal class ChatClient(
                 ToolResult.Failure(error.message ?: "Handler threw exception")
             }
             when (result) {
-                is ToolResult.Success -> sendToolResult(id, result.output, result.presentation)
+                is ToolResult.Success -> sendToolResult(id, result.output, result.presentation, result.assets)
                 is ToolResult.Failure -> sendToolError(id, result.error)
             }
         }
@@ -326,13 +327,29 @@ internal class ChatClient(
         activeToolCalls.clear()
     }
 
-    private fun sendToolResult(id: String, output: String, presentation: kotlinx.serialization.json.JsonObject? = null) {
+    private fun sendToolResult(
+        id: String,
+        output: String,
+        presentation: kotlinx.serialization.json.JsonObject? = null,
+        assets: List<ToolAsset> = emptyList(),
+    ) {
         val msg = buildJsonObject {
             put("type", "tool_result")
             put("id", id)
             put("output", output)
             put("success", true)
             presentation?.let { put("presentation", it) }
+            if (assets.isNotEmpty()) {
+                put("assets", buildJsonArray {
+                    assets.forEach { asset ->
+                        add(buildJsonObject {
+                            put("path", asset.path)
+                            put("content_base64", asset.contentBase64)
+                            asset.mimeType?.let { put("mime_type", it) }
+                        })
+                    }
+                })
+            }
         }.toString()
         webSocket?.send(msg)
     }

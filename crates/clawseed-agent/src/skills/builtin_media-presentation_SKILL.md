@@ -83,11 +83,40 @@ workspace 中寻找同一张图片，也不要要求用户再次提供宿主文�
 客户端按 `asset_id` 读取文件。已经有 `presentation` 时不要再次调用 `media_present`。
 插件不要返回宿主绝对路径，也不要生成 `asset_id`。
 
+远程工具需要先把产物传回 Gateway，再返回 presentation。`tool_result.assets` 中提供产物的
+相对名称、MIME 类型和 Base64 内容，presentation 中使用相同的相对路径：
+
+```json
+{
+  "assets": [
+    {
+      "path": "outputs/result.png",
+      "mime_type": "image/png",
+      "content_base64": "..."
+    }
+  ],
+  "presentation": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "image",
+        "media": {"path": "outputs/result.png"},
+        "alt": "处理结果"
+      }
+    ]
+  }
+}
+```
+
+Gateway 会先保存远程产物，再把相对路径转换为会话 `asset_id`。客户端不会读取远程
+工具的文件路径。
+
 规则如下：
 
 - `output` 用简短文字说明结果，供 Agent 继续推理。
 - `presentation` 只放客户端需要渲染的图片、音频、视频或链接。
 - 远程媒体 URL 必须使用 HTTPS。本地插件媒体使用相对 `path`，由执行宿主转换为 `asset_id`。
+- 远程工具的本地媒体必须通过 `tool_result.assets` 传回 Gateway，再由 Gateway 转换为 `asset_id`。
 - 媒体 block 只包含与用户请求相关的内容，避免重复展示候选媒体。
 - 用户只要求一张图片时返回一个 `image` block。用户要求比较时再返回多个 block。
 - 图表、指标和多图切换使用 `visualize-dashboard` Skill。

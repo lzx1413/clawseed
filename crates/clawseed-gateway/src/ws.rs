@@ -25,7 +25,7 @@
 //! {"type":"connect","session_id":"...","device_name":"...","capabilities":[...]}
 //! {"type":"message","content":"Hello"}
 //! {"type":"register_tools","tools":[{"name":"...","description":"...","parameters":{...}},...]}
-//! {"type":"tool_result","id":"...","output":"...","success":true}                ← Android bridge
+//! {"type":"tool_result","id":"...","output":"...","success":true,"presentation":{...},"assets":[{"path":"outputs/result.png","mime_type":"image/png","content_base64":"..."}]} ← Android bridge
 //! {"type":"tool_result","id":"...","output":"...","success":false,"error":"..."}← Android bridge
 //! {"type":"tool_error","id":"...","error":"Permission denied"}                   ← Android bridge
 //! {"type":"ask_user_response","request_id":"...","turn_id":"...","tool_call_id":"...","status":"accepted","answer":...}
@@ -87,7 +87,8 @@ struct ConnectParams {
 // and oneshot channels for waiting for responses.
 
 use crate::remote_tool::{
-    RemoteTool, RemoteToolRegistryHandle, RemoteToolRequest, RemoteToolResult, RemoteToolSpec,
+    RemoteTool, RemoteToolAsset, RemoteToolRegistryHandle, RemoteToolRequest, RemoteToolResult,
+    RemoteToolSpec,
 };
 
 /// Pending remote tool calls awaiting response from WebSocket client.
@@ -393,9 +394,9 @@ async fn handle_socket(
         std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     // Shared handle for RemoteTool instances to send requests
-    let remote_registry_handle = std::sync::Arc::new(tokio::sync::RwLock::new(
-        RemoteToolRegistryHandle::new(remote_request_tx),
-    ));
+    let mut remote_handle = RemoteToolRegistryHandle::new(remote_request_tx);
+    remote_handle.asset_store = state.session_backend.clone();
+    let remote_registry_handle = std::sync::Arc::new(tokio::sync::RwLock::new(remote_handle));
 
     // Hydrate agent from persisted session (if available)
     let mut resumed = false;
@@ -974,6 +975,7 @@ fn parse_mid_turn_message(
                 output,
                 error,
                 presentation: parse_remote_presentation(parsed),
+                assets: parse_remote_assets(parsed),
             }
         }
         "tool_error" => {
@@ -986,6 +988,7 @@ fn parse_mid_turn_message(
                 output: error.clone(),
                 error: Some(error),
                 presentation: None,
+                assets: Vec::new(),
             }
         }
         _ => return None,
@@ -998,6 +1001,13 @@ fn parse_remote_presentation(parsed: &serde_json::Value) -> Option<ToolPresentat
     let value = parsed.get("presentation")?.clone();
     let presentation = serde_json::from_value::<ToolPresentation>(value).ok()?;
     presentation.validate().ok().map(|_| presentation)
+}
+
+fn parse_remote_assets(parsed: &serde_json::Value) -> Vec<RemoteToolAsset> {
+    parsed
+        .get("assets")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// Process a `tool_result` or `tool_error` message from the WebSocket client.
@@ -1348,6 +1358,7 @@ async fn process_chat_message(
                                 output: String::new(),
                                 error: Some("WebSocket send failed".into()),
                                 presentation: None,
+                                assets: Vec::new(),
                             });
                         } else {
                             pending_remote_calls.write().await.insert(req.call_id, req.response_tx);
@@ -1810,6 +1821,24 @@ mod mid_turn_tests {
         });
         let (_call_id, result, _ack) = parse_mid_turn_message(&parsed).unwrap();
         assert_eq!(result.presentation.as_ref().unwrap().blocks.len(), 1);
+    }
+
+    #[test]
+    fn parse_tool_result_collects_remote_media_assets() {
+        let parsed = serde_json::json!({
+            "type": "tool_result",
+            "id": "call_asset",
+            "output": "image ready",
+            "assets": [{
+                "path": "outputs/result.png",
+                "mime_type": "image/png",
+                "content_base64": "iVBORw0KGgo="
+            }]
+        });
+        let (_, result, _) = parse_mid_turn_message(&parsed).unwrap();
+        assert_eq!(result.assets.len(), 1);
+        assert_eq!(result.assets[0].path, "outputs/result.png");
+        assert_eq!(result.assets[0].mime_type.as_deref(), Some("image/png"));
     }
 
     #[test]

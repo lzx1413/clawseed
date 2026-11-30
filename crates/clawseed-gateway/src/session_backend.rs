@@ -53,6 +53,19 @@ pub struct SessionState {
 /// Trait for session persistence backends.
 #[async_trait]
 pub trait SessionBackend: Send + Sync + 'static {
+    /// Store a media payload in the session-owned asset store and return its
+    /// client-facing asset ID and detected MIME type.
+    fn store_media_bytes(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _kind: &str,
+        _declared_mime: Option<&str>,
+        _bytes: &[u8],
+    ) -> anyhow::Result<(String, String)> {
+        anyhow::bail!("Media storage unavailable")
+    }
+
     fn open_asset(
         &self,
         _session_key: &str,

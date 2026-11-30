@@ -198,6 +198,41 @@ async fn session_assets_http_range_auth_and_registration() {
     );
 }
 
+#[test]
+fn remote_media_bytes_are_saved_as_session_assets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+    backend
+        .bind_session_user("gw_remote", crate::LOCAL_OWNER_USER_ID)
+        .unwrap();
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(2, 3))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+
+    let (id, mime) = backend
+        .store_media_bytes(
+            "gw_remote",
+            crate::LOCAL_OWNER_USER_ID,
+            "image",
+            Some("image/png"),
+            &bytes,
+        )
+        .unwrap();
+    assert!(id.starts_with("gateway_asset_"));
+    assert_eq!(mime, "image/png");
+    let (mut file, actual_mime) = backend
+        .open_asset("gw_remote", crate::LOCAL_OWNER_USER_ID, &id)
+        .unwrap();
+    assert_eq!(actual_mime, "image/png");
+    let mut saved = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut saved).unwrap();
+    assert_eq!(saved, bytes);
+}
+
 #[tokio::test]
 #[ignore = "requires CLAWSEED_PROOT_RUNTIME_DIR with Python"]
 async fn uploaded_png_is_read_by_cetp_and_returned_as_a_session_asset() {
