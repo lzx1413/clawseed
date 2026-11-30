@@ -585,6 +585,7 @@ async fn handle_socket(
                         user_message.files.clone(),
                         &session_key,
                         debug,
+                        parsed["run_id"].as_str().map(str::to_owned),
                     )
                     .await;
                 }
@@ -834,6 +835,7 @@ async fn handle_socket(
                         user_message.files.clone(),
                         &session_key,
                         parsed["debug"].as_bool().unwrap_or(false),
+                        None,
                     )
                     .await;
                     continue;
@@ -913,6 +915,7 @@ async fn handle_socket(
                         user_message.files.clone(),
                     &session_key,
                     debug,
+                    parsed["run_id"].as_str().map(str::to_owned),
                 )
                 .await;
             }
@@ -1109,6 +1112,7 @@ async fn process_chat_message(
     files: Vec<clawseed_api::file_attachment::FileAttachment>,
     session_key: &str,
     debug: bool,
+    run_id: Option<String>,
 ) {
     use clawseed_agent::agent::TurnEvent;
 
@@ -1142,6 +1146,7 @@ async fn process_chat_message(
         "type": "agent_start",
         "provider": provider_label,
         "model": state.model,
+        "run_id": run_id.as_deref(),
     }));
 
     // Set session state to running
@@ -1590,6 +1595,7 @@ async fn process_chat_message(
                 "type": "done",
                 "full_response": final_response,
                 "metrics": turn_metrics,
+                "run_id": run_id.as_deref(),
             });
             let _ = sender.send(Message::Text(done.to_string().into())).await;
 

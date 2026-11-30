@@ -41,6 +41,10 @@ interface ClawSeedSession : Closeable {
     suspend fun disconnect()
     /** Sends a user message to the agent. */
     fun sendMessage(content: String, debug: Boolean = false)
+    /** Sends a message and associates it with a caller-owned execution ID. */
+    fun sendMessageWithRunId(content: String, runId: String, debug: Boolean = false) {
+        sendMessage(content, debug)
+    }
     fun sendMessage(content: String, debug: Boolean, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>) {
         check(attachments.isEmpty()) { "This session implementation does not support images" }
         sendMessage(content, debug)

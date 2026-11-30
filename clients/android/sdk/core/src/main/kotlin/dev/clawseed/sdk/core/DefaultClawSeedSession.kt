@@ -93,6 +93,10 @@ internal class DefaultClawSeedSession(
         chatClient.sendMessage(content, debug)
     }
 
+    override fun sendMessageWithRunId(content: String, runId: String, debug: Boolean) {
+        chatClient.sendMessage(content, debug, runId = runId)
+    }
+
     override fun regenerate(debug: Boolean) {
         chatClient.sendRegenerate(debug)
     }

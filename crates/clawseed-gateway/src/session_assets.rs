@@ -12,6 +12,42 @@ use crate::session_sqlite::SqliteSessionBackend;
 
 const MAX_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Gateway plugin media requires session persistence so clients can fetch an
+/// immutable, authenticated asset instead of receiving a server-local path.
+pub(crate) struct UnavailablePluginMediaStore;
+
+#[async_trait::async_trait]
+impl clawseed_tools::plugins::PluginMediaStore for UnavailablePluginMediaStore {
+    async fn snapshot(
+        &self,
+        _ctx: &dyn ToolContext,
+        _workspace: &Path,
+        _can_read: bool,
+        presentation: &mut ToolPresentation,
+    ) -> Result<()> {
+        let has_local_media = presentation.blocks.iter().any(|block| match block {
+            ContentBlock::Image { media, .. }
+            | ContentBlock::Audio { media, .. }
+            | ContentBlock::Video { media, .. } => media.path.is_some(),
+            ContentBlock::Link {
+                thumbnail: Some(media),
+                ..
+            } => media.path.is_some(),
+            ContentBlock::SearchResults { items, .. } => items.iter().any(|item| {
+                item.thumbnail
+                    .as_ref()
+                    .is_some_and(|media| media.path.is_some())
+            }),
+            _ => false,
+        });
+        ensure!(
+            !has_local_media,
+            "Plugin-generated local media requires gateway session persistence"
+        );
+        Ok(())
+    }
+}
+
 fn open_input(root: &Path, path: &Path) -> Result<File> {
     ensure!(
         path.components().all(|p| matches!(p, Component::Normal(_)))
@@ -225,5 +261,52 @@ impl SqliteSessionBackend {
             conn.execute("DELETE FROM media_assets WHERE id=?", [id])?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod unavailable_store_tests {
+    use super::*;
+    use clawseed_agent::context::AgentToolContext;
+    use clawseed_tools::plugins::PluginMediaStore;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn rejects_local_media_without_session_persistence() {
+        let root = tempfile::tempdir().unwrap();
+        let context = AgentToolContext::new(root.path().to_owned(), None, None, None, vec![]);
+        let mut presentation: ToolPresentation = serde_json::from_value(json!({
+            "version": 1,
+            "blocks": [{
+                "type": "image",
+                "media": {"path": "result.png", "mime_type": "image/png"}
+            }]
+        }))
+        .unwrap();
+
+        let error = UnavailablePluginMediaStore
+            .snapshot(&context, root.path(), true, &mut presentation)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session persistence"));
+    }
+
+    #[tokio::test]
+    async fn allows_remote_media_without_session_persistence() {
+        let root = tempfile::tempdir().unwrap();
+        let context = AgentToolContext::new(root.path().to_owned(), None, None, None, vec![]);
+        let mut presentation: ToolPresentation = serde_json::from_value(json!({
+            "version": 1,
+            "blocks": [{
+                "type": "image",
+                "media": {"url": "https://example.com/result.png", "mime_type": "image/png"}
+            }]
+        }))
+        .unwrap();
+
+        UnavailablePluginMediaStore
+            .snapshot(&context, root.path(), false, &mut presentation)
+            .await
+            .unwrap();
     }
 }

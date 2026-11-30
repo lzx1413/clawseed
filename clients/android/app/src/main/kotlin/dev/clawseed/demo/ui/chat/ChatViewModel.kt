@@ -1286,6 +1286,19 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 val mediaType = args["media_type"]?.jsonPrimitive?.contentOrNull ?: "image"
                 require(mediaType in setOf("image", "audio", "video")) { "不支持的媒体类型" }
                 val mimeType = args["mime_type"]?.jsonPrimitive?.contentOrNull
+                if (attachmentIds.isNotEmpty()) {
+                    require(mediaType == "image") { "attachment_ids 只能用于图片" }
+                    val sessionId = session.sessionInfo.value?.sessionId ?: error("会话未连接")
+                    val knownAttachments = session.gateway.sessionMessages(sessionId).getOrThrow()
+                        .flatMap { it.attachments }
+                        .associateBy { it.id }
+                    require(attachmentIds.all { it in knownAttachments }) {
+                        "attachment_ids 必须属于当前会话"
+                    }
+                    require(mimeType == null || attachmentIds.all { knownAttachments[it]?.mimeType == mimeType }) {
+                        "mime_type 与当前会话图片不匹配"
+                    }
+                }
                 val imported = path?.let {
                     val id = session.sessionInfo.value?.sessionId ?: error("会话未连接")
                     withContext(Dispatchers.IO) { SessionMedia(getApplication(), session.gateway, id).snapshot(it, mediaType, mimeType) }

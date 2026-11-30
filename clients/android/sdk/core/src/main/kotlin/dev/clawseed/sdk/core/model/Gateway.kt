@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonElement
 @Serializable
 data class GatewayStatus(
     @SerialName("file_attachments_supported") val fileAttachmentsSupported: Boolean = false,
+    @SerialName("plugin_media_supported") val pluginMediaSupported: Boolean = false,
     val provider: String? = null,
     val model: String = "",
     val temperature: Double = 0.7,

@@ -3,8 +3,9 @@
 当用户要求展示图片、播放音频、播放视频或把媒体结果返回客户端时使用这个 Skill。
 
 显式展示当前会话上传的图片时使用 Android 客户端提供的 `media_present` 工具，并传入
-`attachment_ids`。插件已经返回 `presentation` 时直接使用已有结果，不要再次调用
-`media_present`。插件生成的文件由执行宿主保存为会话资源后交给客户端读取。
+`attachment_ids`。`attachment_ids` 只用于图片，必须来自当前会话已经上传的图片。
+插件已经返回 `presentation` 时直接使用已有结果，不要再次调用 `media_present`。
+插件生成的文件由启用会话持久化的 Gateway 保存为会话资源后交给客户端读取。
 
 图片分析由视觉模型或图片处理插件完成。分析过程中需要展示图片时，再返回
 `presentation` 或调用 `media_present`。

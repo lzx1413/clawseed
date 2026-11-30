@@ -120,8 +120,6 @@ fun ChatScreen(
     hasNewSessionPersona: Boolean = false,
     onNewSessionPersonaConsumed: () -> Unit = {},
     onOpenPersona: (String) -> Unit = {},
-    autoSendMessage: String? = null,
-    onAutoMessageSent: () -> Unit = {},
 ) {
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
     val viewModel: ChatViewModel = viewModel(activity)
@@ -391,12 +389,6 @@ fun ChatScreen(
     LaunchedEffect(sessionSwitchReady, imageTarget?.key, imageDraftsReady, fileDraftsReady) {
         if (sessionSwitchReady && imageDraftsReady && fileDraftsReady && imageTarget != null) {
             viewModel.importSharedDraft(imageTarget)
-        }
-    }
-
-    LaunchedEffect(sessionSwitchReady, autoSendMessage, uiState.isGenerating, uiState.currentSessionId) {
-        if (sessionSwitchReady && autoSendMessage != null && !uiState.isGenerating && viewModel.sendMessage(autoSendMessage, uiState.currentSessionId)) {
-            onAutoMessageSent()
         }
     }
 

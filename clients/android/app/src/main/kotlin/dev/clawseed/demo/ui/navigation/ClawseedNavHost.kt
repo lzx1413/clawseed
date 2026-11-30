@@ -49,8 +49,6 @@ fun ClawseedNavHost(
     hasNewSessionPersona: Boolean = false,
     onNewSessionPersonaConsumed: () -> Unit = {},
     localStore: LocalStore? = null,
-    pendingAutoMessage: String? = null,
-    onAutoMessageSent: () -> Unit = {},
     onRunTask: (ScheduledTask) -> Unit = {},
     onOpenTaskSession: (String) -> Unit = {},
 ) {
@@ -71,8 +69,6 @@ fun ClawseedNavHost(
                 hasNewSessionPersona = hasNewSessionPersona,
                 onNewSessionPersonaConsumed = onNewSessionPersonaConsumed,
                 onOpenPersona = { persona -> navController.navigate(Routes.personaDetail(persona)) },
-                autoSendMessage = pendingAutoMessage,
-                onAutoMessageSent = onAutoMessageSent,
             )
         }
         composable(Routes.SETTINGS) {

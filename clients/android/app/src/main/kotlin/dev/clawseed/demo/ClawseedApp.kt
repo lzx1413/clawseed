@@ -13,12 +13,13 @@ import androidx.compose.runtime.setValue
 import androidx.navigation.compose.rememberNavController
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.scheduled.ScheduledTask
-import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.ui.drawer.SessionDrawer
 import dev.clawseed.demo.ui.navigation.ClawseedNavHost
 import dev.clawseed.demo.ui.navigation.Routes
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import androidx.core.content.ContextCompat
 
 @Composable
 fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.runtime.MutableState<String?> = remember { mutableStateOf(null) }) {
@@ -31,9 +32,6 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     var hasPendingNewSessionPersona by rememberSaveable { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
 
-    // Auto-send message state for "Run Now" from scheduled tasks
-    var pendingAutoMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingAutoTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val defaultPersonaName by localStore.defaultPersonaName.collectAsState(initial = null)
 
@@ -41,8 +39,6 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     val notifSessionId = notificationSessionId.value
     LaunchedEffect(notifSessionId) {
         val target = notifSessionId ?: return@LaunchedEffect
-        pendingAutoMessage = null
-        pendingAutoTaskId = null
         notificationSessionId.value = null
         currentSessionId = target
         pendingNewSessionPersona = null
@@ -63,8 +59,6 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     }
 
     fun switchSession(sessionId: String?, persona: String? = null, hasPersona: Boolean = false) {
-        pendingAutoMessage = null
-        pendingAutoTaskId = null
         currentSessionId = sessionId
         pendingNewSessionPersona = persona
         hasPendingNewSessionPersona = hasPersona
@@ -81,13 +75,9 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     }
 
     fun onRunTask(task: ScheduledTask) {
-        switchSession(task.sessionId)
-        pendingAutoMessage = task.message
-        pendingAutoTaskId = task.id
-    }
-
-    fun onAutoMessageSent() {
-        pendingAutoMessage = null
+        val intent = Intent(context, ClawseedService::class.java)
+            .putExtra(ClawseedService.EXTRA_TASK_ID, task.id)
+        ContextCompat.startForegroundService(context, intent)
     }
 
     androidx.compose.material3.ModalNavigationDrawer(
@@ -128,14 +118,6 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                 }
                 currentSessionId = id
                 refreshKey++
-                // Update scheduled task sessionId if auto-run is pending
-                val taskId = pendingAutoTaskId
-                if (taskId != null && id != null) {
-                    pendingAutoTaskId = null
-                    scope.launch {
-                        ScheduledTaskStore(context).updateTaskById(taskId) { it.copy(sessionId = id) }
-                    }
-                }
                 scope.launch { localStore.setActiveSessionId(id) }
             },
             onSessionEstablished = {
@@ -149,8 +131,6 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                 hasPendingNewSessionPersona = false
             },
             localStore = localStore,
-            pendingAutoMessage = pendingAutoMessage,
-            onAutoMessageSent = { onAutoMessageSent() },
             onRunTask = { task -> onRunTask(task) },
             onOpenTaskSession = { sessionId -> switchSession(sessionId) },
         )

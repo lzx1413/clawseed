@@ -145,7 +145,7 @@ internal class ChatClient(
         httpClient.dispatcher.executorService.shutdown()
     }
 
-    fun sendMessage(content: String, debug: Boolean = false, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList()) {
+    fun sendMessage(content: String, debug: Boolean = false, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(), runId: String? = null) {
         require(attachments.size <= 4) { "At most 4 images may be attached" }
         require(files.size <= dev.clawseed.sdk.core.model.FileAttachmentLimits.MAX_FILES) { "At most 4 files may be attached" }
         require(content.isNotBlank() || attachments.isNotEmpty() || files.isNotEmpty()) { "Message cannot be empty" }
@@ -161,6 +161,7 @@ internal class ChatClient(
                 attachments.forEach { image -> add(buildJsonObject { put("type", "image"); put("id", image.id) }) }
             })
             if (debug) put("debug", true)
+            runId?.let { put("run_id", it) }
         }.toString()
         if (state == ConnectionState.CONNECTED) {
             check(webSocket?.send(msg) == true) { "WebSocket rejected message" }

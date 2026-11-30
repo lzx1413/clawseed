@@ -386,9 +386,10 @@ pub async fn run_gateway(
         None
     };
 
-    let media_store = sqlite_backend
+    let media_store: Arc<dyn clawseed_tools::plugins::PluginMediaStore> = sqlite_backend
         .clone()
-        .map(|backend| backend as Arc<dyn clawseed_tools::plugins::PluginMediaStore>);
+        .map(|backend| backend as Arc<dyn clawseed_tools::plugins::PluginMediaStore>)
+        .unwrap_or_else(|| Arc::new(session_assets::UnavailablePluginMediaStore));
     let session_backend = sqlite_backend.map(|backend| backend as Arc<dyn SessionBackend>);
     let plugin_tools: Vec<(
         Arc<dyn clawseed_api::tool::Tool>,
@@ -397,7 +398,7 @@ pub async fn run_gateway(
         clawseed_tools::plugins::load_plugin_tools_with_media_store(
             &config.workspace_dir,
             &config.plugins,
-            media_store,
+            Some(media_store),
         )
         .await
         .into_iter()

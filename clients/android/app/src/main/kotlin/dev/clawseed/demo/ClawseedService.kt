@@ -33,6 +33,7 @@ import dev.clawseed.demo.R
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.scheduled.AlarmSchedule
 import dev.clawseed.demo.scheduled.TaskStatus
+import dev.clawseed.demo.scheduled.TaskRun
 import dev.clawseed.demo.datatransfer.DataCategory
 import dev.clawseed.demo.datatransfer.DataTransferManager
 import dev.clawseed.demo.datatransfer.AutoBackupDestination
@@ -159,6 +160,7 @@ class ClawseedService : Service() {
             gatewayFailed = false
             serviceJob = scope.launch {
                 try {
+                    ScheduledTaskStore(this@ClawseedService).resetInterruptedRuns()
                     // Register flows before starting so they're available during Starting state
                     ClawSeedAndroid.setDownloadProgress(gateway.downloadProgress)
                     gateway.start()
@@ -280,19 +282,32 @@ class ClawseedService : Service() {
             return
         }
 
-        val claimed = store.claim(taskId, plannedAt) ?: return
+        val claimed = store.claim(taskId, plannedAt)
+        if (claimed == null) {
+            val current = store.tasksAsList().find { it.id == taskId }
+            if (current?.enabled == true) {
+                ScheduledTaskManager.scheduleAlarm(this, current)
+            } else {
+                ScheduledTaskManager.cancelAlarm(this, taskId)
+            }
+            return
+        }
         val run = claimed.runs.last()
         val finalSessionId = run.sessionId
         updateNotification(getString(R.string.svc_notification_executing, claimed.name))
 
+        var session: dev.clawseed.sdk.core.ClawSeedSession? = null
+        var responseJob: Job? = null
         try {
-            val session = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
-            registerServiceTools(session)
-            session.connect(finalSessionId, run.persona?.takeIf { it != "default" })
-            runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(session.tools) }
+            val activeSession = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
+            session = activeSession
+            registerServiceTools(activeSession)
+            validateScheduledTarget(activeSession.gateway, run)
+            activeSession.connect(finalSessionId, run.persona?.takeIf { it != "default" })
+            runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(activeSession.tools) }
 
             val connected = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                while (session.connectionState.value != dev.clawseed.sdk.core.model.ConnectionState.CONNECTED) {
+                while (activeSession.connectionState.value != dev.clawseed.sdk.core.model.ConnectionState.CONNECTED) {
                     kotlinx.coroutines.delay(200)
                 }
                 true
@@ -301,25 +316,28 @@ class ClawseedService : Service() {
 
             val responseBuilder = StringBuilder()
             var error: String? = null
-            val responseJob = scope.launch {
-                session.events.collect { event ->
+            responseJob = scope.launch {
+                activeSession.events.collect { event ->
                     when (event) {
                         is dev.clawseed.sdk.core.model.ChatEvent.Done -> {
-                            responseBuilder.clear()
-                            responseBuilder.append(event.fullResponse)
+                            if (event.runId == null || event.runId == run.id) {
+                                responseBuilder.clear()
+                                responseBuilder.append(event.fullResponse)
+                            }
                         }
                         is dev.clawseed.sdk.core.model.ChatEvent.Error -> error = event.message
                         else -> Unit
                     }
                 }
             }
-            session.sendMessage(claimed.message)
+            activeSession.sendMessageWithRunId(claimed.message, run.id)
+            store.markDispatched(taskId, run.id)
             val completed = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
                 while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(500)
                 responseBuilder.isNotEmpty() || error != null
             } ?: false
             responseJob.cancel()
-            session.disconnect()
+            activeSession.disconnect()
 
             val response = responseBuilder.toString()
             if (completed && response.isNotBlank() && error == null) {
@@ -332,10 +350,37 @@ class ClawseedService : Service() {
             }
         } catch (e: Exception) {
             val message = e.message ?: getString(R.string.svc_execution_failed)
-            store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
+            store.finishRun(
+                taskId,
+                run.id,
+                TaskStatus.FAILED,
+                message,
+                pause = e is ScheduledTargetUnavailable,
+            )
             showTaskErrorNotification(claimed, message, finalSessionId)
         } finally {
+            responseJob?.cancel()
+            runCatching { session?.disconnect() }
             ScheduledTaskManager.onTaskFired(this, taskId)
+        }
+    }
+
+    private class ScheduledTargetUnavailable(message: String) : IllegalStateException(message)
+
+    private suspend fun validateScheduledTarget(
+        gateway: dev.clawseed.sdk.core.client.GatewayClient,
+        run: TaskRun,
+    ) {
+        if (run.mode == dev.clawseed.demo.scheduled.TaskSessionMode.EXISTING) {
+            val sessions = gateway.sessions().getOrElse { throw it }
+            if (sessions.none { it.id == run.sessionId }) {
+                throw ScheduledTargetUnavailable(getString(R.string.svc_task_session_missing))
+            }
+        }
+        val persona = run.persona?.takeIf { it != "default" } ?: return
+        val personas = gateway.personas().getOrElse { throw it }
+        if (personas.none { it.name == persona }) {
+            throw ScheduledTargetUnavailable(getString(R.string.svc_task_persona_missing, persona))
         }
     }
 

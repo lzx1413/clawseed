@@ -121,6 +121,14 @@ class ScheduledTaskStore(private val context: Context) {
         }
     }
 
+    suspend fun markDispatched(taskId: String, id: String) {
+        updateTaskById(taskId) { task ->
+            task.copy(runs = task.runs.map { run ->
+                if (run.id == id && run.finishedAt == null) run.copy(dispatched = true) else run
+            })
+        }
+    }
+
     suspend fun resetInterruptedRuns() = mutex.withLock {
         val interrupted = context.getString(R.string.task_error_interrupted)
         val current = tasksAsList()

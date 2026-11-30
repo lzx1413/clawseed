@@ -597,6 +597,8 @@
     <string name="svc_connection_timeout">Connection timeout</string>
     <string name="svc_no_response">No response (timeout)</string>
     <string name="svc_execution_failed">Execution failed</string>
+    <string name="svc_task_session_missing">The scheduled task session no longer exists</string>
+    <string name="svc_task_persona_missing">The scheduled task persona no longer exists: %1$s</string>
     <string name="svc_alarm_name_with_message">Alarm: %1$s</string>
     <string name="svc_alarm_name_with_time">Alarm %1$s</string>
     <string name="svc_alarm_message">Alarm fired</string>

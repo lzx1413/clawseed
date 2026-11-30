@@ -51,4 +51,42 @@ class AlarmScheduleTest {
         assertEquals(emptyList<Int>(), old.repeatDays)
         assertEquals(TaskRepeat.WEEKDAY, old.repeat)
     }
+
+    @Test fun newSessionRunsKeepTheTaskUnboundAndCreateDistinctSessions() {
+        val task = ScheduledTask(
+            name = "Briefing",
+            message = "Prepare the briefing",
+            hour = 8,
+            minute = 0,
+            repeat = TaskRepeat.DAILY,
+            sessionMode = TaskSessionMode.NEW,
+            persona = "default",
+        )
+
+        val first = task.claimRun(time(7, 8), time(7, 8))!!
+        val second = first.claimRun(time(8, 8), time(8, 8))!!
+
+        assertNull(first.sessionId)
+        assertNull(second.sessionId)
+        assertNotEquals(first.runs.last().sessionId, second.runs.last().sessionId)
+        assertEquals(2, second.sessionIds.size)
+    }
+
+    @Test fun existingSessionRunsRequireThePlannedTriggerAndBinding() {
+        val task = ScheduledTask(
+            name = "Follow up",
+            message = "Continue the draft",
+            hour = 8,
+            minute = 0,
+            repeat = TaskRepeat.DAILY,
+            sessionId = "existing-session",
+            sessionMode = TaskSessionMode.EXISTING,
+        )
+        val planned = time(7, 8)
+
+        val scheduled = task.copy(nextTriggerAt = planned)
+        assertNull(scheduled.claimRun(planned + 1, planned))
+        val claimed = scheduled.claimRun(planned, planned)!!
+        assertEquals("existing-session", claimed.runs.last().sessionId)
+    }
 }

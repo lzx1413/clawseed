@@ -61,7 +61,11 @@ sealed class ChatEvent {
     data object ChunkReset : ChatEvent()
 
     /** Final turn completion event containing the assembled response. */
-    data class Done(val fullResponse: String, val metrics: ResponseMetrics? = null) : ChatEvent()
+    data class Done(
+        val fullResponse: String,
+        val metrics: ResponseMetrics? = null,
+        val runId: String? = null,
+    ) : ChatEvent()
 
     /** Informational event describing a server-side tool invocation. */
     data class ToolCallStarted(
@@ -171,6 +175,7 @@ sealed class ChatEvent {
                     metrics = obj["metrics"]?.takeUnless { it is JsonNull }?.let {
                         runCatching { json.decodeFromJsonElement<ResponseMetrics>(it) }.getOrNull()
                     },
+                    runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
                 )
                 "tool_call" -> ToolCallStarted(
                     id = obj["id"]?.jsonPrimitive?.content ?: "",

@@ -597,6 +597,8 @@
     <string name="svc_connection_timeout">连接超时</string>
     <string name="svc_no_response">超时无响应</string>
     <string name="svc_execution_failed">执行失败</string>
+    <string name="svc_task_session_missing">定时任务绑定的会话已不存在</string>
+    <string name="svc_task_persona_missing">定时任务绑定的分身已不存在：%1$s</string>
     <string name="svc_alarm_name_with_message">闹钟: %1$s</string>
     <string name="svc_alarm_name_with_time">闹钟 %1$s</string>
     <string name="svc_alarm_message">闹钟响了</string>
