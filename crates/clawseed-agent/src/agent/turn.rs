@@ -190,6 +190,7 @@ impl Agent {
 
     /// Execute a single agent turn: send message, dispatch tools, return final text.
     pub async fn turn(&mut self, user_message: &str) -> Result<String> {
+        self.current_turn_attachments.clear();
         if self.refresh_user_profile().await && !self.history.is_empty() {
             self.rebuild_system_prompt()?;
         }
@@ -332,6 +333,7 @@ impl Agent {
         let turn_started = std::time::Instant::now();
         let mut metrics = super::metrics::TurnMetrics::default();
         self.validate_image_model(!attachments.is_empty())?;
+        self.current_turn_attachments = attachments.clone();
         if self.refresh_user_profile().await && !self.history.is_empty() {
             self.rebuild_system_prompt()?;
         }

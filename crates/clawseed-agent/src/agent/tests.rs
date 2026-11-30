@@ -18,6 +18,10 @@ struct MockProvider {
     responses: Mutex<Vec<ChatResponse>>,
 }
 
+struct VisionMockProvider {
+    responses: Mutex<Vec<ChatResponse>>,
+}
+
 struct ProfileInferenceProvider;
 
 struct CountingInferenceProvider {
@@ -54,6 +58,39 @@ impl Provider for MockProvider {
             });
         }
         Ok(guard.remove(0))
+    }
+}
+
+#[async_trait]
+impl Provider for VisionMockProvider {
+    async fn chat_with_system(
+        &self,
+        _system_prompt: Option<&str>,
+        _message: &str,
+        _model: &str,
+        _temperature: Option<f64>,
+    ) -> Result<String> {
+        Ok("ok".into())
+    }
+
+    async fn chat(
+        &self,
+        _request: ChatRequest<'_>,
+        _model: &str,
+        _temperature: Option<f64>,
+    ) -> Result<ChatResponse> {
+        let mut guard = self.responses.lock();
+        if guard.is_empty() {
+            return Ok(response(
+                "done",
+                clawseed_api::provider::StopReason::EndTurn,
+            ));
+        }
+        Ok(guard.remove(0))
+    }
+
+    fn supports_image_attachments(&self, _model: &str) -> bool {
+        true
     }
 }
 
@@ -113,6 +150,39 @@ impl Provider for CountingInferenceProvider {
 }
 
 struct MockTool;
+
+struct AttachmentCaptureTool {
+    counts: Arc<Mutex<Vec<usize>>>,
+}
+
+#[async_trait]
+impl Tool for AttachmentCaptureTool {
+    fn name(&self) -> &str {
+        "capture_attachments"
+    }
+
+    fn description(&self) -> &str {
+        "capture attachment count"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        self.counts.lock().push(ctx.image_attachments().len());
+        Ok(ToolResult {
+            success: true,
+            output: "captured".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
 
 #[async_trait]
 impl Tool for MockTool {
@@ -368,6 +438,62 @@ async fn turn_with_native_dispatcher_handles_tool_results_variant() {
             .iter()
             .any(|msg| matches!(msg, ConversationMessage::ToolResults(_)))
     );
+}
+
+#[tokio::test]
+async fn streamed_turn_passes_current_attachments_to_tools() {
+    let provider = Box::new(VisionMockProvider {
+        responses: Mutex::new(vec![
+            ChatResponse {
+                text: Some(String::new()),
+                tool_calls: vec![clawseed_api::provider::ToolCall {
+                    id: "tc-image".into(),
+                    name: "capture_attachments".into(),
+                    arguments: "{}".into(),
+                }],
+                usage: None,
+                reasoning_content: None,
+                stop_reason: clawseed_api::provider::StopReason::EndTurn,
+            },
+            response("done", clawseed_api::provider::StopReason::EndTurn),
+        ]),
+    });
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let observer: Arc<dyn Observer> = Arc::new(crate::observer::NoopObserver);
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .tools(vec![Box::new(AttachmentCaptureTool {
+            counts: counts.clone(),
+        })])
+        .memory(make_memory())
+        .observer(observer)
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .build()
+        .expect("agent builder should succeed");
+    let attachment = clawseed_api::provider::ImageAttachment {
+        id: "att_0123456789abcdef0123456789abcdef".into(),
+        mime_type: "image/png".into(),
+        size_bytes: 1,
+        width: 1,
+        height: 1,
+        resolved_path: None,
+    };
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+
+    agent
+        .turn_streamed_with_files(
+            "inspect this image",
+            vec![attachment],
+            Vec::new(),
+            event_tx,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(*counts.lock(), vec![1]);
 }
 
 #[test]
