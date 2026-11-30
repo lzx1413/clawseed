@@ -576,6 +576,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "serde",

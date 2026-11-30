@@ -53,6 +53,15 @@ pub struct SessionState {
 /// Trait for session persistence backends.
 #[async_trait]
 pub trait SessionBackend: Send + Sync + 'static {
+    fn open_asset(
+        &self,
+        _session_key: &str,
+        _user: &str,
+        _id: &str,
+    ) -> anyhow::Result<(std::fs::File, String)> {
+        anyhow::bail!("Media storage unavailable")
+    }
+
     fn upload_image(
         &self,
         _session_key: &str,

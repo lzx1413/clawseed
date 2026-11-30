@@ -86,6 +86,10 @@ class GatewayClient(
         return builder.build()
     }
 
+    fun assetUrl(sessionId: String, assetId: String): String = baseUrl.trimEnd('/').toHttpUrl().newBuilder()
+        .addPathSegment("api").addPathSegment("sessions").addPathSegment(sessionId)
+        .addPathSegment("assets").addPathSegment(assetId).build().toString()
+
     suspend fun uploadImage(sessionId: String, bytes: ByteArray): Result<dev.clawseed.sdk.core.model.ImageAttachment> = withContext(Dispatchers.IO) {
         runCatching {
             require(bytes.isNotEmpty() && bytes.size <= 5 * 1024 * 1024) { "Image must not exceed 5 MiB" }

@@ -107,7 +107,12 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
                     delete = { id ->
                         // Release pooled connections so deleted conversations cannot be reused.
                         ClawSeedAndroid.sessionManager().disconnect(id)
-                        gatewayClient().deleteSession(id)
+                        val gateway = gatewayClient()
+                        gateway.deleteSession(id).onSuccess {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                dev.clawseed.demo.ui.chat.SessionMedia(getApplication(), gateway, id).delete()
+                            }
+                        }
                     },
                     onDeleted = { id ->
                         deletedIds += id

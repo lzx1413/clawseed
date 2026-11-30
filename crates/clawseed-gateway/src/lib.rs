@@ -13,6 +13,7 @@ pub mod auth_rate_limit;
 pub mod handlers;
 pub mod ratelimit;
 pub mod remote_tool;
+mod session_assets;
 mod session_attachments;
 pub mod session_backend;
 pub mod session_queue;
@@ -363,20 +364,50 @@ pub async fn run_gateway(
         .into_iter()
         .map(|t| Arc::from(t) as Arc<dyn clawseed_api::tool::Tool>)
         .collect();
+    // ── Session persistence for WS chat ─────────────────────
+    let sqlite_backend = if config.gateway.session_persistence {
+        match SqliteSessionBackend::new(&config.workspace_dir) {
+            Ok(b) => {
+                tracing::info!("Gateway session persistence enabled (SQLite)");
+                if config.gateway.session_ttl_hours > 0
+                    && let Ok(cleaned) = b.cleanup_stale(config.gateway.session_ttl_hours)
+                    && cleaned > 0
+                {
+                    tracing::info!("Cleaned up {cleaned} stale gateway sessions");
+                }
+                Some(Arc::new(b))
+            }
+            Err(e) => {
+                tracing::warn!("Session persistence disabled: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let media_store = sqlite_backend
+        .clone()
+        .map(|backend| backend as Arc<dyn clawseed_tools::plugins::PluginMediaStore>);
+    let session_backend = sqlite_backend.map(|backend| backend as Arc<dyn SessionBackend>);
     let plugin_tools: Vec<(
         Arc<dyn clawseed_api::tool::Tool>,
         clawseed_api::tool_registry::ToolSource,
     )> = if config.plugins.enabled {
-        clawseed_tools::plugins::load_plugin_tools(&config.workspace_dir, &config.plugins)
-            .await
-            .into_iter()
-            .map(|registration| {
-                (
-                    Arc::from(registration.tool) as Arc<dyn clawseed_api::tool::Tool>,
-                    registration.source,
-                )
-            })
-            .collect()
+        clawseed_tools::plugins::load_plugin_tools_with_media_store(
+            &config.workspace_dir,
+            &config.plugins,
+            media_store,
+        )
+        .await
+        .into_iter()
+        .map(|registration| {
+            (
+                Arc::from(registration.tool) as Arc<dyn clawseed_api::tool::Tool>,
+                registration.source,
+            )
+        })
+        .collect()
     } else {
         Vec::new()
     };
@@ -429,28 +460,6 @@ pub async fn run_gateway(
                     .then(|| Arc::<str>::from(hash_webhook_secret(trimmed_secret)))
             })
         });
-
-    // ── Session persistence for WS chat ─────────────────────
-    let session_backend: Option<Arc<dyn SessionBackend>> = if config.gateway.session_persistence {
-        match SqliteSessionBackend::new(&config.workspace_dir) {
-            Ok(b) => {
-                tracing::info!("Gateway session persistence enabled (SQLite)");
-                if config.gateway.session_ttl_hours > 0
-                    && let Ok(cleaned) = b.cleanup_stale(config.gateway.session_ttl_hours)
-                    && cleaned > 0
-                {
-                    tracing::info!("Cleaned up {cleaned} stale gateway sessions");
-                }
-                Some(Arc::new(b))
-            }
-            Err(e) => {
-                tracing::warn!("Session persistence disabled: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
 
     // ── Pairing guard ──────────────────────────────────────
     let pairing = Arc::new(PairingGuard::new(
@@ -672,6 +681,10 @@ pub async fn run_gateway(
 
     // Build router with middleware
     let image_router = Router::new()
+        .route(
+            "/api/sessions/{id}/assets/{asset_id}",
+            get(api::handle_api_asset_read),
+        )
         .route(
             "/api/sessions/{id}/attachments",
             post(api::handle_api_image_upload),

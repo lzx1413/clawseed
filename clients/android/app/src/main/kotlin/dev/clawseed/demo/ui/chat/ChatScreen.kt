@@ -322,6 +322,12 @@ fun ChatScreen(
     val isImeVisible by remember(imeInsets, density) {
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val mediaGateway = viewModel.mediaGateway(uiState.currentSessionId)
+    val sessionMedia = remember(mediaGateway, uiState.currentSessionId) {
+        val id = uiState.currentSessionId
+        if (id != null && mediaGateway != null) SessionMedia(context, mediaGateway, id) else null
+    }
     val lastAssistantId = remember(uiState.messages) {
         val last = uiState.messages.lastOrNull()
         if (last is ChatEntry.AssistantMessage || last is ChatEntry.ToolInvocations || last is ChatEntry.Thinking) {
@@ -481,22 +487,24 @@ fun ChatScreen(
                             && !entry.isStreaming
                             && entry.id == lastAssistantId
                         val canSpeak = entry is ChatEntry.AssistantMessage && !entry.isStreaming
-                        MessageBubble(
-                            onReadImage = { id -> viewModel.readImage(uiState.currentSessionId.orEmpty(), id) },
-                            entry = if (entry is ChatEntry.AssistantMessage && !uiState.showDebugInfo)
-                                entry.copy(
-                                    metrics = null,
-                                    estimatedTokens = null,
-                                    estimatedToolTokens = null,
-                                ) else entry,
-                            onRegenerate = if (isLastAssistant && !isLoading) ({ viewModel.regenerateLastResponse() }) else null,
-                            onSpeak = if (canSpeak) ({ viewModel.speakMessage(entry.content, entry.id) }) else null,
-                            onStop = if (canSpeak) ({ viewModel.stopSpeech() }) else null,
-                            onPresentationAction = if (!isLoading) ({ command ->
-                                viewModel.sendMessage(command, uiState.currentSessionId)
-                            }) else null,
-                            isSpeakingThis = canSpeak && uiState.speakingMessageId == entry.id,
-                        )
+                        androidx.compose.runtime.CompositionLocalProvider(LocalSessionMedia provides sessionMedia) {
+                            MessageBubble(
+                                onReadImage = { id -> viewModel.readImage(uiState.currentSessionId.orEmpty(), id) },
+                                entry = if (entry is ChatEntry.AssistantMessage && !uiState.showDebugInfo)
+                                    entry.copy(
+                                        metrics = null,
+                                        estimatedTokens = null,
+                                        estimatedToolTokens = null,
+                                    ) else entry,
+                                onRegenerate = if (isLastAssistant && !isLoading) ({ viewModel.regenerateLastResponse() }) else null,
+                                onSpeak = if (canSpeak) ({ viewModel.speakMessage(entry.content, entry.id) }) else null,
+                                onStop = if (canSpeak) ({ viewModel.stopSpeech() }) else null,
+                                onPresentationAction = if (!isLoading) ({ command ->
+                                    viewModel.sendMessage(command, uiState.currentSessionId)
+                                }) else null,
+                                isSpeakingThis = canSpeak && uiState.speakingMessageId == entry.id,
+                            )
+                        }
                     }
                     if (uiState.streamingContent.isNotEmpty()) {
                         item(key = "__streaming__", contentType = ChatEntry.AssistantMessage::class.java) {

@@ -1,10 +1,13 @@
 # 多媒体展示
 
-当用户要求展示、分析或处理图片、音频、视频、缩略图或媒体链接时使用这个 Skill。
+当用户要求展示图片、播放音频、播放视频或把媒体结果返回客户端时使用这个 Skill。
 
-多媒体显示由 Android 客户端提供的 `media_present` 工具完成。这个工具只负责把媒体
-描述交给客户端，实际读取和渲染由客户端完成。显示当前回合上传的图片时传入
-`attachment_ids`，显示插件生成的文件时传入 workspace 根目录下的相对 `path`。
+显式展示当前会话上传的图片时使用 Android 客户端提供的 `media_present` 工具，并传入
+`attachment_ids`。插件已经返回 `presentation` 时直接使用已有结果，不要再次调用
+`media_present`。插件生成的文件由执行宿主保存为会话资源后交给客户端读取。
+
+图片分析由视觉模型或图片处理插件完成。分析过程中需要展示图片时，再返回
+`presentation` 或调用 `media_present`。
 
 ## 当前回合的图片
 
@@ -75,15 +78,15 @@ workspace 中寻找同一张图片，也不要要求用户再次提供宿主文�
 }
 ```
 
-Android 客户端会按 workspace 根目录解析这个相对路径并展示文件。已经有
-`presentation` 时不要再次调用 `media_present`。
+执行宿主会校验这个相对路径，将文件保存为当前会话的独立副本并生成 `asset_id`。Android
+客户端按 `asset_id` 读取文件。已经有 `presentation` 时不要再次调用 `media_present`。
 插件不要返回宿主绝对路径，也不要生成 `asset_id`。
 
 规则如下：
 
 - `output` 用简短文字说明结果，供 Agent 继续推理。
 - `presentation` 只放客户端需要渲染的图片、音频、视频或链接。
-- 远程媒体 URL 必须使用 HTTPS。本地插件媒体使用相对 `path`，由 Android 客户端读取并展示。
+- 远程媒体 URL 必须使用 HTTPS。本地插件媒体使用相对 `path`，由执行宿主转换为 `asset_id`。
 - 媒体 block 只包含与用户请求相关的内容，避免重复展示候选媒体。
 - 用户只要求一张图片时返回一个 `image` block。用户要求比较时再返回多个 block。
 - 图表、指标和多图切换使用 `visualize-dashboard` Skill。

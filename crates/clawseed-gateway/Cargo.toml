@@ -20,7 +20,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
@@ -40,11 +40,14 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 http-body-util = "0.1"
 rcgen = { version = "0.13", optional = true }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 chrono = { workspace = true }
 rusqlite = { workspace = true }
 rand = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = []
@@ -52,7 +55,7 @@ android = ["clawseed-agent/android", "clawseed-tools/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-memory/local-embedding"]
 channel-nostr = []
 observability-prometheus = []
-tls-tests = ["dep:rcgen", "dep:tempfile"]
+tls-tests = ["dep:rcgen"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

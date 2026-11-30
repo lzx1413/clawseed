@@ -13,6 +13,7 @@ use super::session_backend::{PersistedMessage, SessionBackend, SessionMetadata, 
 
 pub struct SqliteSessionBackend {
     pub(super) conn: Arc<Mutex<Connection>>,
+    pub(super) asset_dir: std::path::PathBuf,
     pub(super) image_dir: std::path::PathBuf,
 }
 
@@ -74,6 +75,12 @@ impl SqliteSessionBackend {
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_key);
 
+            CREATE TABLE IF NOT EXISTS media_assets (
+                id TEXT PRIMARY KEY,
+                session_key TEXT NOT NULL,
+                mime TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS media_assets_session ON media_assets(session_key);
             CREATE TABLE IF NOT EXISTS image_attachments (
                 id TEXT PRIMARY KEY,
                 session_key TEXT NOT NULL,
@@ -168,6 +175,7 @@ impl SqliteSessionBackend {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             image_dir: db_dir.join("images"),
+            asset_dir: db_dir.join("assets"),
         })
     }
 
@@ -249,7 +257,17 @@ impl SessionBackend for SqliteSessionBackend {
         self.find_images(session_key, user_id, ids)
     }
 
+    fn open_asset(
+        &self,
+        session_key: &str,
+        user: &str,
+        id: &str,
+    ) -> anyhow::Result<(std::fs::File, String)> {
+        self.read_asset(session_key, user, id)
+    }
+
     fn cleanup_images(&self) -> anyhow::Result<usize> {
+        self.collect_assets(&self.conn.lock())?;
         self.collect_images()
     }
 
@@ -504,6 +522,7 @@ impl SessionBackend for SqliteSessionBackend {
             "DELETE FROM sessions WHERE session_key = ?1",
             params![session_key],
         )?;
+        self.collect_assets(&conn)?;
         Ok(deleted > 0)
     }
 
@@ -586,6 +605,7 @@ impl SessionBackend for SqliteSessionBackend {
             "DELETE FROM sessions WHERE last_activity < ?1",
             params![cutoff],
         )?;
+        self.collect_assets(&conn)?;
         Ok(deleted)
     }
 

@@ -57,7 +57,7 @@ internal fun buildSessionHistory(
         .toList()
     return SessionHistory(
         pinned = sorted.filter { it.id in pinnedSessionIds },
-        groups = sorted.groupBy { taskSessions[it.id]?.first ?: "persona:${sessionPersona(it) ?: "default"}" }.map { (groupKey, entries) ->
+        groups = sorted.groupBy { taskSessions[it.id]?.first ?: sessionPersona(it)?.let { name -> "persona:$name" } ?: "default" }.map { (_, entries) ->
             val task = entries.firstNotNullOfOrNull { taskSessions[it.id] }
             val persona = if (task == null) sessionPersona(entries.first()) else null
             // Keep headers for personas with only pins so bulk actions remain reachable.

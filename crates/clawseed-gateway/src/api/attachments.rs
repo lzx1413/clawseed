@@ -100,3 +100,74 @@ pub async fn handle_api_image_read(
         ),
     }
 }
+
+fn byte_range(value: &str, size: u64) -> Option<(u64, u64)> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let last = size.checked_sub(1)?;
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().ok()?;
+        return (suffix > 0).then_some((size.saturating_sub(suffix), last));
+    }
+    let start = start.parse().ok()?;
+    let end = if end.is_empty() {
+        last
+    } else {
+        end.parse::<u64>().ok()?.min(last)
+    };
+    (start <= end).then_some((start, end))
+}
+
+pub async fn handle_api_asset_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((session_id, id)): Path<(String, String)>,
+) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let Some(backend) = state.session_backend else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        backend.open_asset(&format!("gw_{session_id}"), crate::LOCAL_OWNER_USER_ID, &id)
+    })
+    .await;
+    let Ok(Ok((file, mime))) = opened else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut file = tokio::fs::File::from_std(file);
+    let Ok(metadata) = file.metadata().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let size = metadata.len();
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    let length = if let Some(range) = headers.get(header::RANGE) {
+        let Some((start, end)) = range.to_str().ok().and_then(|s| byte_range(s, size)) else {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+            )
+                .into_response();
+        };
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        end - start + 1
+    } else {
+        size
+    };
+    response
+        .header(header::CONTENT_LENGTH, length)
+        .body(axum::body::Body::from_stream(
+            tokio_util::io::ReaderStream::new(file.take(length)),
+        ))
+        .unwrap()
+}

@@ -343,6 +343,7 @@ fun SessionDrawer(
                             val expanded = if (searching) groupKey !in searchCollapsedKeys
                             else groupKey !in uiState.collapsedPersonaKeys
                             item(key = "persona:$groupKey", contentType = "persona") {
+                                val deleteLabel = group.label ?: stringResource(R.string.drawer_default_persona)
                                 PersonaGroupHeader(
                                     persona = group.label,
                                     isTaskGroup = group.taskId != null,
@@ -352,7 +353,7 @@ fun SessionDrawer(
                                     actionsEnabled = !deleting && !selectionMode,
                                     onDeleteAll = {
                                         deletionRequest = PersonaDeletionRequest(
-                                            group.label ?: stringResource(R.string.drawer_default_persona),
+                                            deleteLabel,
                                             if (group.taskId != null) {
                                                 taskSessions.filterValues { it.first == "task:${group.taskId}" }.keys.toList()
                                             } else {

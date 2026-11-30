@@ -10,7 +10,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,41 +18,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.sdk.core.model.MediaReference
 import android.net.Uri
-import java.io.File
 
 @Composable
 internal fun VideoContentCard(
     media: MediaReference,
     title: String?,
-    readAsset: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
-    val url = media.safeHttpsUrl()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val assetId = media.assetId?.takeIf { it.isNotBlank() }
-    val localPath = media.path?.takeIf { it.isNotBlank() }
-    var localFile by remember(localPath, assetId) { mutableStateOf<File?>(null) }
-    LaunchedEffect(url, localPath, assetId) {
-        if (url == null && (localPath != null || assetId != null)) {
-            readAsset?.invoke(localPath ?: assetId!!)?.getOrNull()?.let { bytes ->
-                localFile = File.createTempFile("clawseed-video-", ".media", context.cacheDir).also {
-                    it.writeBytes(bytes)
-                }
-            }
-        }
+    val host = dev.clawseed.demo.ui.chat.LocalSessionMedia.current
+    val location = remember(host, media) {
+        host?.resolve(media) ?: media.safeHttpsUrl()?.let { dev.clawseed.demo.ui.chat.MediaLocation(Uri.parse(it)) }
     }
-    DisposableEffect(localFile) {
-        onDispose { localFile?.delete() }
-    }
-    val mediaUri: Uri? = url?.let(Uri::parse) ?: localFile?.let(Uri::fromFile)
-    if (mediaUri == null) {
+    if (location == null) {
         Text(
             text = androidx.compose.ui.res.stringResource(R.string.msg_video_unavailable),
             modifier = modifier.padding(top = 8.dp),
@@ -62,14 +44,19 @@ internal fun VideoContentCard(
         )
         return
     }
-    val player = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUri))
-            prepare()
-            playWhenReady = false
+    val player = remember(location.uri, location.headers) { location.player(context) }
+    var failed by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) { failed = true }
         }
+        player.addListener(listener)
+        onDispose { player.release() }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    if (failed) {
+        Text(androidx.compose.ui.res.stringResource(R.string.msg_video_unavailable))
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()

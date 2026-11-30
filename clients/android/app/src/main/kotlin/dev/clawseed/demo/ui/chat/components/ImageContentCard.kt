@@ -25,6 +25,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import dev.clawseed.demo.ui.chat.LocalSessionMedia
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import dev.clawseed.demo.R
@@ -44,20 +48,30 @@ internal fun ImageContentCard(
     val url = media.safeHttpsUrl()
     val assetId = media.assetId?.takeIf { it.isNotBlank() }
     val localPath = media.path?.takeIf { it.isNotBlank() }
+    val host = LocalSessionMedia.current
+    val location = remember(host, media) { host?.resolve(media) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val resolvedImage = remember(location) {
+        location?.let {
+            ImageRequest.Builder(context).data(it.uri).httpHeaders(NetworkHeaders.Builder().apply {
+                it.headers.forEach { (name, value) -> set(name, value) }
+            }.build()).build()
+        }
+    }
     val imageLoader = rememberRichMediaImageLoader()
     var assetResult by remember(localPath, assetId) { mutableStateOf<Result<ByteArray>?>(null) }
     var showPreview by remember(url, localPath, assetId) { mutableStateOf(false) }
     val colorScheme = MaterialTheme.colorScheme
 
     LaunchedEffect(assetId, localPath, url) {
-        if (url == null && (localPath != null || assetId != null)) {
-            val source = localPath ?: assetId
-            assetResult = readAsset?.invoke(source!!)
+        if (url == null && localPath == null && assetId != null && !assetId.startsWith("app_asset_") && !assetId.startsWith("gateway_asset_")) {
+            assetResult = readAsset?.invoke(assetId)
                 ?: Result.failure(IllegalStateException("Image attachment reader unavailable"))
         }
     }
 
-    val imageModel: Any? = url ?: assetResult?.getOrNull()
+    val imageModel: Any? = resolvedImage ?: url ?: assetResult?.getOrNull()
+    var loadFailed by remember(imageModel) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -67,7 +81,7 @@ internal fun ImageContentCard(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (imageModel == null && (localPath != null || assetId != null) && assetResult == null) {
+        if (imageModel == null && assetId?.startsWith("att_") == true && assetResult == null) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp))
         } else if (imageModel == null) {
             Text(
@@ -78,6 +92,8 @@ internal fun ImageContentCard(
         } else {
             AsyncImage(
                 model = imageModel,
+                onError = { loadFailed = true },
+                onSuccess = { loadFailed = false },
                 imageLoader = imageLoader,
                 contentDescription = alt ?: stringResource(R.string.msg_image_attachment),
                 contentScale = ContentScale.Crop,
@@ -87,6 +103,7 @@ internal fun ImageContentCard(
                     .clip(ClawSeedShapes.Content)
                     .clickable { showPreview = true },
             )
+            if (loadFailed) Text(stringResource(R.string.msg_image_unavailable))
             alt?.takeIf { it.isNotBlank() }?.let { description ->
                 Text(
                     text = description,

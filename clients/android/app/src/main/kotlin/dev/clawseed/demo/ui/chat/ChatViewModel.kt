@@ -29,7 +29,6 @@ import dev.clawseed.demo.scheduled.AlarmSchedule
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.android.ChatAccumulator
 import dev.clawseed.sdk.core.ClawSeedSession
-import dev.clawseed.sdk.embedded.GatewayConfigManager
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.ChatEvent
 import dev.clawseed.sdk.core.model.ContentBlock
@@ -64,7 +63,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import java.util.Locale
-import java.io.File
 
 /**
  * Strip enrichment prefixes that the gateway adds for LLM prompt cache fidelity.
@@ -841,27 +839,17 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         return true
     }
 
+    internal fun mediaGateway(id: String?): dev.clawseed.sdk.core.client.GatewayClient? {
+        val session = currentSlot?.session ?: return null
+        if (id == null || session.sessionInfo.value?.sessionId != id) return null
+        return session.gateway
+    }
+
     private val attachmentImageCache = AttachmentImageCache()
 
     internal suspend fun readImage(sessionId: String, id: String): Result<ByteArray> {
         val session = currentSlot?.session ?: return Result.failure(IllegalStateException("会话未连接"))
         if (session.sessionInfo.value?.sessionId != sessionId) return Result.failure(IllegalStateException("会话已切换"))
-        if (!id.startsWith("att_") && !id.startsWith("asset_")) {
-            return attachmentImageCache.load("${ChatImageDrafts.key(session.gateway, sessionId)}:path:$id") {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        require(!id.startsWith("/") && !id.contains("..")) { "媒体路径无效" }
-                        val workspace = GatewayConfigManager(getApplication()).workspaceDir().canonicalFile
-                        val file = File(workspace, id).canonicalFile
-                        require(file.toPath().startsWith(workspace.toPath())) { "媒体路径超出 workspace" }
-                        require(file.isFile) { "媒体文件不存在" }
-                        val bytes = file.readBytes()
-                        require(bytes.size <= 5 * 1024 * 1024) { "媒体文件过大" }
-                        bytes
-                    }
-                }
-            }
-        }
         return attachmentImageCache.load("${ChatImageDrafts.key(session.gateway, sessionId)}:$id") {
             session.gateway.readImage(sessionId, id)
         }
@@ -1269,7 +1257,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private fun registerTools(session: ClawSeedSession) {
         session.tools.register(
             name = "media_present",
-            description = "在 Android 客户端显示媒体。显示当前回合上传的图片时传 attachment_ids，显示插件生成的 workspace 相对路径时传 path。",
+            description = "在 Android 客户端显示媒体。当前会话的用户图片使用 attachment_ids。path 仅适用于 Android 本地插件或内嵌网关的 workspace 文件。插件已经返回 presentation 时不要调用此工具。",
             parameters = """{
                 "type":"object",
                 "properties":{
@@ -1289,18 +1277,26 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 val attachmentIds = args["attachment_ids"]?.jsonArray
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
                     .orEmpty()
+                require(attachmentIds.size <= 4) { "最多显示 4 张图片" }
+                require(attachmentIds.all { it.matches(Regex("att_[0-9a-f]{32}")) }) {
+                    "attachment_ids 必须是当前会话的图片附件 ID"
+                }
                 require(path != null || attachmentIds.isNotEmpty()) { "缺少 path 或 attachment_ids" }
                 require(path == null || attachmentIds.isEmpty()) { "path 与 attachment_ids 只能选择一个" }
                 val mediaType = args["media_type"]?.jsonPrimitive?.contentOrNull ?: "image"
                 require(mediaType in setOf("image", "audio", "video")) { "不支持的媒体类型" }
                 val mimeType = args["mime_type"]?.jsonPrimitive?.contentOrNull
+                val imported = path?.let {
+                    val id = session.sessionInfo.value?.sessionId ?: error("会话未连接")
+                    withContext(Dispatchers.IO) { SessionMedia(getApplication(), session.gateway, id).snapshot(it, mediaType, mimeType) }
+                }
                 val blocks = buildJsonArray {
-                    if (path != null) {
+                    if (imported != null) {
                         add(buildJsonObject {
                             put("type", mediaType)
                             put("media", buildJsonObject {
-                                put("path", path)
-                                mimeType?.let { put("mime_type", it) }
+                                put("asset_id", imported.first)
+                                put("mime_type", imported.second)
                             })
                             if (mediaType == "image") {
                                 args["alt"]?.jsonPrimitive?.contentOrNull?.let { put("alt", it) }

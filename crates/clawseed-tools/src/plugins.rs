@@ -375,7 +375,13 @@ impl PluginClient {
             .collect()
     }
 
-    async fn call(&self, tool_name: &str, args: Value, context: Value) -> Result<Value> {
+    async fn call(
+        &self,
+        tool: &PluginTool,
+        args: Value,
+        context: Value,
+        ctx: &dyn ToolContext,
+    ) -> Result<ToolResult> {
         let mut guard = self.session.lock().await;
         if guard.is_none() {
             if self.restart_attempts.fetch_add(1, Ordering::Relaxed) >= 3 {
@@ -394,7 +400,7 @@ impl PluginClient {
                     "protocol_version": PROTOCOL_VERSION,
                 "session_token": self.session_token().await,
                     "request_id": Uuid::new_v4().to_string(),
-                    "tool_name": tool_name,
+                    "tool_name": tool.inner_name,
                     "args": args,
                     "context": context.clone(),
                     "attachments": context.get("attachments").cloned().unwrap_or_else(|| json!([]))
@@ -407,7 +413,19 @@ impl PluginClient {
         } else {
             self.restart_attempts.store(0, Ordering::Relaxed);
         }
-        result
+        let mut result = plugin_tool_result(result?)?;
+        // Snapshot before releasing the process lock: its next call may reuse the output path.
+        if let (Some(store), Some(presentation)) = (&tool.media_store, &mut result.presentation) {
+            store
+                .snapshot(
+                    ctx,
+                    &self.workspace,
+                    self.manifest.permissions.workspace != "none",
+                    presentation,
+                )
+                .await?;
+        }
+        Ok(result)
     }
 
     async fn stop_session(&self, session: &mut Option<PluginSession>) {
@@ -595,6 +613,7 @@ struct PluginTool {
     inner_name: String,
     spec: ToolSpec,
     qualified_name: String,
+    media_store: Option<Arc<dyn PluginMediaStore>>,
 }
 
 struct MaterializedAttachments {
@@ -682,8 +701,7 @@ impl Tool for PluginTool {
             .as_ref()
             .map(|value| value.context.clone())
             .unwrap_or_else(|| serde_json::json!({}));
-        let value = self.client.call(&self.inner_name, args, context).await?;
-        plugin_tool_result(value)
+        self.client.call(self, args, context, _ctx).await
     }
 }
 
@@ -722,10 +740,30 @@ fn plugin_tool_result(value: Value) -> Result<ToolResult> {
     })
 }
 
+/// Host-side persistence for files returned by a local plugin.
+#[async_trait]
+pub trait PluginMediaStore: Send + Sync {
+    async fn snapshot(
+        &self,
+        ctx: &dyn ToolContext,
+        workspace: &Path,
+        can_read: bool,
+        presentation: &mut ToolPresentation,
+    ) -> Result<()>;
+}
+
 /// Discover and initialize enabled local plugins.
 pub async fn load_plugin_tools(
     workspace_dir: &Path,
     config: &PluginsConfig,
+) -> Vec<PluginToolRegistration> {
+    load_plugin_tools_with_media_store(workspace_dir, config, None).await
+}
+
+pub async fn load_plugin_tools_with_media_store(
+    workspace_dir: &Path,
+    config: &PluginsConfig,
+    media_store: Option<Arc<dyn PluginMediaStore>>,
 ) -> Vec<PluginToolRegistration> {
     if !config.enabled || config.max_loaded == 0 {
         return Vec::new();
@@ -809,6 +847,7 @@ pub async fn load_plugin_tools(
                         inner_name,
                         spec,
                         qualified_name,
+                        media_store: media_store.clone(),
                     }),
                     source: ToolSource::Plugin {
                         plugin_id: plugin_id.clone(),
