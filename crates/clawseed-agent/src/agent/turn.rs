@@ -264,7 +264,7 @@ impl Agent {
                     )));
                 self.trim_history();
 
-                self.complete_turn(user_message, &final_text);
+                self.complete_turn(user_message, &final_text).await;
                 return Ok(final_text);
             }
 
@@ -630,7 +630,7 @@ impl Agent {
                         .send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
                         .await;
                 }
-                self.complete_turn(user_message, &final_text);
+                self.complete_turn(user_message, &final_text).await;
                 return Ok(final_text);
             }
 

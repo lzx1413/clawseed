@@ -32,12 +32,125 @@ pub struct OutboxLease {
     pub lease_until: String,
 }
 
+/// A conversation event retained as Evidence before asynchronous extraction.
+#[derive(Debug, Clone)]
+pub struct EventCapture {
+    pub source_id: String,
+    pub source_version: String,
+    pub excerpt: String,
+    pub author_role: String,
+}
+
+/// The durable event payload associated with a leased extraction job.
+#[derive(Debug, Clone)]
+pub struct OutboxEvidence {
+    pub evidence_id: String,
+    pub source_id: String,
+    pub source_version: String,
+    pub excerpt: String,
+}
+
 impl SqliteKnowledgeStore {
     pub fn new(workspace: &Path) -> Self {
         Self {
             path: workspace.join("memory/knowledge.db"),
             conn: Default::default(),
         }
+    }
+
+    /// Persist an event and enqueue exactly one extraction job for it.
+    pub async fn capture_event(
+        &self,
+        scope: &KnowledgeScope,
+        event: EventCapture,
+    ) -> Result<String> {
+        validate_text(&event.source_id, 512)?;
+        validate_text(&event.source_version, 128)?;
+        validate_text(&event.author_role, 64)?;
+        validate_text(&event.excerpt, 16 * 1024)?;
+        self.transaction(scope, TransactionBehavior::Immediate, move |tx, s| {
+            let EventCapture {
+                source_id,
+                source_version,
+                excerpt,
+                author_role,
+            } = event;
+            let evidence_id = tx
+                .query_row(
+                    "SELECT id FROM evidence WHERE user_id=?1 AND namespace=?2
+                     AND source_type='conversation' AND source_id=?3 AND source_version=?4",
+                    params![s.user_id, s.namespace, source_id, source_version],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let evidence_id = if let Some(id) = evidence_id {
+                id
+            } else {
+                let id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO evidence(user_id,namespace,id,source_type,source_id,source_version,
+                     author_role,observed_at,sensitivity,excerpt,content_hash)
+                     VALUES(?1,?2,?3,'conversation',?4,?5,?6,?7,'private',?8,?9)",
+                    params![
+                        s.user_id,
+                        s.namespace,
+                        id,
+                        source_id,
+                        source_version,
+                        author_role,
+                        now(),
+                        excerpt,
+                        format!("{:x}", Sha256::digest(excerpt.as_bytes()))
+                    ],
+                )?;
+                id
+            };
+            tx.execute(
+                "INSERT INTO knowledge_outbox(user_id,namespace,evidence_id,job_kind,extractor_version)
+                 VALUES(?1,?2,?3,'conversation_extract','1') ON CONFLICT DO NOTHING",
+                params![s.user_id, s.namespace, evidence_id],
+            )?;
+            Ok(evidence_id)
+        })
+        .await
+    }
+
+    /// Read the source payload for a currently leased extraction job.
+    pub async fn outbox_evidence(
+        &self,
+        scope: &KnowledgeScope,
+        lease: &OutboxLease,
+    ) -> Result<OutboxEvidence> {
+        let lease = lease.clone();
+        self.transaction(scope, TransactionBehavior::Deferred, move |tx, s| {
+            tx.query_row(
+                "SELECT e.id,e.source_id,e.source_version,e.excerpt
+                 FROM evidence e JOIN knowledge_outbox o
+                 ON o.user_id=e.user_id AND o.namespace=e.namespace AND o.evidence_id=e.id
+                 WHERE o.user_id=?1 AND o.namespace=?2 AND o.evidence_id=?3
+                   AND o.job_kind=?4 AND o.extractor_version=?5 AND o.state='running'
+                   AND o.lease_token=?6 AND e.deleted_at IS NULL",
+                params![
+                    s.user_id,
+                    s.namespace,
+                    lease.evidence_id,
+                    lease.job_kind,
+                    lease.extractor_version,
+                    lease.lease_token
+                ],
+                |row| {
+                    Ok(OutboxEvidence {
+                        evidence_id: row.get(0)?,
+                        source_id: row.get(1)?,
+                        source_version: row.get(2)?,
+                        excerpt: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .context("leased outbox evidence is unavailable")
+        })
+        .await
     }
 
     async fn transaction<T: Send + 'static>(

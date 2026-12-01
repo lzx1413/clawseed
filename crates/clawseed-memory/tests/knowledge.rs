@@ -1,5 +1,5 @@
 use clawseed_api::knowledge::*;
-use clawseed_memory::knowledge::SqliteKnowledgeStore;
+use clawseed_memory::knowledge::{EventCapture, SqliteKnowledgeStore};
 use std::time::Duration;
 use tempfile::tempdir;
 
@@ -211,5 +211,34 @@ async fn outbox_leases_are_durable_idempotent_and_retryable() -> anyhow::Result<
             .await?
             .is_none()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn conversation_evidence_is_idempotent_and_survives_store_restart() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let s = scope("owner", "default");
+    let event = EventCapture {
+        source_id: "turn-1".into(),
+        source_version: "1".into(),
+        author_role: "user".into(),
+        excerpt: r#"{"user_text":"remember the project uses Rust","assistant_text":"noted","session_id":null,"persona_id":null}"#.into(),
+    };
+    let first = SqliteKnowledgeStore::new(dir.path())
+        .capture_event(&s, event.clone())
+        .await?;
+    let second = SqliteKnowledgeStore::new(dir.path())
+        .capture_event(&s, event)
+        .await?;
+    assert_eq!(first, second);
+
+    let store = SqliteKnowledgeStore::new(dir.path());
+    let lease = store
+        .claim_outbox(&s, "conversation_extract", "1", Duration::from_secs(30))
+        .await?
+        .expect("event should be recoverable after restart");
+    let evidence = store.outbox_evidence(&s, &lease).await?;
+    assert_eq!(evidence.evidence_id, first);
+    assert!(evidence.excerpt.contains("project uses Rust"));
     Ok(())
 }
