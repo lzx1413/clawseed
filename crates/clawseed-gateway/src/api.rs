@@ -16,6 +16,7 @@ mod cron;
 mod hooks;
 mod identity;
 mod integrations;
+mod knowledge;
 mod memory;
 mod plugins;
 mod providers;
@@ -27,7 +28,8 @@ mod tts;
 
 pub use self::{
     attachments::*, background::*, config::*, cron::*, hooks::*, identity::*, integrations::*,
-    memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*, system::*, tts::*,
+    knowledge::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*,
+    system::*, tts::*,
 };
 use config_secrets::{hydrate_config_for_save, mask_sensitive_fields};
 

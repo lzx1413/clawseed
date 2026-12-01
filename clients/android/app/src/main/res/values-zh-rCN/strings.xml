@@ -380,6 +380,16 @@
     <string name="knowledge_title">助手记得什么</string>
     <string name="knowledge_about_me">关于我</string>
     <string name="knowledge_memory">经历与知识</string>
+    <string name="knowledge_graph">知识图谱</string>
+    <string name="knowledge_capture">记录知识</string>
+    <string name="knowledge_entity_title">实体名称</string>
+    <string name="knowledge_evidence_content">来源内容</string>
+    <string name="knowledge_search">搜索实体</string>
+    <string name="knowledge_graph_stats">实体 %1$d · 关系 %2$d</string>
+    <string name="knowledge_outbox_stats">队列待处理 %1$d · 失败 %2$d</string>
+    <string name="knowledge_empty">暂无知识实体</string>
+    <string name="common_save">保存</string>
+    <string name="common_search">搜索</string>
     <string name="profile_filter_all">全部</string>
     <string name="profile_delete_selected">删除 %1$d 项</string>
     <string name="profile_reject_selected">拒绝所选项</string>

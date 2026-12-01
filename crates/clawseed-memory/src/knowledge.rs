@@ -5,6 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use clawseed_api::knowledge::*;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -48,6 +49,14 @@ pub struct OutboxEvidence {
     pub source_id: String,
     pub source_version: String,
     pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OutboxStats {
+    pub pending: u64,
+    pub running: u64,
+    pub failed: u64,
+    pub completed: u64,
 }
 
 impl SqliteKnowledgeStore {
@@ -149,6 +158,56 @@ impl SqliteKnowledgeStore {
             )
             .optional()?
             .context("leased outbox evidence is unavailable")
+        })
+        .await
+    }
+
+    /// Return a visible Evidence record in the selected writable namespace.
+    pub async fn get_evidence(&self, scope: &KnowledgeScope, id: String) -> Result<Evidence> {
+        self.transaction(scope, TransactionBehavior::Deferred, move |tx, s| {
+            tx.query_row(
+                "SELECT e.id,e.excerpt,e.observed_at FROM evidence e
+                 WHERE e.user_id=?1 AND e.namespace IN (?2,'public') AND e.id=?3
+                   AND e.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM knowledge_tombstones t WHERE t.user_id=e.user_id
+                     AND t.namespace=e.namespace AND t.target_kind='evidence' AND t.target_id=e.id)",
+                params![s.user_id, s.namespace, id],
+                |row| {
+                    Ok(Evidence {
+                        id: row.get(0)?,
+                        excerpt: row.get(1)?,
+                        observed_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .context("evidence not found")
+        })
+        .await
+    }
+
+    /// Count durable extraction work visible in the selected namespace.
+    pub async fn outbox_stats(&self, scope: &KnowledgeScope) -> Result<OutboxStats> {
+        self.transaction(scope, TransactionBehavior::Deferred, |tx, s| {
+            tx.query_row(
+                "SELECT
+                    SUM(job_kind!='manual_capture' AND state='pending'),
+                    SUM(job_kind!='manual_capture' AND state='running'),
+                    SUM(job_kind!='manual_capture' AND state='failed'),
+                    SUM(job_kind='manual_capture' OR state='completed')
+                 FROM knowledge_outbox
+                 WHERE user_id=?1 AND namespace IN (?2,'public')",
+                params![s.user_id, s.namespace],
+                |row| {
+                    Ok(OutboxStats {
+                        pending: row.get::<_, Option<u64>>(0)?.unwrap_or(0),
+                        running: row.get::<_, Option<u64>>(1)?.unwrap_or(0),
+                        failed: row.get::<_, Option<u64>>(2)?.unwrap_or(0),
+                        completed: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
+                    })
+                },
+            )
+            .map_err(Into::into)
         })
         .await
     }

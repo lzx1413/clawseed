@@ -45,6 +45,7 @@ import dev.clawseed.demo.ui.components.ClawSeedFloatingIconButton
 import dev.clawseed.demo.ui.components.ClawSeedCheckbox
 import dev.clawseed.demo.ui.components.ClawSeedTab
 import dev.clawseed.demo.ui.components.ClawSeedTabRow
+import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -113,6 +114,41 @@ fun UserProfileScreen(
         )
     }
 
+    if (uiState.knowledgeCaptureOpen) {
+        dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+            onDismissRequest = viewModel::closeKnowledgeCapture,
+            title = { Text(stringResource(R.string.knowledge_capture)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ClawSeedTextField(
+                        value = uiState.knowledgeCaptureTitle,
+                        onValueChange = { viewModel.updateKnowledgeCapture(title = it) },
+                        label = { Text(stringResource(R.string.knowledge_entity_title)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ClawSeedTextField(
+                        value = uiState.knowledgeCaptureContent,
+                        onValueChange = { viewModel.updateKnowledgeCapture(content = it) },
+                        label = { Text(stringResource(R.string.knowledge_evidence_content)) },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                ClawSeedButton(onClick = viewModel::saveKnowledgeCapture, enabled = !uiState.isSaving) {
+                    Text(stringResource(R.string.common_save))
+                }
+            },
+            dismissButton = {
+                ClawSeedTextButton(onClick = viewModel::closeKnowledgeCapture) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
@@ -129,7 +165,11 @@ fun UserProfileScreen(
                 actions = {
                     ClawSeedIconButton(
                         onClick = {
-                            if (uiState.tab == KnowledgeTab.MEMORY) viewModel.loadMemories() else viewModel.load()
+                            when (uiState.tab) {
+                                KnowledgeTab.MEMORY -> viewModel.loadMemories()
+                                KnowledgeTab.GRAPH -> viewModel.loadKnowledge()
+                                KnowledgeTab.ABOUT_ME -> viewModel.load()
+                            }
                         },
                         enabled = !uiState.isLoading && !uiState.isSaving,
                     ) {
@@ -150,6 +190,12 @@ fun UserProfileScreen(
                     contentDescription = stringResource(R.string.profile_add),
                 )
             }
+            if (!uiState.isSaving && uiState.tab == KnowledgeTab.GRAPH) {
+                ClawSeedAddAction(
+                    onClick = viewModel::openKnowledgeCapture,
+                    contentDescription = stringResource(R.string.knowledge_capture),
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
@@ -168,6 +214,11 @@ fun UserProfileScreen(
                     selected = uiState.tab == KnowledgeTab.MEMORY,
                     onClick = { viewModel.selectTab(KnowledgeTab.MEMORY) },
                     text = { Text(stringResource(R.string.knowledge_memory)) },
+                )
+                ClawSeedTab(
+                    selected = uiState.tab == KnowledgeTab.GRAPH,
+                    onClick = { viewModel.selectTab(KnowledgeTab.GRAPH) },
+                    text = { Text(stringResource(R.string.knowledge_graph)) },
                 )
             }
             val profileHeader: @Composable () -> Unit = {
@@ -208,6 +259,12 @@ fun UserProfileScreen(
                     modifier = Modifier.weight(1f),
                 )
 
+                uiState.tab == KnowledgeTab.GRAPH -> KnowledgeGraphList(
+                    state = uiState,
+                    viewModel = viewModel,
+                    modifier = Modifier.weight(1f),
+                )
+
                 else -> UserProfileList(
                     items = filteredItems,
                     hasFilters = uiState.categoryFilter != null || uiState.sourceFilter != null || uiState.statusFilter != null,
@@ -227,6 +284,64 @@ fun UserProfileScreen(
             if (uiState.isSaving) {
                 Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeGraphList(
+    state: UserProfileUiState,
+    viewModel: UserProfileViewModel,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ClawSeedTextField(
+                value = state.knowledgeQuery,
+                onValueChange = viewModel::updateKnowledgeQuery,
+                label = { Text(stringResource(R.string.knowledge_search)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            ClawSeedButton(onClick = viewModel::searchKnowledge, enabled = !state.isLoading) {
+                Text(stringResource(R.string.common_search))
+            }
+        }
+        val stats = state.knowledgeStats
+        val outbox = state.knowledgeOutbox
+        Text(
+            text = stringResource(
+                R.string.knowledge_graph_stats,
+                stats?.entities ?: 0,
+                stats?.relations ?: 0,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
+        Text(
+            text = stringResource(
+                R.string.knowledge_outbox_stats,
+                outbox?.pending ?: 0,
+                outbox?.failed ?: 0,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        if (state.knowledgeEntities.isEmpty()) {
+            Text(stringResource(R.string.knowledge_empty), style = MaterialTheme.typography.bodyMedium)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
+                items(state.knowledgeEntities, key = { it.id }) { entity ->
+                    Surface(shape = ClawSeedShapes.Card, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(entity.title, style = MaterialTheme.typography.titleMedium)
+                            Text(entity.nodeType, style = MaterialTheme.typography.labelSmall)
+                            Text(entity.evidence.excerpt, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(entity.evidence.id, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
                 }
             }
         }

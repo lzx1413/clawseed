@@ -380,6 +380,16 @@
     <string name="knowledge_title">What the assistant remembers</string>
     <string name="knowledge_about_me">About me</string>
     <string name="knowledge_memory">Experience &amp; knowledge</string>
+    <string name="knowledge_graph">Knowledge graph</string>
+    <string name="knowledge_capture">Capture knowledge</string>
+    <string name="knowledge_entity_title">Entity title</string>
+    <string name="knowledge_evidence_content">Evidence content</string>
+    <string name="knowledge_search">Search entities</string>
+    <string name="knowledge_graph_stats">Entities %1$d · Relations %2$d</string>
+    <string name="knowledge_outbox_stats">Queue pending %1$d · failed %2$d</string>
+    <string name="knowledge_empty">No knowledge entities</string>
+    <string name="common_save">Save</string>
+    <string name="common_search">Search</string>
     <string name="profile_filter_all">All</string>
     <string name="profile_delete_selected">Delete %1$d</string>
     <string name="profile_reject_selected">Reject selected</string>

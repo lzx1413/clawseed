@@ -24,6 +24,15 @@ import dev.clawseed.sdk.core.model.UserProfileChangePlanRequest
 import dev.clawseed.sdk.core.model.UserProfileChangePlan
 import dev.clawseed.sdk.core.model.UserProfileMutationResult
 import dev.clawseed.sdk.core.model.MemoryEntries
+import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
+import dev.clawseed.sdk.core.model.KnowledgeEntities
+import dev.clawseed.sdk.core.model.KnowledgeEvidence
+import dev.clawseed.sdk.core.model.KnowledgeMutationResult
+import dev.clawseed.sdk.core.model.KnowledgeOutboxStats
+import dev.clawseed.sdk.core.model.KnowledgeRelations
+import dev.clawseed.sdk.core.model.KnowledgeRelateRequest
+import dev.clawseed.sdk.core.model.KnowledgeSearchRequest
+import dev.clawseed.sdk.core.model.KnowledgeStats
 import dev.clawseed.sdk.core.model.PluginConfigPatch
 import dev.clawseed.sdk.core.model.PluginConfigState
 import dev.clawseed.sdk.core.model.PluginCatalog
@@ -354,6 +363,118 @@ class GatewayClient(
                 .build()
             val body = execute(Request.Builder().url(url).addAuth().build()).getOrThrow()
             json.decodeFromString<MemoryEntries>(body)
+        }
+    }
+
+    private fun knowledgeUrl(
+        path: String,
+        namespace: String? = null,
+        persona: String? = null,
+    ): okhttp3.HttpUrl = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegments("api/users/me/knowledge")
+        .apply {
+            path.takeIf(String::isNotBlank)?.let { addPathSegments(it) }
+            namespace?.takeIf(String::isNotBlank)?.let { addQueryParameter("namespace", it) }
+            persona?.takeIf(String::isNotBlank)?.let { addQueryParameter("persona", it) }
+        }
+        .build()
+
+    /** Captures an entity and its Evidence in the selected knowledge namespace. */
+    suspend fun captureKnowledge(
+        request: KnowledgeCaptureRequest,
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeMutationResult> {
+        val payload = json.encodeToString(KnowledgeCaptureRequest.serializer(), request)
+        val req = Request.Builder()
+            .url(knowledgeUrl("", namespace, persona))
+            .addAuth()
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(req).mapCatching { json.decodeFromString<KnowledgeMutationResult>(it) }
+    }
+
+    /** Searches visible entities by title, normalized name, or Evidence excerpt. */
+    suspend fun searchKnowledge(
+        request: KnowledgeSearchRequest = KnowledgeSearchRequest(),
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeEntities> {
+        val payload = json.encodeToString(KnowledgeSearchRequest.serializer(), request)
+        val req = Request.Builder()
+            .url(knowledgeUrl("search", namespace, persona))
+            .addAuth()
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(req).mapCatching { json.decodeFromString<KnowledgeEntities>(it) }
+    }
+
+    /** Adds a typed relationship between two entities. */
+    suspend fun relateKnowledge(
+        request: KnowledgeRelateRequest,
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeMutationResult> {
+        val payload = json.encodeToString(KnowledgeRelateRequest.serializer(), request)
+        val req = Request.Builder()
+            .url(knowledgeUrl("relate", namespace, persona))
+            .addAuth()
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(req).mapCatching { json.decodeFromString<KnowledgeMutationResult>(it) }
+    }
+
+    /** Returns visible entity and relation counts. */
+    suspend fun knowledgeStats(
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url(knowledgeUrl("stats", namespace, persona)).addAuth().build()
+            json.decodeFromString<KnowledgeStats>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Returns one-hop relationships for an entity. */
+    suspend fun knowledgeRelations(
+        entityId: String,
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeRelations> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(entityId, "UTF-8")
+            val req = Request.Builder()
+                .url(knowledgeUrl("entities/$encoded/relations", namespace, persona))
+                .addAuth()
+                .build()
+            json.decodeFromString<KnowledgeRelations>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Retrieves the Evidence excerpt backing a knowledge record. */
+    suspend fun knowledgeEvidence(
+        evidenceId: String,
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeEvidence> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(evidenceId, "UTF-8")
+            val req = Request.Builder()
+                .url(knowledgeUrl("evidence/$encoded", namespace, persona))
+                .addAuth()
+                .build()
+            json.decodeFromString<KnowledgeEvidence>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Returns durable extraction queue state for the selected namespace. */
+    suspend fun knowledgeOutbox(
+        namespace: String? = null,
+        persona: String? = null,
+    ): Result<KnowledgeOutboxStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url(knowledgeUrl("outbox", namespace, persona)).addAuth().build()
+            json.decodeFromString<KnowledgeOutboxStats>(execute(req).getOrThrow())
         }
     }
 

@@ -803,6 +803,34 @@ pub async fn run_gateway(
             "/api/users/me/knowledge/legacy-report",
             get(api::handle_api_knowledge_legacy_report),
         )
+        .route(
+            "/api/users/me/knowledge",
+            post(api::handle_api_knowledge_capture),
+        )
+        .route(
+            "/api/users/me/knowledge/search",
+            post(api::handle_api_knowledge_search),
+        )
+        .route(
+            "/api/users/me/knowledge/relate",
+            post(api::handle_api_knowledge_relate),
+        )
+        .route(
+            "/api/users/me/knowledge/stats",
+            get(api::handle_api_knowledge_stats),
+        )
+        .route(
+            "/api/users/me/knowledge/entities/{entity_id}/relations",
+            get(api::handle_api_knowledge_relations),
+        )
+        .route(
+            "/api/users/me/knowledge/evidence/{evidence_id}",
+            get(api::handle_api_knowledge_evidence),
+        )
+        .route(
+            "/api/users/me/knowledge/outbox",
+            get(api::handle_api_knowledge_outbox),
+        )
         .route("/api/cost", get(api::handle_api_cost))
         .route("/api/cli-tools", get(api::handle_api_cli_tools))
         .route("/api/channels", get(api::handle_api_channels))

@@ -11,6 +11,11 @@ import dev.clawseed.sdk.core.model.UserProfileItem
 import dev.clawseed.sdk.core.model.UserProfilePatch
 import dev.clawseed.sdk.core.model.UserProfileUpsert
 import dev.clawseed.sdk.core.model.MemoryEntry
+import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
+import dev.clawseed.sdk.core.model.KnowledgeEntity
+import dev.clawseed.sdk.core.model.KnowledgeOutboxStats
+import dev.clawseed.sdk.core.model.KnowledgeSearchRequest
+import dev.clawseed.sdk.core.model.KnowledgeStats
 import dev.clawseed.sdk.core.model.ProfileSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,9 +42,16 @@ data class UserProfileUiState(
     val categoryFilter: ProfileCategory? = null,
     val sourceFilter: ProfileSource? = null,
     val statusFilter: ProfileStatus? = null,
+    val knowledgeStats: KnowledgeStats? = null,
+    val knowledgeOutbox: KnowledgeOutboxStats? = null,
+    val knowledgeEntities: List<KnowledgeEntity> = emptyList(),
+    val knowledgeQuery: String = "",
+    val knowledgeCaptureTitle: String = "",
+    val knowledgeCaptureContent: String = "",
+    val knowledgeCaptureOpen: Boolean = false,
 )
 
-enum class KnowledgeTab { ABOUT_ME, MEMORY }
+enum class KnowledgeTab { ABOUT_ME, MEMORY, GRAPH }
 
 class UserProfileViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(UserProfileUiState())
@@ -68,7 +80,11 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectTab(tab: KnowledgeTab) {
         _uiState.value = _uiState.value.copy(tab = tab, selectedIds = emptySet())
-        if (tab == KnowledgeTab.MEMORY) loadMemories()
+        when (tab) {
+            KnowledgeTab.MEMORY -> loadMemories()
+            KnowledgeTab.GRAPH -> loadKnowledge()
+            KnowledgeTab.ABOUT_ME -> Unit
+        }
     }
 
     fun loadMemories() {
@@ -85,6 +101,77 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
                 .onFailure { error ->
                     _uiState.value = _uiState.value.copy(isLoading = false, error = error.message)
                 }
+        }
+    }
+
+    fun loadKnowledge() {
+        viewModelScope.launch {
+            if (!ClawSeedAndroid.isInitialized) return@launch
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            val client = ClawSeedAndroid.gatewayClient()
+            val stats = client.knowledgeStats()
+            val outbox = client.knowledgeOutbox()
+            val entities = client.searchKnowledge(KnowledgeSearchRequest(query = _uiState.value.knowledgeQuery))
+            val failure = stats.exceptionOrNull() ?: outbox.exceptionOrNull() ?: entities.exceptionOrNull()
+            _uiState.value = _uiState.value.copy(
+                knowledgeStats = stats.getOrNull() ?: _uiState.value.knowledgeStats,
+                knowledgeOutbox = outbox.getOrNull() ?: _uiState.value.knowledgeOutbox,
+                knowledgeEntities = entities.getOrNull()?.entities ?: _uiState.value.knowledgeEntities,
+                isLoading = false,
+                error = failure?.message,
+            )
+        }
+    }
+
+    fun updateKnowledgeQuery(value: String) {
+        _uiState.value = _uiState.value.copy(knowledgeQuery = value)
+    }
+
+    fun searchKnowledge() = loadKnowledge()
+
+    fun openKnowledgeCapture() {
+        _uiState.value = _uiState.value.copy(
+            knowledgeCaptureOpen = true,
+            knowledgeCaptureTitle = "",
+            knowledgeCaptureContent = "",
+            error = null,
+        )
+    }
+
+    fun updateKnowledgeCapture(title: String? = null, content: String? = null) {
+        _uiState.value = _uiState.value.copy(
+            knowledgeCaptureTitle = title ?: _uiState.value.knowledgeCaptureTitle,
+            knowledgeCaptureContent = content ?: _uiState.value.knowledgeCaptureContent,
+        )
+    }
+
+    fun closeKnowledgeCapture() {
+        _uiState.value = _uiState.value.copy(knowledgeCaptureOpen = false)
+    }
+
+    fun saveKnowledgeCapture() {
+        val state = _uiState.value
+        val title = state.knowledgeCaptureTitle.trim()
+        val content = state.knowledgeCaptureContent.trim()
+        if (title.isEmpty() || content.isEmpty()) {
+            _uiState.value = state.copy(error = "Title and content are required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSaving = true, error = null)
+            ClawSeedAndroid.gatewayClient().captureKnowledge(
+                KnowledgeCaptureRequest(
+                    operationId = "android-${java.util.UUID.randomUUID()}",
+                    nodeType = "project",
+                    title = title,
+                    content = content,
+                ),
+            ).onSuccess {
+                _uiState.value = _uiState.value.copy(knowledgeCaptureOpen = false, isSaving = false)
+                loadKnowledge()
+            }.onFailure { error ->
+                _uiState.value = _uiState.value.copy(isSaving = false, error = error.message)
+            }
         }
     }
 
