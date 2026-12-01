@@ -1,5 +1,6 @@
 use clawseed_api::knowledge::*;
 use clawseed_memory::knowledge::SqliteKnowledgeStore;
+use std::time::Duration;
 use tempfile::tempdir;
 
 fn scope(user: &str, ns: &str) -> KnowledgeScope {
@@ -156,5 +157,59 @@ async fn capture_rolls_back_if_outbox_write_fails() -> anyhow::Result<()> {
     }
     db.execute_batch("DROP TRIGGER fail_job")?;
     store.capture(&s, capture("a", "name")).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn outbox_leases_are_durable_idempotent_and_retryable() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let store = SqliteKnowledgeStore::new(dir.path());
+    let s = scope("owner", "default");
+    let captured = store.capture(&s, capture("outbox", "durable")).await?;
+
+    let lease = store
+        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+        .await?
+        .expect("capture creates an outbox item");
+    assert_eq!(lease.evidence_id, captured.evidence_id);
+    assert_eq!(lease.attempts, 1);
+    assert!(
+        store
+            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+            .await?
+            .is_none()
+    );
+
+    store
+        .fail_outbox(&s, &lease, "temporary extractor failure", Duration::ZERO, 2)
+        .await?;
+    let retry = store
+        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+        .await?
+        .expect("failed item is returned to the queue");
+    assert_eq!(retry.attempts, 2);
+    store
+        .fail_outbox(&s, &retry, "permanent extractor failure", Duration::ZERO, 2)
+        .await?;
+    assert!(
+        store
+            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+            .await?
+            .is_none()
+    );
+
+    let second = store.capture(&s, capture("outbox-2", "complete")).await?;
+    let complete = store
+        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+        .await?
+        .expect("second item is available");
+    assert_eq!(complete.evidence_id, second.evidence_id);
+    store.complete_outbox(&s, &complete).await?;
+    assert!(
+        store
+            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
+            .await?
+            .is_none()
+    );
     Ok(())
 }

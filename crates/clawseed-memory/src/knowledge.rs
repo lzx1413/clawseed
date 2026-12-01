@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
@@ -16,6 +17,19 @@ use uuid::Uuid;
 pub struct SqliteKnowledgeStore {
     path: PathBuf,
     conn: Arc<Mutex<Option<Connection>>>,
+}
+
+/// A durable outbox item leased by a worker. The lease token must be supplied
+/// when acknowledging or retrying the item so an expired worker cannot commit
+/// a result after another worker has reclaimed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxLease {
+    pub evidence_id: String,
+    pub job_kind: String,
+    pub extractor_version: String,
+    pub attempts: u32,
+    pub lease_token: String,
+    pub lease_until: String,
 }
 
 impl SqliteKnowledgeStore {
@@ -51,9 +65,21 @@ impl SqliteKnowledgeStore {
                 match version {
                     0 => {
                         tx.execute_batch(include_str!("knowledge_schema.sql"))?;
-                        tx.pragma_update(None, "user_version", 1)?;
+                        tx.pragma_update(None, "user_version", 2)?;
                     }
-                    1 => (),
+                    1 => {
+                        tx.execute_batch(
+                            "ALTER TABLE knowledge_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+                             ALTER TABLE knowledge_outbox ADD COLUMN available_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00.000Z';
+                             ALTER TABLE knowledge_outbox ADD COLUMN lease_token TEXT;
+                             ALTER TABLE knowledge_outbox ADD COLUMN lease_until TEXT;
+                             ALTER TABLE knowledge_outbox ADD COLUMN last_error TEXT;
+                             ALTER TABLE knowledge_outbox ADD COLUMN completed_at TEXT;
+                             CREATE INDEX IF NOT EXISTS knowledge_outbox_ready ON knowledge_outbox(user_id, namespace, state, available_at, lease_until);",
+                        )?;
+                        tx.pragma_update(None, "user_version", 2)?;
+                    }
+                    2 => (),
                     _ => anyhow::bail!("unsupported knowledge schema {version}"),
                 }
                 tx.commit()?;
@@ -95,6 +121,166 @@ impl SqliteKnowledgeStore {
              SELECT DISTINCT user_id,namespace,target_kind,target_id,evidence_id,?5 FROM knowledge_evidence
              WHERE user_id=?1 AND namespace=?2 AND target_kind=?3 AND target_id=?4", params![s.user_id, s.namespace, kind, id, now()])?;
             ensure!(count > 0, "missing target evidence");
+            Ok(())
+        })
+        .await
+    }
+
+    /// Claim one pending or expired outbox item for a worker.
+    pub async fn claim_outbox(
+        &self,
+        scope: &KnowledgeScope,
+        job_kind: &str,
+        extractor_version: &str,
+        lease_for: Duration,
+    ) -> Result<Option<OutboxLease>> {
+        ensure!(lease_for > Duration::ZERO, "outbox lease must be positive");
+        let job_kind = job_kind.to_owned();
+        let extractor_version = extractor_version.to_owned();
+        self.transaction(scope, TransactionBehavior::Immediate, move |tx, s| {
+            let now = now();
+            let candidate = tx
+                .query_row(
+                    "SELECT evidence_id,attempts FROM knowledge_outbox
+                     WHERE user_id=?1 AND namespace=?2 AND job_kind=?3 AND extractor_version=?4
+                     AND state IN ('pending','running')
+                     AND available_at<=?5
+                     AND (state='pending' OR lease_until IS NULL OR lease_until<=?5)
+                     AND EXISTS (SELECT 1 FROM evidence e WHERE e.user_id=knowledge_outbox.user_id
+                        AND e.namespace=knowledge_outbox.namespace AND e.id=knowledge_outbox.evidence_id
+                        AND e.deleted_at IS NULL)
+                     AND NOT EXISTS (SELECT 1 FROM knowledge_tombstones t WHERE t.user_id=knowledge_outbox.user_id
+                        AND t.namespace=knowledge_outbox.namespace AND t.target_kind='evidence'
+                        AND t.target_id=knowledge_outbox.evidence_id)
+                     ORDER BY available_at,evidence_id LIMIT 1",
+                    params![s.user_id, s.namespace, job_kind, extractor_version, now],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
+                )
+                .optional()?;
+            let Some((evidence_id, attempts)) = candidate else {
+                return Ok(None);
+            };
+            let token = Uuid::new_v4().to_string();
+            let lease_until = (Utc::now()
+                + chrono::Duration::from_std(lease_for).context("invalid outbox lease")?)
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+            let changed = tx.execute(
+                "UPDATE knowledge_outbox SET state='running',attempts=attempts+1,
+                 lease_token=?6,lease_until=?7,last_error=NULL
+                 WHERE user_id=?1 AND namespace=?2 AND evidence_id=?3 AND job_kind=?4
+                 AND extractor_version=?5 AND state IN ('pending','running')
+                 AND (state='pending' OR lease_until IS NULL OR lease_until<=?8)",
+                params![
+                    s.user_id,
+                    s.namespace,
+                    evidence_id,
+                    job_kind,
+                    extractor_version,
+                    token,
+                    lease_until,
+                    now
+                ],
+            )?;
+            ensure!(changed == 1, "outbox item was claimed by another worker");
+            Ok(Some(OutboxLease {
+                evidence_id,
+                job_kind,
+                extractor_version,
+                attempts: attempts + 1,
+                lease_token: token,
+                lease_until,
+            }))
+        })
+        .await
+    }
+
+    /// Mark a leased item complete. A stale lease cannot acknowledge work.
+    pub async fn complete_outbox(&self, scope: &KnowledgeScope, lease: &OutboxLease) -> Result<()> {
+        let lease = lease.clone();
+        self.transaction(scope, TransactionBehavior::Immediate, move |tx, s| {
+            let changed = tx.execute(
+                "UPDATE knowledge_outbox SET state='completed',completed_at=?7,
+                 lease_token=NULL,lease_until=NULL,last_error=NULL
+                 WHERE user_id=?1 AND namespace=?2 AND evidence_id=?3 AND job_kind=?4
+                 AND extractor_version=?5 AND state='running' AND lease_token=?6
+                 AND EXISTS (SELECT 1 FROM evidence e WHERE e.user_id=?1 AND e.namespace=?2
+                    AND e.id=?3 AND e.deleted_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM knowledge_tombstones t WHERE t.user_id=?1
+                    AND t.namespace=?2 AND t.target_kind='evidence' AND t.target_id=?3)",
+                params![
+                    s.user_id,
+                    s.namespace,
+                    lease.evidence_id,
+                    lease.job_kind,
+                    lease.extractor_version,
+                    lease.lease_token,
+                    now()
+                ],
+            )?;
+            ensure!(changed == 1, "outbox lease is stale or already completed");
+            Ok(())
+        })
+        .await
+    }
+
+    /// Return a leased item to the queue, or make it a visible failed item
+    /// after the retry budget is exhausted.
+    pub async fn fail_outbox(
+        &self,
+        scope: &KnowledgeScope,
+        lease: &OutboxLease,
+        error: &str,
+        retry_after: Duration,
+        max_attempts: u32,
+    ) -> Result<()> {
+        ensure!(max_attempts > 0, "outbox retry budget must be positive");
+        validate_text(error, 2_048)?;
+        let error = error.to_owned();
+        let lease = lease.clone();
+        self.transaction(scope, TransactionBehavior::Immediate, move |tx, s| {
+            let attempts: u32 = tx
+                .query_row(
+                    "SELECT attempts FROM knowledge_outbox WHERE user_id=?1 AND namespace=?2
+                     AND evidence_id=?3 AND job_kind=?4 AND extractor_version=?5
+                     AND state='running' AND lease_token=?6",
+                    params![
+                        s.user_id,
+                        s.namespace,
+                        lease.evidence_id,
+                        lease.job_kind,
+                        lease.extractor_version,
+                        lease.lease_token
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context("outbox lease is stale or already completed")?;
+            let terminal = attempts >= max_attempts;
+            let available_at = if terminal {
+                now()
+            } else {
+                (Utc::now()
+                    + chrono::Duration::from_std(retry_after)
+                        .context("invalid outbox retry delay")?)
+                .to_rfc3339_opts(SecondsFormat::Millis, true)
+            };
+            tx.execute(
+                "UPDATE knowledge_outbox SET state=?7,available_at=?8,lease_token=NULL,
+                 lease_until=NULL,last_error=?9
+                 WHERE user_id=?1 AND namespace=?2 AND evidence_id=?3 AND job_kind=?4
+                 AND extractor_version=?5 AND state='running' AND lease_token=?6",
+                params![
+                    s.user_id,
+                    s.namespace,
+                    lease.evidence_id,
+                    lease.job_kind,
+                    lease.extractor_version,
+                    lease.lease_token,
+                    if terminal { "failed" } else { "pending" },
+                    available_at,
+                    error
+                ],
+            )?;
             Ok(())
         })
         .await
