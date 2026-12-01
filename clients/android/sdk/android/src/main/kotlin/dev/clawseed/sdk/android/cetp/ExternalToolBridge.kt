@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.clawseed.sdk.core.tool.ClawSeedTool
+import dev.clawseed.sdk.core.tool.ToolAsset
 import dev.clawseed.sdk.core.tool.ToolRegistry
 import dev.clawseed.sdk.core.tool.ToolResult
 import java.security.MessageDigest
@@ -29,12 +30,65 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+
+private val cetpResultJson = Json { ignoreUnknownKeys = true }
+
+/** Maps the shared CETP result envelope to the WebSocket tool result. */
+internal fun parseCetpToolResult(payload: String): ToolResult {
+    val root = runCatching { cetpResultJson.parseToJsonElement(payload) }.getOrNull()
+        ?: return ToolResult.Success(payload)
+    val objectRoot = root as? JsonObject ?: return ToolResult.Success(payload)
+
+    val presentation = when (val value = objectRoot["presentation"]) {
+        null -> null
+        is JsonObject -> value
+        else -> return ToolResult.Failure("Invalid CETP tool presentation")
+    }
+    val assets = when (val value = objectRoot["assets"]) {
+        null -> emptyList()
+        is JsonArray -> parseCetpAssets(value)
+            ?: return ToolResult.Failure("Invalid CETP tool assets")
+        else -> return ToolResult.Failure("Invalid CETP tool assets")
+    }
+    if (presentation == null && assets.isEmpty()) return ToolResult.Success(payload)
+
+    val outputValue = objectRoot["output"] ?: JsonObject(
+        objectRoot.filterKeys { it != "presentation" && it != "assets" },
+    )
+    val output = when (outputValue) {
+        is JsonPrimitive -> outputValue.contentOrNull ?: outputValue.toString()
+        else -> outputValue.toString()
+    }
+    return ToolResult.Success(output, presentation, assets)
+}
+
+private fun parseCetpAssets(values: JsonArray): List<ToolAsset>? {
+    val assets = mutableListOf<ToolAsset>()
+    for (value in values) {
+        val asset = value as? JsonObject ?: return null
+        val path = asset["path"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val content = asset["content_base64"]?.jsonPrimitive?.contentOrNull
+            ?: asset["content"]?.jsonPrimitive?.contentOrNull
+            ?: asset["data"]?.jsonPrimitive?.contentOrNull
+            ?: return null
+        assets += ToolAsset(
+            path = path,
+            contentBase64 = content,
+            mimeType = asset["mime_type"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+    return assets
+}
 
 class ExternalToolBridge(private val context: Context) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -426,7 +480,7 @@ class ExternalToolBridge(private val context: Context) {
         }
 
         private fun handleV1Result(result: CetpResult<String>): ToolResult = when (result) {
-            is CetpResult.Success -> ToolResult.Success(result.data)
+            is CetpResult.Success -> parseCetpToolResult(result.data)
             is CetpResult.Accepted -> ToolResult.Failure("Unexpected asynchronous response from CETP v1 provider")
             is CetpResult.Error -> {
                 emitActionRequired(result, result.requestId)
@@ -614,7 +668,7 @@ class ExternalToolBridge(private val context: Context) {
                     if (encoded.toByteArray(Charsets.UTF_8).size > activeSession.limits.maxInlineResultBytes) {
                         ToolResult.Failure("CETP inline result exceeds negotiated limit")
                     } else {
-                        ToolResult.Success(encoded)
+                        parseCetpToolResult(encoded)
                     }
                 }
 
@@ -682,7 +736,7 @@ class ExternalToolBridge(private val context: Context) {
                 )) { "CETP file result digest mismatch" }
                 val content = output.toString(Charsets.UTF_8.name())
                 json.parseToJsonElement(content)
-                ToolResult.Success(content)
+                parseCetpToolResult(content)
             }.getOrElse { ToolResult.Failure(it.message ?: "Failed to read CETP file result") }
         }
 

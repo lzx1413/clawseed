@@ -372,6 +372,31 @@ result_fd = <只读 ParcelFileDescriptor>
 Consumer 必须校验声明的大小、摘要和 `output_schema`，设置本地读取上限，并关闭文件描述符。
 文件内容属于一次响应，不得假设路径稳定。未协商 `large_results` 时返回 `RESULT_TOO_LARGE`。
 
+文件或内联 JSON 的值可以使用 ClawSeed 工具结果封装，将 `output`、`presentation` 和可选的
+`assets` 一起返回：
+
+```json
+{
+  "output": "处理完成",
+  "presentation": {
+    "version": 1,
+    "blocks": [{
+      "type": "image",
+      "media": {"path": "outputs/result.png", "mime_type": "image/png"}
+    }]
+  },
+  "assets": [{
+    "path": "outputs/result.png",
+    "mime_type": "image/png",
+    "content_base64": "..."
+  }]
+}
+```
+
+Android Consumer 会把这个封装转换为 WebSocket `tool_result` 的同名字段。Gateway 随后保存
+`assets` 并将展示块中的相对路径替换为会话 `asset_id`。`assets` 中的路径必须与
+`presentation` 引用一致。
+
 ## 5. 错误模型
 
 错误响应必须包含 `status="error"`、`error_code`、面向用户的安全描述 `error_message`、

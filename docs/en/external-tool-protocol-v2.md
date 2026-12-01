@@ -396,6 +396,31 @@ The Consumer MUST enforce a local read limit, verify size, digest, and `output_s
 descriptor. The file belongs to one response; its path is not stable. Without `large_results`, the Provider
 returns `RESULT_TOO_LARGE`.
 
+Inline JSON and large-result file contents may use the ClawSeed tool-result envelope to return
+`output`, `presentation`, and optional `assets` together:
+
+```json
+{
+  "output": "Completed",
+  "presentation": {
+    "version": 1,
+    "blocks": [{
+      "type": "image",
+      "media": {"path": "outputs/result.png", "mime_type": "image/png"}
+    }]
+  },
+  "assets": [{
+    "path": "outputs/result.png",
+    "mime_type": "image/png",
+    "content_base64": "..."
+  }]
+}
+```
+
+The Android Consumer converts this envelope into the same-named fields in the WebSocket
+`tool_result`. The Gateway stores `assets` and replaces relative paths in the presentation with
+session `asset_id` values. Asset paths must match the paths referenced by the presentation.
+
 ## 5. Error Model
 
 An error response MUST include `status="error"`, `error_code`, a safely displayable `error_message`, a
