@@ -6,7 +6,7 @@
 
 ## Namespace Scope and Schema v2
 
-Memory identity is the pair `(namespace, key)`. Schema v2 replaces the legacy global key constraint with `UNIQUE(namespace, key)` and rebuilds the FTS index in the same checked transaction. Opening a legacy database verifies row counts, IDs, non-null namespaces, and FTS integrity; migration failure stops initialization instead of silently switching to another backend.
+SQLite identifies a memory by `(user_id, namespace, key)`. When opening an older database, schema v3 assigns existing rows and cached embeddings to the workspace owner, preserves IDs and session references, and marks the message-level source as `legacy_unknown`.
 
 Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, session, time range, exclusions, and minimum relevance are applied by SQLite before the result limit for BM25, vector, and LIKE fallback paths. Scoped behavior also applies to get, forget, list, export, purge, top-Core selection, and conflict resolution. `NamespacedMemory` exposes its private namespace plus `public`; it never exposes another persona's namespace.
 
@@ -102,13 +102,13 @@ pub trait Memory: Send + Sync {
 
 | Table | Fields | Description |
 |-------|--------|-------------|
-| `memories` | id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, embedding_content_hash | Memory storage with inline embeddings |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash | Memory storage with inline embeddings |
 | `memories_fts` | key, content (FTS5 virtual table on `memories`) | Full-text search index |
-| `embedding_cache` | content_hash, embedding (BLOB), created_at, accessed_at | LRU-evicted embedding cache |
+| `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU-evicted embedding cache |
 
 **PRAGMA Tuning**: WAL mode (concurrent reads), `synchronous=NORMAL` (2× write speed), `mmap_size=8MB`, `cache_size=-2000`, `temp_store=MEMORY`.
 
-**Migration System**: Auto-upgrades on every open. Schema v2 transactionally rebuilds legacy storage around `(namespace, key)`, backfills metadata, rebuilds FTS, and verifies data and index integrity before committing. It is idempotent and fails closed.
+The migration checks row counts and scoped identities, rebuilds the FTS index and verifies it against the stored content before committing.
 
 ### retrieval.rs — Multi-Stage Retrieval Pipeline
 

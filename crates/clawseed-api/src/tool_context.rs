@@ -17,6 +17,11 @@ pub trait ToolContext: Send + Sync {
         None
     }
 
+    /// Namespace assigned by the runtime after persona resolution.
+    fn knowledge_namespace(&self) -> &str {
+        "default"
+    }
+
     /// Identifier of the agent turn currently executing this tool.
     fn turn_id(&self) -> Option<&str> {
         None

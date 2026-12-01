@@ -40,6 +40,13 @@ impl Agent {
             tool_call_id,
             self.current_turn_attachments.clone(),
         )
+        .with_knowledge_namespace(
+            self.config
+                .memory_namespace
+                .clone()
+                .or_else(|| self.memory.accessible_namespaces().into_iter().next())
+                .unwrap_or_else(|| "default".into()),
+        )
     }
 
     async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {

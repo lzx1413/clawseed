@@ -298,12 +298,12 @@ fn migrates_v1_database_without_losing_rows_or_fts() {
         )
         .unwrap();
 
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(
         (row_count, id_count, default_count, fts_count),
         (2, 2, 2, 2)
     );
-    assert!(schema.contains("UNIQUE(namespace, key)"));
+    assert!(schema.contains("UNIQUE(user_id, namespace, key)"));
     assert!(schema.contains("namespace              TEXT NOT NULL"));
 }
 
@@ -539,4 +539,67 @@ async fn namespaced_sqlite_export_with_filter() {
     let results = ns_a.export(&filter).await.unwrap();
     assert_eq!(results.len(), 2);
     assert!(results.iter().all(|e| e.namespace == "agent-a"));
+}
+
+#[tokio::test]
+async fn two_users_can_share_namespace_key_and_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = SqliteMemory::new(dir.path())?;
+    let guest = SqliteMemory::new_for_user(dir.path(), "guest")?;
+    for (db, text) in [
+        (&owner, "private owner decision"),
+        (&guest, "private guest decision"),
+    ] {
+        db.store("key", text, MemoryCategory::Core, Some("session"))
+            .await?;
+        assert_eq!(db.count().await?, 1);
+    }
+    assert_eq!(
+        owner.export(&Default::default()).await?[0].content,
+        "private owner decision"
+    );
+    assert_eq!(
+        guest.recall("decision", 1, None, None, None, None).await?[0].content,
+        "private guest decision"
+    );
+    guest.purge_session("session").await?;
+    assert_eq!(guest.count().await?, 0);
+    assert_eq!(owner.count().await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn opening_v2_as_guest_preserves_owner_identity_and_cache() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("memory"))?;
+    let path = dir.path().join("memory/brain.db");
+    let db = rusqlite::Connection::open(path)?;
+    db.execute_batch(
+        "CREATE TABLE memories (
+        id TEXT PRIMARY KEY, key TEXT NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL,
+        embedding BLOB, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, session_id TEXT,
+        namespace TEXT NOT NULL, importance REAL, superseded_by TEXT, embedding_content_hash TEXT,
+        UNIQUE(namespace, key));
+        INSERT INTO memories VALUES ('original','key','old record','core',NULL,'2025','2025','chat',
+            'work',0.8,NULL,NULL);
+        CREATE TABLE embedding_cache (content_hash TEXT PRIMARY KEY,embedding BLOB NOT NULL,
+            created_at TEXT NOT NULL,accessed_at TEXT NOT NULL);
+        INSERT INTO embedding_cache VALUES ('hash',X'1234','2025','2026');
+        PRAGMA user_version=2;",
+    )?;
+    let guest = SqliteMemory::new_for_user(dir.path(), "guest")?;
+    assert_eq!(guest.count().await?, 0);
+    let owner = SqliteMemory::new(dir.path())?;
+    let entries = owner.export(&Default::default()).await?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, "original");
+    assert_eq!(entries[0].key, "key");
+    assert_eq!(entries[0].namespace, "work");
+    assert_eq!(entries[0].session_id.as_deref(), Some("chat"));
+    let preserved: bool=db.query_row("SELECT
+        EXISTS(SELECT 1 FROM memories WHERE id='original' AND user_id='owner' AND source_status='legacy_unknown')
+        AND EXISTS(SELECT 1 FROM embedding_cache WHERE user_id='owner' AND content_hash='hash' AND embedding=X'1234')",
+        [], |r| r.get(0))?;
+    assert!(preserved);
+    Ok(())
 }

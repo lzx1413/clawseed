@@ -80,7 +80,7 @@ async fn run_chat(
     let mut agent = Agent::from_config(&config).await?;
     let cli_session_id = uuid::Uuid::new_v4().to_string();
     agent.set_user_context(Some(clawseed_api::user_profile::UserContext {
-        user_id: "owner".into(),
+        user_id: clawseed_api::knowledge::LOCAL_OWNER_USER_ID.into(),
         session_id: Some(cli_session_id),
         persona_id: None,
     }));

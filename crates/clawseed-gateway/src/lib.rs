@@ -80,7 +80,7 @@ pub const MAX_BODY_SIZE: usize = 65_536;
 /// Default request timeout (30s) — prevents slow-loris attacks.
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Stable principal for the current local, single-user gateway mode.
-pub const LOCAL_OWNER_USER_ID: &str = "owner";
+pub use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
 
 /// Read gateway request timeout from `CLAWSEED_GATEWAY_TIMEOUT_SECS` env var
 /// at runtime, falling back to [`REQUEST_TIMEOUT_SECS`].

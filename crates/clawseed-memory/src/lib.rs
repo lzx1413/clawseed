@@ -11,6 +11,7 @@ pub mod decay;
 pub mod embeddings;
 pub mod hygiene;
 pub mod importance;
+pub mod knowledge;
 pub mod namespaced;
 pub mod none;
 pub mod relevance;

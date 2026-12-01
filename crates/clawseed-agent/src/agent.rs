@@ -657,12 +657,12 @@ impl Agent {
                 config.user_model.undo_retention_hours,
             )?;
             agent.set_user_profile_store(Some(Arc::new(store)), config.user_model.max_prompt_items);
-            agent.set_user_context(Some(UserContext {
-                user_id: "owner".into(),
-                session_id: None,
-                persona_id: None,
-            }));
         }
+        agent.set_user_context(Some(UserContext {
+            user_id: clawseed_api::knowledge::LOCAL_OWNER_USER_ID.into(),
+            session_id: None,
+            persona_id: None,
+        }));
         Ok(agent)
     }
 

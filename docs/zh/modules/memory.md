@@ -6,7 +6,7 @@
 
 ## Namespace 作用域与 schema v2
 
-记忆的身份由 `(namespace, key)` 共同确定。schema v2 将旧版全局 key 唯一约束改为 `UNIQUE(namespace, key)`，并在同一受检事务中重建 FTS 索引。打开旧数据库时会校验行数、ID、非空 namespace 和 FTS 完整性；迁移失败会停止初始化，不会静默切换到其他后端继续写入。
+SQLite 以 `(user_id, namespace, key)` 标识一条记忆。schema v3 将旧记录和向量缓存归入工作区所有者，保留 ID 和会话引用，并将旧记录的消息级来源标记为 `legacy_unknown`。
 
 作用域读取使用 `MemoryScope` 和 `MemoryQuery`。SQLite 在结果截断前应用 namespace、category、session、时间范围、排除项和最低相关度，覆盖 BM25、向量和 LIKE 兜底路径。get、forget、list、export、purge、top Core 和冲突处理也遵循相同作用域。`NamespacedMemory` 只暴露自身私有 namespace 与 `public`，不会读取其他 Persona 的 namespace。
 
@@ -102,13 +102,13 @@ pub trait Memory: Send + Sync {
 
 | 表 | 字段 | 说明 |
 |----|------|------|
-| `memories` | id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, embedding_content_hash | 记忆存储（嵌入内联存储） |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash | 记忆存储（嵌入内联存储） |
 | `memories_fts` | key, content（FTS5 虚拟表，基于 `memories`） | 全文搜索索引 |
-| `embedding_cache` | content_hash, embedding (BLOB), created_at, accessed_at | LRU 淘汰嵌入缓存 |
+| `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU 淘汰嵌入缓存 |
 
 **PRAGMA 调优**：WAL 模式（并发读）、`synchronous=NORMAL`（2× 写速度）、`mmap_size=8MB`、`cache_size=-2000`、`temp_store=MEMORY`。
 
-**迁移系统**：每次打开时自动升级。schema v2 在事务中围绕 `(namespace, key)` 重建旧存储、回填元数据并重建 FTS，提交前校验数据和索引完整性。迁移幂等，失败时停止初始化。
+迁移事务提交前会核对行数、ID、namespace 和 key，重建 FTS 索引并校验索引与正文的一致性。
 
 ### retrieval.rs — 多阶段检索管线
 

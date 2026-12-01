@@ -7,7 +7,9 @@
 use anyhow::Result;
 use chrono::{DateTime, Duration, Local, Utc};
 use clawseed_config::schema::MemoryConfig;
-use rusqlite::{Connection, params};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -139,13 +141,13 @@ fn prune_category_rows(
         return Ok(0);
     }
 
-    let conn = Connection::open(db_path)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    let memory = crate::sqlite::SqliteMemory::new(workspace_dir)?;
+    let conn = memory.connection().lock();
     let cutoff = (Local::now() - Duration::days(i64::from(retention_days))).to_rfc3339();
 
     // Count total non-superseded entries in this category
     let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE category = ?1 AND superseded_by IS NULL",
+        "SELECT COUNT(*) FROM memories WHERE user_id = memory_user() AND category = ?1 AND superseded_by IS NULL",
         params![category],
         |row| row.get(0),
     )?;
@@ -156,7 +158,7 @@ fn prune_category_rows(
     if retention_floor == 0 {
         // No floor enforced → prune all eligible
         let affected = conn.execute(
-            "DELETE FROM memories WHERE category = ?1 AND updated_at < ?2",
+            "DELETE FROM memories WHERE user_id = memory_user() AND category = ?1 AND updated_at < ?2",
             params![category, cutoff],
         )?;
         return Ok(u64::try_from(affected).unwrap_or(0));
@@ -173,7 +175,7 @@ fn prune_category_rows(
 
     // Count eligible (old enough to prune)
     let eligible: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE category = ?1 AND superseded_by IS NULL AND updated_at < ?2",
+        "SELECT COUNT(*) FROM memories WHERE user_id = memory_user() AND category = ?1 AND superseded_by IS NULL AND updated_at < ?2",
         params![category, cutoff],
         |row| row.get(0),
     )?;
@@ -184,7 +186,7 @@ fn prune_category_rows(
     if eligible_usize <= allowed_to_delete {
         // All eligible items can be deleted without violating floor
         let affected = conn.execute(
-            "DELETE FROM memories WHERE category = ?1 AND updated_at < ?2",
+            "DELETE FROM memories WHERE user_id = memory_user() AND category = ?1 AND updated_at < ?2",
             params![category, cutoff],
         )?;
         return Ok(u64::try_from(affected).unwrap_or(0));
@@ -196,7 +198,7 @@ fn prune_category_rows(
     let limit_i64 = allowed_to_delete as i64;
     let rowids: Vec<i64> = {
         let mut stmt = conn.prepare(
-            "SELECT rowid FROM memories WHERE category = ?1 AND superseded_by IS NULL AND updated_at < ?2 ORDER BY updated_at ASC LIMIT ?3",
+            "SELECT rowid FROM memories WHERE user_id = memory_user() AND category = ?1 AND superseded_by IS NULL AND updated_at < ?2 ORDER BY updated_at ASC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![category, cutoff, limit_i64], |row| row.get(0))?;
         rows.filter_map(|r| r.ok()).collect()
@@ -213,7 +215,8 @@ fn prune_category_rows(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!("DELETE FROM memories WHERE rowid IN ({placeholders})");
+    let sql =
+        format!("DELETE FROM memories WHERE user_id = memory_user() AND rowid IN ({placeholders})");
     let mut stmt = conn.prepare(&sql)?;
     let params_ref: Vec<&dyn rusqlite::types::ToSql> = rowids
         .iter()

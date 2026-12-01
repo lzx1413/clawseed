@@ -247,7 +247,9 @@ pub fn all_tools_with_runtime(
         )));
     }
 
-    tools.push(Box::new(KnowledgeTool::new()));
+    tools.push(Box::new(KnowledgeTool::new(Arc::new(
+        clawseed_memory::knowledge::SqliteKnowledgeStore::new(&workspace_dir),
+    ))));
     tools.push(Box::new(LinuxExecTool::new()));
     tools.push(Box::new(LlmTaskTool::new()));
     tools.push(Box::new(MemoryExportTool::new(memory.clone())));

@@ -4,9 +4,10 @@ use super::vector;
 use anyhow::Context;
 use async_trait::async_trait;
 use chrono::Local;
+use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
 use clawseed_api::memory_traits::{MemoryQuery, MemoryScope, MergeStrategy, SearchMode};
 use parking_lot::Mutex;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,23 @@ use uuid::Uuid;
 
 /// Maximum allowed open timeout (seconds) to avoid unreasonable waits.
 const SQLITE_OPEN_TIMEOUT_CAP_SECS: u64 = 300;
+
+/// Two independent processes may both open a fresh database. SQLite can return BUSY
+/// immediately when both try to upgrade the journal mode, bypassing its busy handler.
+pub(crate) fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(err)
+                if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && std::time::Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
 
 /// SQLite-backed persistent memory — the brain
 ///
@@ -60,11 +78,28 @@ impl SqliteMemory {
         )
     }
 
+    /// Open the same workspace database bound to a trusted user identity.
+    pub fn new_for_user(workspace_dir: &Path, user_id: &str) -> anyhow::Result<Self> {
+        Self::with_embedder_path(
+            &workspace_dir.join("memory/brain.db"),
+            user_id,
+            Arc::new(super::embeddings::NoopEmbedding),
+            0.7,
+            0.3,
+            10_000,
+            None,
+            SearchMode::default(),
+            MergeStrategy::default(),
+            false,
+        )
+    }
+
     /// Like `new`, but stores data in `{db_name}.db` instead of `brain.db`.
     pub fn new_named(workspace_dir: &Path, db_name: &str) -> anyhow::Result<Self> {
         let db_path = workspace_dir.join("memory").join(format!("{db_name}.db"));
         Self::with_embedder_path(
             &db_path,
+            LOCAL_OWNER_USER_ID,
             Arc::new(super::embeddings::NoopEmbedding),
             0.7,
             0.3,
@@ -96,6 +131,7 @@ impl SqliteMemory {
         let db_path = workspace_dir.join("memory").join("brain.db");
         Self::with_embedder_path(
             &db_path,
+            LOCAL_OWNER_USER_ID,
             embedder,
             vector_weight,
             keyword_weight,
@@ -111,6 +147,7 @@ impl SqliteMemory {
     #[allow(clippy::too_many_arguments)]
     fn with_embedder_path(
         db_path: &Path,
+        user_id: &str,
         embedder: Arc<dyn EmbeddingProvider>,
         vector_weight: f32,
         keyword_weight: f32,
@@ -124,7 +161,15 @@ impl SqliteMemory {
             std::fs::create_dir_all(parent)?;
         }
 
-        let conn = Self::open_connection(db_path, open_timeout_secs)?;
+        anyhow::ensure!(!user_id.trim().is_empty(), "missing memory user");
+        let mut conn = Self::open_connection(db_path, open_timeout_secs)?;
+        let user_id = user_id.to_owned();
+        conn.create_scalar_function(
+            "memory_user",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            move |_| Ok(user_id.clone()),
+        )?;
 
         // ── Production-grade PRAGMA tuning ──────────────────────
         // WAL mode: concurrent reads during writes, crash-safe
@@ -132,15 +177,16 @@ impl SqliteMemory {
         // mmap 8 MB: let the OS page-cache serve hot reads
         // cache 2 MB: keep ~500 hot pages in-process
         // temp_store memory: temp tables never hit disk
+        enable_wal(&conn)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous  = NORMAL;
+            "PRAGMA synchronous  = NORMAL;
              PRAGMA mmap_size    = 8388608;
              PRAGMA cache_size   = -2000;
-             PRAGMA temp_store   = MEMORY;",
+             PRAGMA temp_store   = MEMORY;
+             PRAGMA foreign_keys = ON;",
         )?;
 
-        Self::init_schema(&conn)?;
+        Self::init_schema(&mut conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -188,9 +234,9 @@ impl SqliteMemory {
     }
 
     /// Initialize all tables: memories, FTS5, `embedding_cache`
-    fn init_schema(conn: &Connection) -> anyhow::Result<()> {
-        const SCHEMA_VERSION: i64 = 2;
-        const MEMORY_TABLE_V2: &str = "CREATE TABLE memories (
+    fn init_schema(conn: &mut Connection) -> anyhow::Result<()> {
+        const SCHEMA_VERSION: i64 = 3;
+        const MEMORY_TABLE: &str = "CREATE TABLE memories (
                 id                     TEXT PRIMARY KEY,
                 key                    TEXT NOT NULL,
                 content                TEXT NOT NULL,
@@ -203,7 +249,9 @@ impl SqliteMemory {
                 importance             REAL DEFAULT 0.5,
                 superseded_by          TEXT,
                 embedding_content_hash TEXT DEFAULT NULL,
-                UNIQUE(namespace, key)
+                user_id                TEXT NOT NULL DEFAULT 'owner',
+                source_status          TEXT NOT NULL DEFAULT 'unlinked',
+                UNIQUE(user_id, namespace, key)
             );";
         const MEMORY_AUXILIARY_SCHEMA: &str =
             "CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
@@ -211,7 +259,7 @@ impl SqliteMemory {
              CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
              CREATE INDEX IF NOT EXISTS idx_memories_namespace ON memories(namespace);
              CREATE INDEX IF NOT EXISTS idx_memories_scope_category
-                 ON memories(namespace, category, session_id);
+                 ON memories(user_id, namespace, category, session_id);
              CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
                  key, content, content=memories, content_rowid=rowid
              );
@@ -230,159 +278,86 @@ impl SqliteMemory {
                  VALUES (new.rowid, new.key, new.content);
              END;";
 
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS embedding_cache (
-                content_hash TEXT PRIMARY KEY,
-                embedding    BLOB NOT NULL,
-                created_at   TEXT NOT NULL,
-                accessed_at  TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_cache_accessed ON embedding_cache(accessed_at);",
-        )?;
-
-        let memory_table_exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='memories'",
-            [],
-            |row| row.get(0),
-        )?;
-        if memory_table_exists == 0 {
-            conn.execute_batch(MEMORY_TABLE_V2)?;
-            conn.execute_batch(MEMORY_AUXILIARY_SCHEMA)?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            return Ok(());
-        }
-
-        let schema_sql: String = conn
-            .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'")?
-            .query_row([], |row| row.get::<_, String>(0))?;
-
-        if !schema_sql.contains("session_id") {
-            conn.execute_batch(
-                "ALTER TABLE memories ADD COLUMN session_id TEXT;
-                 CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);",
-            )?;
-        }
-
-        if !schema_sql.contains("namespace") {
-            conn.execute_batch(
-                "ALTER TABLE memories ADD COLUMN namespace TEXT DEFAULT 'default';",
-            )?;
-        }
-
-        if !schema_sql.contains("importance") {
-            conn.execute_batch("ALTER TABLE memories ADD COLUMN importance REAL DEFAULT 0.5;")?;
-        }
-
-        if !schema_sql.contains("superseded_by") {
-            conn.execute_batch("ALTER TABLE memories ADD COLUMN superseded_by TEXT;")?;
-        }
-
-        if !schema_sql.contains("embedding_content_hash") {
-            conn.execute_batch(
-                "ALTER TABLE memories ADD COLUMN embedding_content_hash TEXT DEFAULT NULL;",
-            )?;
-        }
-
-        let current_version: i64 =
-            conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let has_composite_key = schema_sql
-            .split_whitespace()
-            .collect::<String>()
-            .contains("UNIQUE(namespace,key)");
-        if current_version < SCHEMA_VERSION || !has_composite_key {
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-            conn.execute_batch("BEGIN IMMEDIATE;")?;
-            let migration = (|| -> anyhow::Result<()> {
-                let before_count: i64 =
-                    conn.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
-                let before_ids: i64 =
-                    conn.query_row("SELECT COUNT(DISTINCT id) FROM memories", [], |row| {
-                        row.get(0)
-                    })?;
-
-                conn.execute_batch(
+        // Serialize schema inspection with migration so a second opener cannot
+        // mistake a just-migrated multi-user database for an owner-only one.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        anyhow::ensure!(
+            version <= SCHEMA_VERSION,
+            "unsupported memory schema {version}"
+        );
+        if version < SCHEMA_VERSION {
+            if tx.table_exists(None, "memories")? {
+                for (column, definition) in [
+                    ("namespace", "TEXT DEFAULT 'default'"),
+                    ("session_id", "TEXT"),
+                    ("importance", "REAL DEFAULT 0.5"),
+                    ("superseded_by", "TEXT"),
+                    ("embedding_content_hash", "TEXT"),
+                ] {
+                    if !tx.column_exists(None, "memories", column)? {
+                        tx.execute_batch(&format!(
+                            "ALTER TABLE memories ADD COLUMN {column} {definition}"
+                        ))?;
+                    }
+                }
+                tx.execute_batch(
                     "DROP TRIGGER IF EXISTS memories_ai;
-                     DROP TRIGGER IF EXISTS memories_ad;
-                     DROP TRIGGER IF EXISTS memories_au;
-                     DROP TABLE IF EXISTS memories_fts;
-                     CREATE TABLE memories_v2 (
-                         id                     TEXT PRIMARY KEY,
-                         key                    TEXT NOT NULL,
-                         content                TEXT NOT NULL,
-                         category               TEXT NOT NULL DEFAULT 'core',
-                         embedding              BLOB,
-                         created_at             TEXT NOT NULL,
-                         updated_at             TEXT NOT NULL,
-                         session_id             TEXT,
-                         namespace              TEXT NOT NULL DEFAULT 'default',
-                         importance             REAL DEFAULT 0.5,
-                         superseded_by          TEXT,
-                         embedding_content_hash TEXT DEFAULT NULL,
-                         UNIQUE(namespace, key)
-                     );
-                     INSERT INTO memories_v2 (
-                         id, key, content, category, embedding, created_at, updated_at,
-                         session_id, namespace, importance, superseded_by, embedding_content_hash
-                     )
-                     SELECT id, key, content, category, embedding, created_at, updated_at,
-                            session_id, COALESCE(namespace, 'default'), importance,
-                            superseded_by, embedding_content_hash
-                     FROM memories;",
+                    DROP TRIGGER IF EXISTS memories_ad;
+                    DROP TRIGGER IF EXISTS memories_au;
+                    DROP TABLE IF EXISTS memories_fts;
+                    ALTER TABLE memories RENAME TO legacy_memories;",
                 )?;
-
-                let after_count: i64 =
-                    conn.query_row("SELECT COUNT(*) FROM memories_v2", [], |row| row.get(0))?;
-                let after_ids: i64 =
-                    conn.query_row("SELECT COUNT(DISTINCT id) FROM memories_v2", [], |row| {
-                        row.get(0)
-                    })?;
-                let null_namespaces: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM memories_v2 WHERE namespace IS NULL",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if before_count != after_count || before_ids != after_ids || null_namespaces != 0 {
-                    anyhow::bail!(
-                        "memory schema migration validation failed: rows {before_count}/{after_count}, ids {before_ids}/{after_ids}, null namespaces {null_namespaces}"
-                    );
-                }
-
-                conn.execute_batch(
-                    "DROP TABLE memories;
-                     ALTER TABLE memories_v2 RENAME TO memories;",
-                )?;
-                conn.execute_batch(MEMORY_AUXILIARY_SCHEMA)?;
-                conn.execute_batch("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")?;
-
-                let foreign_key_errors: i64 =
-                    conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
-                        row.get(0)
-                    })?;
-                let integrity: String =
-                    conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-                if foreign_key_errors != 0 || integrity != "ok" {
-                    anyhow::bail!(
-                        "memory schema migration integrity failure: foreign keys={foreign_key_errors}, integrity={integrity}"
-                    );
-                }
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                Ok(())
-            })();
-
-            match migration {
-                Ok(()) => conn.execute_batch("COMMIT;")?,
-                Err(error) => {
-                    let _ = conn.execute_batch("ROLLBACK;");
-                    return Err(error);
-                }
+                tx.execute_batch(MEMORY_TABLE)?;
+                tx.execute_batch("INSERT INTO memories
+                    (id,key,content,category,embedding,created_at,updated_at,session_id,namespace,
+                     importance,superseded_by,embedding_content_hash,source_status)
+                    SELECT id,key,content,category,embedding,created_at,updated_at,session_id,
+                     COALESCE(namespace,'default'),importance,superseded_by,embedding_content_hash,'legacy_unknown'
+                    FROM legacy_memories;")?;
+                let valid: bool = tx.query_row("SELECT
+                    (SELECT count(*) FROM memories) = (SELECT count(*) FROM legacy_memories)
+                    AND NOT EXISTS(SELECT id, COALESCE(namespace,'default'), key FROM legacy_memories
+                    EXCEPT SELECT id, namespace, key FROM memories WHERE user_id='owner')", [], |r| r.get(0))?;
+                anyhow::ensure!(valid, "memory identity migration failed");
+                tx.execute_batch("DROP TABLE legacy_memories;")?;
+            } else {
+                tx.execute_batch(MEMORY_TABLE)?;
             }
-        } else {
-            conn.execute_batch(MEMORY_AUXILIARY_SCHEMA)?;
+            // Cache entries can be reconstructed, but retain the owner's existing vectors.
+            if tx.table_exists(None, "embedding_cache")? {
+                tx.execute_batch("ALTER TABLE embedding_cache RENAME TO legacy_cache")?;
+            }
+            tx.execute_batch("CREATE TABLE embedding_cache (
+                user_id TEXT NOT NULL, content_hash TEXT NOT NULL, embedding BLOB NOT NULL,
+                created_at TEXT NOT NULL, accessed_at TEXT NOT NULL, PRIMARY KEY(user_id, content_hash))")?;
+            if tx.table_exists(None, "legacy_cache")? {
+                let accessed = if tx.column_exists(None, "legacy_cache", "accessed_at")? {
+                    "accessed_at"
+                } else {
+                    "created_at"
+                };
+                tx.execute_batch(&format!(
+                    "INSERT INTO embedding_cache SELECT 'owner', content_hash,
+                    embedding, created_at, {accessed} FROM legacy_cache;
+                    DROP TABLE legacy_cache;"
+                ))?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX idx_cache_accessed ON embedding_cache(user_id, accessed_at)",
+            )?;
+            tx.execute_batch(MEMORY_AUXILIARY_SCHEMA)?;
+            tx.execute_batch(
+                "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');
+                INSERT INTO memories_fts(memories_fts,rank) VALUES('integrity-check',1)",
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        tx.commit()?;
 
         let rows: Vec<(String, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT id, content FROM memories WHERE embedding IS NOT NULL AND embedding_content_hash IS NULL",
+                "SELECT id, content FROM memories WHERE user_id = memory_user() AND embedding IS NOT NULL AND embedding_content_hash IS NULL",
             )?;
 
             stmt.query_map([], |row| {
@@ -393,8 +368,9 @@ impl SqliteMemory {
         for (id, content) in rows {
             let hash = Self::content_hash(&content);
             conn.execute(
-                "UPDATE memories SET embedding_content_hash = ?1 WHERE id = ?2",
-                params![hash, id],
+                "UPDATE memories SET embedding_content_hash = ?1 WHERE user_id = memory_user()
+                 AND id = ?2 AND content = ?3 AND embedding_content_hash IS NULL",
+                params![hash, id, content],
             )?;
         }
 
@@ -490,7 +466,7 @@ impl SqliteMemory {
                     let updated = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
                         let conn = conn.lock();
                         let affected = conn.execute(
-                            "UPDATE memories SET embedding = ?1 WHERE namespace = ?2 AND key = ?3 AND embedding_content_hash = ?4",
+                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND namespace = ?2 AND key = ?3 AND embedding_content_hash = ?4",
                             params![bytes, namespace, key, content_hash],
                         )?;
                         Ok(affected)
@@ -547,11 +523,11 @@ impl SqliteMemory {
         let cached = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Vec<f32>>> {
             let conn = conn.lock();
             let mut stmt =
-                conn.prepare("SELECT embedding FROM embedding_cache WHERE content_hash = ?1")?;
+                conn.prepare("SELECT embedding FROM embedding_cache WHERE user_id = memory_user() AND content_hash = ?1")?;
             let blob: Option<Vec<u8>> = stmt.query_row(params![hash_c], |row| row.get(0)).ok();
             if let Some(bytes) = blob {
                 conn.execute(
-                    "UPDATE embedding_cache SET accessed_at = ?1 WHERE content_hash = ?2",
+                    "UPDATE embedding_cache SET accessed_at = ?1 WHERE user_id = memory_user() AND content_hash = ?2",
                     params![now_c, hash_c],
                 )?;
                 return Ok(Some(vector::bytes_to_vec(&bytes)));
@@ -575,15 +551,15 @@ impl SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let conn = conn.lock();
             conn.execute(
-                "INSERT OR REPLACE INTO embedding_cache (content_hash, embedding, created_at, accessed_at)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO embedding_cache (user_id, content_hash, embedding, created_at, accessed_at)
+                 VALUES (memory_user(), ?1, ?2, ?3, ?4)",
                 params![hash, bytes, now, now],
             )?;
             conn.execute(
-                "DELETE FROM embedding_cache WHERE content_hash IN (
-                    SELECT content_hash FROM embedding_cache
+                "DELETE FROM embedding_cache WHERE user_id = memory_user() AND content_hash IN (
+                    SELECT content_hash FROM embedding_cache WHERE user_id = memory_user()
                     ORDER BY accessed_at ASC
-                    LIMIT MAX(0, (SELECT COUNT(*) FROM embedding_cache) - ?1)
+                    LIMIT MAX(0, (SELECT COUNT(*) FROM embedding_cache WHERE user_id = memory_user()) - ?1)
                 )",
                 params![cache_max],
             )?;
@@ -614,7 +590,7 @@ impl SqliteMemory {
         let sql = "SELECT m.id, bm25(memories_fts) as score
                    FROM memories_fts f
                    JOIN memories m ON m.rowid = f.rowid
-                   WHERE memories_fts MATCH ?1
+                   WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
                    ORDER BY score
                    LIMIT ?2";
 
@@ -648,7 +624,7 @@ impl SqliteMemory {
         category: Option<&str>,
         session_id: Option<&str>,
     ) -> anyhow::Result<Vec<(String, f32)>> {
-        let mut sql = "SELECT id, embedding FROM memories WHERE embedding IS NOT NULL".to_string();
+        let mut sql = "SELECT id, embedding FROM memories WHERE user_id = memory_user() AND embedding IS NOT NULL".to_string();
         let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         let mut idx = 1;
 
@@ -708,7 +684,7 @@ impl SqliteMemory {
         let entries: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
             let conn = conn.lock();
             let mut stmt =
-                conn.prepare("SELECT id, content FROM memories WHERE embedding IS NULL")?;
+                conn.prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND embedding IS NULL")?;
             let rows = stmt.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
@@ -725,7 +701,7 @@ impl SqliteMemory {
                 tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                     let conn = conn.lock();
                     conn.execute(
-                        "UPDATE memories SET embedding = ?1 WHERE id = ?2",
+                        "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2",
                         params![bytes, id],
                     )?;
                     Ok(())
@@ -755,7 +731,7 @@ impl SqliteMemory {
             let entries: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
                 let conn = conn.lock();
                 let mut stmt = conn
-                    .prepare("SELECT id, content FROM memories WHERE embedding IS NULL LIMIT ?1")?;
+                    .prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND embedding IS NULL LIMIT ?1")?;
                 let rows = stmt.query_map(params![batch_size], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?;
@@ -778,7 +754,7 @@ impl SqliteMemory {
                     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                         let conn = conn.lock();
                         conn.execute(
-                            "UPDATE memories SET embedding = ?1 WHERE id = ?2",
+                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2",
                             params![bytes, id],
                         )?;
                         Ok(())
@@ -845,7 +821,7 @@ impl Memory for SqliteMemory {
                 "SELECT id, key, content, category, created_at, session_id, namespace,
                         importance, superseded_by
                  FROM memories
-                 WHERE namespace = ?1 AND category = 'core' AND superseded_by IS NULL
+                 WHERE user_id = memory_user() AND namespace = ?1 AND category = 'core' AND superseded_by IS NULL
                  ORDER BY importance DESC, updated_at DESC, key ASC
                  LIMIT ?2",
             )?;
@@ -928,7 +904,7 @@ impl Memory for SqliteMemory {
                     .collect::<Vec<_>>()
                     .join(",");
                 let sql = format!(
-                    "SELECT id, embedding FROM memories WHERE id IN ({placeholders}) AND embedding IS NOT NULL"
+                    "SELECT id, embedding FROM memories WHERE user_id = memory_user() AND id IN ({placeholders}) AND embedding IS NOT NULL"
                 );
                 let mut stmt = conn.prepare(&sql)?;
                 let params: Vec<String> = ids;
@@ -1006,7 +982,7 @@ impl Memory for SqliteMemory {
             let mut stmt = conn.prepare(
                 "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by
                  FROM memories
-                 WHERE namespace = ?1 AND key = ?2 AND (?3 IS NULL OR session_id = ?3)",
+                 WHERE user_id = memory_user() AND namespace = ?1 AND key = ?2 AND (?3 IS NULL OR session_id = ?3)",
             )?;
 
             let mut rows = stmt.query_map(params![namespace, key, session_id], |row| {
@@ -1065,7 +1041,7 @@ impl Memory for SqliteMemory {
                 "SELECT id, key, content, category, created_at, session_id, namespace,
                         importance, superseded_by
                  FROM memories
-                 WHERE superseded_by IS NULL
+                 WHERE user_id = memory_user() AND superseded_by IS NULL
                    AND namespace = ?1
                    AND (?2 IS NULL OR category = ?2)
                    AND (?3 IS NULL OR session_id = ?3)
@@ -1110,12 +1086,12 @@ impl Memory for SqliteMemory {
             let conn = conn.lock();
             let affected = if let Some(session_id) = session_id {
                 conn.execute(
-                    "DELETE FROM memories WHERE namespace = ?1 AND key = ?2 AND session_id = ?3",
+                    "DELETE FROM memories WHERE user_id = memory_user() AND namespace = ?1 AND key = ?2 AND session_id = ?3",
                     params![namespace, key, session_id],
                 )?
             } else {
                 conn.execute(
-                    "DELETE FROM memories WHERE namespace = ?1 AND key = ?2",
+                    "DELETE FROM memories WHERE user_id = memory_user() AND namespace = ?1 AND key = ?2",
                     params![namespace, key],
                 )?
             };
@@ -1131,7 +1107,7 @@ impl Memory for SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
             let conn = conn.lock();
             let affected = conn.execute(
-                "DELETE FROM memories WHERE namespace = ?1",
+                "DELETE FROM memories WHERE user_id = memory_user() AND namespace = ?1",
                 params![namespace],
             )?;
             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
@@ -1147,7 +1123,7 @@ impl Memory for SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
             let conn = conn.lock();
             let affected = conn.execute(
-                "DELETE FROM memories WHERE session_id = ?1",
+                "DELETE FROM memories WHERE user_id = memory_user() AND session_id = ?1",
                 params![session_id],
             )?;
             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
@@ -1161,8 +1137,11 @@ impl Memory for SqliteMemory {
 
         tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
             let conn = conn.lock();
-            let count: i64 =
-                conn.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM memories WHERE user_id = memory_user()",
+                [],
+                |row| row.get(0),
+            )?;
             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
             Ok(count as usize)
         })
@@ -1184,7 +1163,7 @@ impl Memory for SqliteMemory {
             let conn = conn.lock();
             let mut sql =
                 "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by \
-                 FROM memories WHERE 1=1"
+                 FROM memories WHERE user_id = memory_user()"
                     .to_string();
             let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
             let mut idx = 1;
@@ -1327,7 +1306,7 @@ impl Memory for SqliteMemory {
                     "SELECT id, key, content, category, created_at, session_id, namespace,
                             importance, superseded_by
                      FROM memories
-                     WHERE superseded_by IS NULL
+                     WHERE user_id = memory_user() AND superseded_by IS NULL
                        AND namespace = ?1
                        AND (?2 IS NULL OR category = ?2)
                        AND (?3 IS NULL OR session_id = ?3)
@@ -1373,7 +1352,7 @@ impl Memory for SqliteMemory {
                     "SELECT m.id, bm25(memories_fts) AS score, m.key, m.content
                      FROM memories_fts f
                      JOIN memories m ON m.rowid = f.rowid
-                     WHERE memories_fts MATCH ?1
+                     WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
                        AND m.superseded_by IS NULL
                        AND m.namespace = ?2
                        AND (?3 IS NULL OR m.category = ?3)
@@ -1433,7 +1412,7 @@ impl Memory for SqliteMemory {
                 let mut stmt = conn.prepare(
                     "SELECT id, embedding
                      FROM memories
-                     WHERE embedding IS NOT NULL
+                     WHERE user_id = memory_user() AND embedding IS NOT NULL
                        AND superseded_by IS NULL
                        AND namespace = ?1
                        AND (?2 IS NULL OR category = ?2)
@@ -1537,7 +1516,7 @@ impl Memory for SqliteMemory {
                 let sql = format!(
                     "SELECT id, key, content, category, created_at, session_id, namespace,
                             importance, superseded_by
-                     FROM memories WHERE id IN ({placeholders})"
+                     FROM memories WHERE user_id = memory_user() AND id IN ({placeholders})"
                 );
                 let mut stmt = conn.prepare(&sql)?;
                 let values = merged
@@ -1573,7 +1552,7 @@ impl Memory for SqliteMemory {
                     "SELECT id, key, content, category, created_at, session_id, namespace,
                             importance, superseded_by
                      FROM memories
-                     WHERE superseded_by IS NULL
+                     WHERE user_id = memory_user() AND superseded_by IS NULL
                        AND (content LIKE ?1 ESCAPE '\\' OR key LIKE ?1 ESCAPE '\\')
                        AND namespace = ?2
                        AND (?3 IS NULL OR category = ?3)
@@ -1646,9 +1625,9 @@ impl Memory for SqliteMemory {
                 let id = Uuid::new_v4().to_string();
 
                 conn.execute(
-                    "INSERT INTO memories (id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                     ON CONFLICT(namespace, key) DO UPDATE SET
+                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
+                     VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
                         content = excluded.content,
                         category = excluded.category,
                         embedding = excluded.embedding,
@@ -1672,16 +1651,16 @@ impl Memory for SqliteMemory {
             let ns = namespace.unwrap_or("default").to_string();
             let imp = importance.unwrap_or(0.5);
 
-            let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let conn = conn.lock();
                 let now = Local::now().to_rfc3339();
                 let cat = Self::category_to_str(&category);
                 let id = Uuid::new_v4().to_string();
 
                 conn.execute(
-                    "INSERT INTO memories (id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(namespace, key) DO UPDATE SET
+                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
+                     VALUES (memory_user(), ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
                         content = excluded.content,
                         category = excluded.category,
                         embedding = NULL,
@@ -1694,7 +1673,7 @@ impl Memory for SqliteMemory {
                 )?;
                 Ok(())
             })
-            .await;
+            .await??;
 
             self.spawn_deferred_embedding(
                 namespace.unwrap_or("default").to_string(),
@@ -1719,9 +1698,9 @@ impl Memory for SqliteMemory {
                 let id = Uuid::new_v4().to_string();
 
                 conn.execute(
-                    "INSERT INTO memories (id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(namespace, key) DO UPDATE SET
+                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
+                     VALUES (memory_user(), ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
                         content = excluded.content,
                         category = excluded.category,
                         embedding = excluded.embedding,

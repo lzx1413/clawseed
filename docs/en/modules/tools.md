@@ -121,7 +121,7 @@ Call `background_run` for a longer task, then query or cancel its `job_id`:
 | `CalculatorTool` | `calculator` | Math calculations (25+ functions) |
 | `JavaScriptTool` | `eval_javascript` | Sandboxed QuickJS ES2020 evaluation with bounded execution and output |
 | `LlmTaskTool` | `llm_task` | LLM sub-tasks |
-| `KnowledgeTool` | `knowledge` | Knowledge base queries |
+| `KnowledgeTool` | `knowledge` | Capture evidence, search entities or one-hop relations, relate entities, and count the visible graph |
 | `AskUserTool` | `ask_user` | Request confirmation, a selection, or short text from the current user |
 
 `ask_user` supports `confirm`, `single_select`, `multi_select`, and `text` questions. Gateway requests are bound to the session, turn, and tool-call IDs; only the first valid response is accepted. Pending questions expire after five minutes and are cancelled with their agent turn. The tool rejects prompts for passwords, API keys, access tokens, and payment information. Interactive CLI chat uses terminal input, while non-interactive callers receive `interaction_unavailable`.

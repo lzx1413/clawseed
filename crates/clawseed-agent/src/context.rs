@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 /// The real tool execution context — holds workspace dir.
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
+    knowledge_namespace: String,
     image_attachments: Vec<clawseed_api::provider::ImageAttachment>,
     user_context: Option<clawseed_api::user_profile::UserContext>,
     turn_id: Option<String>,
@@ -12,6 +13,11 @@ pub struct AgentToolContext {
 }
 
 impl AgentToolContext {
+    pub(crate) fn with_knowledge_namespace(mut self, namespace: String) -> Self {
+        self.knowledge_namespace = namespace;
+        self
+    }
+
     pub fn new(
         workspace_dir: PathBuf,
         user_context: Option<clawseed_api::user_profile::UserContext>,
@@ -21,6 +27,7 @@ impl AgentToolContext {
     ) -> Self {
         Self {
             workspace_dir,
+            knowledge_namespace: "default".into(),
             image_attachments,
             user_context,
             turn_id,
@@ -36,6 +43,10 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
 
     fn user_context(&self) -> Option<&clawseed_api::user_profile::UserContext> {
         self.user_context.as_ref()
+    }
+
+    fn knowledge_namespace(&self) -> &str {
+        &self.knowledge_namespace
     }
 
     fn turn_id(&self) -> Option<&str> {

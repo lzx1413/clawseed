@@ -8,7 +8,9 @@
 
 use anyhow::Result;
 use chrono::Local;
-use rusqlite::{Connection, params};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::params;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,13 +34,13 @@ pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
         return Ok(0);
     }
 
-    let conn = Connection::open(&db_path)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    let memory = crate::sqlite::SqliteMemory::new(workspace_dir)?;
+    let conn = memory.connection().lock();
 
     let mut stmt = conn.prepare(
         "SELECT key, content, category, created_at, updated_at
          FROM memories
-         WHERE category = 'core'
+         WHERE user_id = memory_user() AND category = 'core'
          ORDER BY updated_at DESC",
     )?;
 
@@ -106,39 +108,8 @@ pub fn hydrate_from_snapshot(workspace_dir: &Path) -> Result<usize> {
         return Ok(0);
     }
 
-    // Ensure the memory directory exists
-    let db_dir = workspace_dir.join("memory");
-    fs::create_dir_all(&db_dir)?;
-
-    let db_path = db_dir.join("brain.db");
-    let conn = Connection::open(&db_path)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-
-    // Initialize schema
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS memories (
-            id         TEXT PRIMARY KEY,
-            key        TEXT NOT NULL UNIQUE,
-            content    TEXT NOT NULL,
-            category   TEXT NOT NULL DEFAULT 'core',
-            embedding  BLOB,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_mem_key ON memories(key);
-        CREATE INDEX IF NOT EXISTS idx_mem_cat ON memories(category);
-        CREATE INDEX IF NOT EXISTS idx_mem_updated ON memories(updated_at);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts
-            USING fts5(key, content, content='memories', content_rowid='rowid');
-
-        CREATE TABLE IF NOT EXISTS embedding_cache (
-            content_hash TEXT PRIMARY KEY,
-            embedding    BLOB NOT NULL,
-            created_at   TEXT NOT NULL
-        );",
-    )?;
-
+    let memory = crate::sqlite::SqliteMemory::new(workspace_dir)?;
+    let conn = memory.connection().lock();
     let now = Local::now().to_rfc3339();
     let mut hydrated = 0;
 
@@ -152,11 +123,6 @@ pub fn hydrate_from_snapshot(workspace_dir: &Path) -> Result<usize> {
 
         match result {
             Ok(changed) if changed > 0 => {
-                // Populate FTS5
-                let _ = conn.execute(
-                    "INSERT INTO memories_fts(key, content) VALUES (?1, ?2)",
-                    params![key, content],
-                );
                 hydrated += 1;
             }
             Ok(_) => {

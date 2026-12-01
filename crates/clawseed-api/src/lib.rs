@@ -18,6 +18,7 @@
 
 pub mod channel;
 pub mod hook;
+pub mod knowledge;
 pub mod memory_traits;
 pub mod provider;
 pub mod schema;

@@ -609,6 +609,7 @@ dependencies = [
  "ndarray",
  "ort",
  "parking_lot",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
@@ -620,6 +621,8 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tracing",
+ "unicase",
+ "unicode-normalization",
  "uuid",
 ]
 

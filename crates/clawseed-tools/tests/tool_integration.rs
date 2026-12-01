@@ -879,25 +879,64 @@ async fn memory_purge_requires_namespace_or_session() {
 
 #[tokio::test]
 async fn knowledge_tool_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "knowledge").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"action": "graph_stats"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    // Stub returns success=false with clear message
-    assert!(
-        !result.success,
-        "knowledge stub should report unavailability"
+    use clawseed_api::user_profile::UserContext;
+    use serde_json::{Value, json};
+    struct Principal(PathBuf, UserContext);
+    impl ToolContext for Principal {
+        fn workspace_dir(&self) -> &Path {
+            &self.0
+        }
+        fn user_context(&self) -> Option<&UserContext> {
+            Some(&self.1)
+        }
+    }
+    async fn call(tool: &dyn Tool, ctx: &dyn ToolContext, args: Value) -> Value {
+        let result = tool.execute(args, ctx).await.unwrap();
+        assert!(result.success, "{:?}", result.error);
+        serde_json::from_str(&result.output).unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Principal(
+        dir.path().into(),
+        UserContext {
+            user_id: "owner".into(),
+            persona_id: None,
+            session_id: None,
+        },
+    );
+    let open = || {
+        all_tools(dir.path().into())
+            .into_iter()
+            .find(|t| t.name() == "knowledge")
+            .unwrap()
+    };
+    let capture = json!({"action":"capture","operation_id":"source-a","node_type":"project","title":"ClawSeed","content":"Uses SQLite"});
+    let a = call(&*open(), &ctx, capture.clone()).await;
+    let tool = open();
+    assert_eq!(a, call(&*tool, &ctx, capture).await);
+    let b=call(&*tool,&ctx,json!({"action":"capture","operation_id":"source-b","node_type":"technology","title":"SQLite","content":"Embedded storage"})).await;
+    let edge=call(&*tool,&ctx,json!({"action":"relate","operation_id":"link","from_id":a["id"],"to_id":b["id"],"evidence_id":a["evidence_id"],"relation":"uses"})).await;
+    drop(tool);
+    let tool = open();
+    let result = call(&*tool, &ctx, json!({"action":"search","entity_id":a["id"]})).await;
+    assert_eq!(result["entities"][0]["evidence"]["id"], a["evidence_id"]);
+    let neighbors = call(
+        &*tool,
+        &ctx,
+        json!({"action":"search","neighbors_of":b["id"]}),
+    )
+    .await;
+    assert_eq!(neighbors["relations"][0]["id"], edge["id"]);
+    assert_eq!(
+        call(&*tool, &ctx, json!({"action":"graph_stats"})).await,
+        json!({"entities":2,"relations":1})
     );
     assert!(
-        result.error.as_ref().unwrap().contains("not available"),
-        "unexpected error: {:?}",
-        result.error
+        !tool
+            .execute(json!({"action":"search","user_id":"other"}), &ctx)
+            .await
+            .unwrap()
+            .success
     );
 }
 
