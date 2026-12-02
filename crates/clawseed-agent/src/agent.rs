@@ -104,8 +104,6 @@ pub struct Agent {
     provider_extra: Option<serde_json::Value>,
     temperature: f64,
     workspace_dir: std::path::PathBuf,
-    knowledge_store: Arc<clawseed_memory::knowledge::SqliteKnowledgeStore>,
-    processing_model: Option<String>,
     autonomy_level: AutonomyLevel,
     identity_config: IdentityConfig,
     auto_save: bool,
@@ -244,8 +242,6 @@ pub struct AgentBuilder {
     provider_extra: Option<serde_json::Value>,
     temperature: Option<f64>,
     workspace_dir: Option<std::path::PathBuf>,
-    knowledge_store: Option<Arc<clawseed_memory::knowledge::SqliteKnowledgeStore>>,
-    processing_model: Option<String>,
     autonomy_level: Option<AutonomyLevel>,
     identity_config: Option<IdentityConfig>,
     auto_save: Option<bool>,
@@ -291,8 +287,6 @@ impl AgentBuilder {
             provider_extra: None,
             temperature: None,
             workspace_dir: None,
-            knowledge_store: None,
-            processing_model: None,
             autonomy_level: None,
             identity_config: None,
             auto_save: None,
@@ -377,19 +371,6 @@ impl AgentBuilder {
 
     pub fn workspace_dir(mut self, workspace_dir: std::path::PathBuf) -> Self {
         self.workspace_dir = Some(workspace_dir);
-        self
-    }
-
-    pub fn knowledge_store(
-        mut self,
-        store: Arc<clawseed_memory::knowledge::SqliteKnowledgeStore>,
-    ) -> Self {
-        self.knowledge_store = Some(store);
-        self
-    }
-
-    pub fn processing_model(mut self, model: Option<String>) -> Self {
-        self.processing_model = model;
         self
     }
 
@@ -534,14 +515,6 @@ impl AgentBuilder {
         if let Some(store) = self.user_profile_store.as_ref() {
             replace_profile_tools(registry.as_ref(), store.clone(), &user_model_config);
         }
-        let workspace_dir = self
-            .workspace_dir
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let knowledge_store = self.knowledge_store.unwrap_or_else(|| {
-            Arc::new(clawseed_memory::knowledge::SqliteKnowledgeStore::new(
-                &workspace_dir,
-            ))
-        });
 
         Ok(Agent {
             provider: self
@@ -561,9 +534,9 @@ impl AgentBuilder {
             model_name: self.model_name.unwrap_or_else(|| "<unconfigured>".into()),
             provider_extra: self.provider_extra,
             temperature: self.temperature.unwrap_or(0.7),
-            workspace_dir,
-            knowledge_store,
-            processing_model: self.processing_model,
+            workspace_dir: self
+                .workspace_dir
+                .unwrap_or_else(|| std::path::PathBuf::from(".")),
             autonomy_level: self.autonomy_level.unwrap_or_default(),
             identity_config: self.identity_config.unwrap_or_default(),
             auto_save: self.auto_save.unwrap_or(false),
@@ -873,13 +846,6 @@ impl Agent {
         // Seed built-in skills before loading the index
         crate::skills::builtin::ensure_builtin_skills(&config.workspace_dir);
 
-        let processing_model = config
-            .memory
-            .processing_model
-            .as_deref()
-            .and_then(|profile| config.providers.models.get(profile))
-            .and_then(|profile| profile.model.clone());
-
         // Load skill index
         let extra_roots: Vec<String> = config.skills.extra_roots.clone();
         let skill_index = if config.skills.enabled {
@@ -907,7 +873,6 @@ impl Agent {
             )
             .temperature(temperature)
             .workspace_dir(config.workspace_dir.clone())
-            .processing_model(processing_model)
             .autonomy_level(config.autonomy.level)
             .identity_config(config.identity.clone())
             .auto_save(config.memory.auto_save)

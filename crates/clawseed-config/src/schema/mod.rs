@@ -236,10 +236,6 @@ pub struct MemoryConfig {
     /// Auto-save user messages to memory.
     #[serde(default)]
     pub auto_save: bool,
-    /// Named provider profile used for asynchronous knowledge extraction.
-    /// When omitted, the provider and model of the originating Agent are used.
-    #[serde(default)]
-    pub processing_model: Option<String>,
     /// Minimum relevance score for recall.
     #[serde(default = "default_min_relevance")]
     pub min_relevance_score: f64,
@@ -453,7 +449,6 @@ impl Default for MemoryConfig {
         Self {
             backend: default_memory_backend(),
             auto_save: false,
-            processing_model: None,
             min_relevance_score: default_min_relevance(),
             response_cache_enabled: false,
             response_cache_ttl_minutes: default_cache_ttl(),
@@ -976,24 +971,8 @@ encrypt = true
 "#.to_string()
     }
 
-    /// Validate references that are resolved outside the active Agent.
+    /// Validate the configuration (stub — always succeeds).
     pub fn validate(&self) -> Result<()> {
-        if let Some(name) = self.memory.processing_model.as_deref() {
-            anyhow::ensure!(
-                !name.trim().is_empty(),
-                "memory.processing_model cannot be empty"
-            );
-            let profile = self.providers.models.get(name).with_context(|| {
-                format!("memory.processing_model references unknown provider profile '{name}'")
-            })?;
-            anyhow::ensure!(
-                profile
-                    .model
-                    .as_deref()
-                    .is_some_and(|model| !model.trim().is_empty()),
-                "provider profile '{name}' must define a model for memory.processing_model"
-            );
-        }
         Ok(())
     }
 
@@ -1167,29 +1146,6 @@ mod tests {
         assert_eq!(config.agent.context_compaction_threshold_percent, 80);
         assert!(config.memory.auto_save);
         assert_eq!(config.memory.backend, "sqlite");
-        assert_eq!(config.memory.processing_model, None);
-    }
-
-    #[test]
-    fn processing_model_must_reference_a_model_profile() {
-        let mut config = Config::default();
-        config.memory.processing_model = Some("missing".into());
-        let error = config
-            .validate()
-            .expect_err("missing processing model must fail");
-        assert!(error.to_string().contains("unknown provider profile"));
-
-        config.providers.models.insert(
-            "worker".into(),
-            ModelProviderConfig {
-                model: Some("extractor-model".into()),
-                ..Default::default()
-            },
-        );
-        config.memory.processing_model = Some("worker".into());
-        config
-            .validate()
-            .expect("configured processing model is valid");
     }
 
     #[test]

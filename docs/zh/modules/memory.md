@@ -4,15 +4,21 @@
 
 `clawseed-memory` 提供 SQLite 支持的记忆存储，具备混合搜索（BM25 关键词 + 向量嵌入）、Reciprocal Rank Fusion (RRF) 排序、多信号冲突检测、延迟嵌入、LLM 驱动的记忆策展人、文本分块和生命周期管理（整合、卫生、快照）。
 
-## Namespace 作用域与 schema v2
+## Namespace 作用域与当前边界
 
-SQLite 以 `(user_id, namespace, key)` 标识一条记忆。schema v3 将旧记录和向量缓存归入工作区所有者，保留 ID 和会话引用，并将旧记录的消息级来源标记为 `legacy_unknown`。
+SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移会保留 ID、会话引用和向量缓存，并将缺少消息级来源的记录标记为 `legacy_unknown`。
 
 作用域读取使用 `MemoryScope` 和 `MemoryQuery`。SQLite 在结果截断前应用 namespace、category、session、时间范围、排除项和最低相关度，覆盖 BM25、向量和 LIKE 兜底路径。get、forget、list、export、purge、top Core 和冲突处理也遵循相同作用域。`NamespacedMemory` 只暴露自身私有 namespace 与 `public`，不会读取其他 Persona 的 namespace。
 
 `memory.namespace` 选择全局 Agent 的记忆 namespace；`agents.<name>.memory_namespace` 为该 Persona 覆盖此值。两者都不是 session ID。
 
-`memory.auto_save` 只整合由知识路由选中且成功完成的回合。原始用户消息仅保存在会话历史中，不再复制到 `brain.db`。长期用户属性和回答偏好属于用户画像；项目事件、决策与执行结果属于记忆。
+`memory.auto_save` 继续整合由知识路由选中的回合。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+
+## Knowledge Graph 边界
+
+知识图谱使用工作区内的 `memory/knowledge.db`。手动捕获同时写入 Evidence、active Entity 和一条 completed 的 outbox 记录，Gateway 提供 capture、search、relate、relations、evidence 和 stats 接口。Profile 与 Memory 的自动学习仍由原有 `KnowledgeCoordinator`、Profile 推断和 consolidation 负责，知识模块不再复制会话 Evidence 或运行独立的租约 worker。
+
+知识数据库的备份和跨设备传输复用现有 `DataTransferManager`、`DataCategory`、`ExportManifest`、`ImportStrategy`、WebDAV 客户端和 CLI `BackupTool`。不要为 Knowledge 增加另一套备份协议。
 
 ## 架构
 

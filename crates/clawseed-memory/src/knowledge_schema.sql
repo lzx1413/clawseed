@@ -54,17 +54,8 @@ CREATE TABLE knowledge_operations (
 CREATE TABLE knowledge_outbox (
     user_id TEXT NOT NULL, namespace TEXT NOT NULL, evidence_id TEXT NOT NULL,
     job_kind TEXT NOT NULL, extractor_version TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    available_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00.000Z',
-    lease_token TEXT,
-    lease_until TEXT,
-    last_error TEXT,
-    completed_at TEXT,
     PRIMARY KEY (user_id, namespace, evidence_id, job_kind, extractor_version),
     FOREIGN KEY (user_id, namespace, evidence_id) REFERENCES evidence
-);
-CREATE INDEX knowledge_outbox_ready ON knowledge_outbox(
-    user_id, namespace, state, available_at, lease_until
 );
 CREATE TABLE knowledge_tombstones (
     user_id TEXT NOT NULL, namespace TEXT NOT NULL, target_kind TEXT NOT NULL,

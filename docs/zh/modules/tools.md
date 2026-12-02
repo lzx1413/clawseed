@@ -116,7 +116,7 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 | `CalculatorTool` | `calculator` | 数学计算（25+ 函数） |
 | `JavaScriptTool` | `eval_javascript` | 沙箱化 QuickJS ES2020 执行，限制运行时间和输出大小 |
 | `LlmTaskTool` | `llm_task` | LLM 子任务 |
-| `KnowledgeTool` | `knowledge` | 捕获证据、检索实体或一跳关系、关联实体、统计可见图谱 |
+| `KnowledgeTool` | `knowledge` | 手动捕获实体和证据、检索实体或一跳关系、关联实体、统计可见图谱 |
 | `AskUserTool` | `ask_user` | 请求当前用户确认、选择或输入短文本 |
 
 `ask_user` 支持 `confirm`、`single_select`、`multi_select` 和 `text` 四类问题。Gateway 请求绑定会话、回合和工具调用 ID，只接受第一次有效回答。待回答问题五分钟后过期，并随 Agent 回合取消。工具拒绝索取密码、API Key、访问令牌和支付信息。交互式 CLI 使用终端输入，非交互入口返回 `interaction_unavailable`。

@@ -13,7 +13,6 @@ use clawseed_api::tool_registry::ToolSource;
 use clawseed_api::user_profile::{
     ProfileCategory, ProfileItem, ProfileSource, ProfileStatus, UserContext, UserProfileStore,
 };
-use sha2::Digest;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -479,7 +478,7 @@ impl Agent {
     }
 
     /// Schedule post-turn learning exactly once after a successful final reply.
-    pub(super) async fn complete_turn(&self, user_message: &str, assistant_response: &str) {
+    pub(super) fn complete_turn(&self, user_message: &str, assistant_response: &str) {
         let completed = super::CompletedTurn {
             user_text: user_message,
             assistant_text: assistant_response,
@@ -499,63 +498,22 @@ impl Agent {
         if !self.auto_save && profile_inference.is_none() {
             return;
         }
-        let user_id = self
-            .user_context
-            .as_ref()
-            .map(|context| context.user_id.clone())
-            .unwrap_or_else(|| clawseed_api::knowledge::LOCAL_OWNER_USER_ID.to_owned());
-        let scope = clawseed_api::knowledge::KnowledgeScope {
-            user_id,
-            namespace: completed.memory_namespace.to_owned(),
-        };
-        let source_payload = serde_json::json!({
-            "user_text": completed.user_text,
-            "assistant_text": completed.assistant_text,
-            "session_id": completed.session_id,
-            "persona_id": completed.persona_id,
-        });
-        let source_payload = match serde_json::to_string(&source_payload) {
-            Ok(payload) => payload,
-            Err(error) => {
-                tracing::debug!(%error, "conversation evidence serialization failed");
-                return;
-            }
-        };
-        let source_id = format!("{:x}", sha2::Sha256::digest(source_payload.as_bytes()));
-        if let Err(error) = self
-            .knowledge_store
-            .capture_event(
-                &scope,
-                clawseed_memory::knowledge::EventCapture {
-                    source_id,
-                    source_version: "1".into(),
-                    excerpt: source_payload,
-                    author_role: "user".into(),
-                },
-            )
-            .await
-        {
-            tracing::debug!(%error, "conversation evidence capture failed");
-            return;
-        }
-        let processing_model = self
-            .processing_model
-            .clone()
-            .unwrap_or_else(|| self.model_name.clone());
         self.knowledge_coordinator
             .submit(crate::knowledge_coordinator::LearningJob {
                 provider: self.provider.clone(),
                 memory: self.memory.clone(),
                 profile_store: self.user_profile_store.clone(),
                 user_context: self.user_context.clone(),
-                model: processing_model,
+                model: self.model_name.clone(),
+                user_text: completed.user_text.to_string(),
+                assistant_text: completed.assistant_text.to_string(),
+                session_id: completed.session_id.map(str::to_string),
+                persona_id: completed.persona_id.map(str::to_string),
                 memory_namespace: completed.memory_namespace.to_string(),
                 auto_save: self.auto_save,
                 profile_inference,
                 conflict_mode: self.memory_conflict_mode.clone(),
                 conflict_threshold: self.memory_conflict_threshold,
-                knowledge_store: self.knowledge_store.clone(),
-                knowledge_scope: scope,
             });
     }
 

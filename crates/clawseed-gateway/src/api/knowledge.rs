@@ -9,7 +9,6 @@ use clawseed_api::knowledge::{
 };
 use clawseed_memory::knowledge::SqliteKnowledgeStore;
 use serde::Deserialize;
-use std::time::Duration;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct KnowledgeScopeQuery {
@@ -88,26 +87,7 @@ pub async fn handle_api_knowledge_capture(
     };
     let knowledge_store = store(&state);
     match knowledge_store.capture(&scope, body).await {
-        Ok(result) => {
-            // Manual capture materializes the entity in the same transaction.
-            // Acknowledge its bookkeeping row immediately so the mobile UI
-            // does not present already-visible data as pending work.
-            match knowledge_store
-                .claim_outbox(&scope, "manual_capture", "1", Duration::from_secs(30))
-                .await
-            {
-                Ok(Some(lease)) => {
-                    if let Err(error) = knowledge_store.complete_outbox(&scope, &lease).await {
-                        tracing::warn!(%error, "manual knowledge capture acknowledgement failed");
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "manual knowledge capture queue acknowledgement failed");
-                }
-            }
-            (StatusCode::OK, Json(serde_json::json!(result))).into_response()
-        }
+        Ok(result) => (StatusCode::OK, Json(serde_json::json!(result))).into_response(),
         Err(error) => error_response(StatusCode::BAD_REQUEST, error.to_string()),
     }
 }

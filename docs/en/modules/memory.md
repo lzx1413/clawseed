@@ -4,15 +4,21 @@
 
 `clawseed-memory` provides SQLite-backed memory storage with hybrid search (BM25 keyword + vector embeddings), Reciprocal Rank Fusion (RRF) ranking, multi-signal conflict detection, deferred embedding, LLM-driven curator, text chunking, and lifecycle management (consolidation, hygiene, snapshot).
 
-## Namespace Scope and Schema v2
+## Namespace Scope and Current Boundary
 
-SQLite identifies a memory by `(user_id, namespace, key)`. When opening an older database, schema v3 assigns existing rows and cached embeddings to the workspace owner, preserves IDs and session references, and marks the message-level source as `legacy_unknown`.
+SQLite identifies a memory by `(user_id, namespace, key)`. Older-database migrations preserve IDs, session references, and embedding caches, and mark rows without message-level sources as `legacy_unknown`.
 
 Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, session, time range, exclusions, and minimum relevance are applied by SQLite before the result limit for BM25, vector, and LIKE fallback paths. Scoped behavior also applies to get, forget, list, export, purge, top-Core selection, and conflict resolution. `NamespacedMemory` exposes its private namespace plus `public`; it never exposes another persona's namespace.
 
 `memory.namespace` selects the global agent's memory namespace. A persona's `agents.<name>.memory_namespace` overrides it for that persona. Neither setting is a session ID.
 
-`memory.auto_save` consolidates only a successfully completed turn selected by the knowledge router. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory.
+`memory.auto_save` continues to consolidate turns selected by the knowledge router. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
+
+## Knowledge Graph Boundary
+
+The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation flow. The graph does not duplicate conversational Evidence or run an independent lease worker.
+
+Knowledge backup and cross-device transfer reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool`. Do not add a second backup protocol for Knowledge.
 
 ## Architecture
 

@@ -1,6 +1,5 @@
 use clawseed_api::knowledge::*;
-use clawseed_memory::knowledge::{EventCapture, SqliteKnowledgeStore};
-use std::time::Duration;
+use clawseed_memory::knowledge::SqliteKnowledgeStore;
 use tempfile::tempdir;
 
 fn scope(user: &str, ns: &str) -> KnowledgeScope {
@@ -157,88 +156,10 @@ async fn capture_rolls_back_if_outbox_write_fails() -> anyhow::Result<()> {
     }
     db.execute_batch("DROP TRIGGER fail_job")?;
     store.capture(&s, capture("a", "name")).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn outbox_leases_are_durable_idempotent_and_retryable() -> anyhow::Result<()> {
-    let dir = tempdir()?;
-    let store = SqliteKnowledgeStore::new(dir.path());
-    let s = scope("owner", "default");
-    let captured = store.capture(&s, capture("outbox", "durable")).await?;
-
-    let lease = store
-        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-        .await?
-        .expect("capture creates an outbox item");
-    assert_eq!(lease.evidence_id, captured.evidence_id);
-    assert_eq!(lease.attempts, 1);
-    assert!(
-        store
-            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-            .await?
-            .is_none()
-    );
-
-    store
-        .fail_outbox(&s, &lease, "temporary extractor failure", Duration::ZERO, 2)
-        .await?;
-    let retry = store
-        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-        .await?
-        .expect("failed item is returned to the queue");
-    assert_eq!(retry.attempts, 2);
-    store
-        .fail_outbox(&s, &retry, "permanent extractor failure", Duration::ZERO, 2)
-        .await?;
-    assert!(
-        store
-            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-            .await?
-            .is_none()
-    );
-
-    let second = store.capture(&s, capture("outbox-2", "complete")).await?;
-    let complete = store
-        .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-        .await?
-        .expect("second item is available");
-    assert_eq!(complete.evidence_id, second.evidence_id);
-    store.complete_outbox(&s, &complete).await?;
-    assert!(
-        store
-            .claim_outbox(&s, "manual_capture", "1", Duration::from_secs(30))
-            .await?
-            .is_none()
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn conversation_evidence_is_idempotent_and_survives_store_restart() -> anyhow::Result<()> {
-    let dir = tempdir()?;
-    let s = scope("owner", "default");
-    let event = EventCapture {
-        source_id: "turn-1".into(),
-        source_version: "1".into(),
-        author_role: "user".into(),
-        excerpt: r#"{"user_text":"remember the project uses Rust","assistant_text":"noted","session_id":null,"persona_id":null}"#.into(),
-    };
-    let first = SqliteKnowledgeStore::new(dir.path())
-        .capture_event(&s, event.clone())
-        .await?;
-    let second = SqliteKnowledgeStore::new(dir.path())
-        .capture_event(&s, event)
-        .await?;
-    assert_eq!(first, second);
-
-    let store = SqliteKnowledgeStore::new(dir.path());
-    let lease = store
-        .claim_outbox(&s, "conversation_extract", "1", Duration::from_secs(30))
-        .await?
-        .expect("event should be recoverable after restart");
-    let evidence = store.outbox_evidence(&s, &lease).await?;
-    assert_eq!(evidence.evidence_id, first);
-    assert!(evidence.excerpt.contains("project uses Rust"));
+    let outbox = store.outbox_stats(&s).await?;
+    assert_eq!(outbox.pending, 0);
+    assert_eq!(outbox.running, 0);
+    assert_eq!(outbox.failed, 0);
+    assert_eq!(outbox.completed, 1);
     Ok(())
 }
