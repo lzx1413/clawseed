@@ -131,6 +131,7 @@ private fun TurnActivityCard(
         ActivityHeader(
             label = stringResource(R.string.msg_turn_tool_summary, entry.toolCount),
             preview = null,
+            statusText = failedToolCount(calls),
             expanded = expanded,
             onClick = { expanded = !expanded },
             glyph = { ToolStatusIcon(toolStatus(calls)) },
@@ -199,15 +200,8 @@ private fun AssistantBubble(
     Column(modifier = modifier.fillMaxWidth()) {
         SelectionContainer {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                MarkdownContent(content = content, cacheDocument = !isStreaming)
+                MarkdownContent(content = content, cacheDocument = !isStreaming, streaming = isStreaming)
                 presentation?.let { RichContentBlocks(it, onPresentationAction, onReadImage) }
-                if (isStreaming) {
-                    Text(
-                        text = "█",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
             }
         }
         if (!isStreaming && (metrics != null || estimatedTokens != null || estimatedToolTokens != null)) {
@@ -504,11 +498,15 @@ private fun ToolInvocationsCard(
     val calls = entry.invocations
     val running = calls.firstOrNull { it.running }
     val completed = calls.count { it.toolResult != null }
+    val current = running ?: calls.singleOrNull()
+    val progress = if (calls.size > 1 && running != null) "$completed/${calls.size}" else null
+    val status = listOfNotNull(progress, failedToolCount(calls)).joinToString(" · ")
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         ActivityHeader(
-            label = running?.toolName ?: calls.singleOrNull()?.toolName
+            label = current?.let { toolLabel(it) }
                 ?: stringResource(R.string.msg_tool_calls, calls.size),
-            preview = if (calls.size > 1 && running != null) "$completed/${calls.size}" else null,
+            preview = null,
+            statusText = status,
             expanded = expanded,
             onClick = { expanded = !expanded },
             glyph = { ToolStatusIcon(toolStatus(calls)) },
@@ -722,7 +720,7 @@ private fun ToolCallRow(
             .padding(horizontal = 12.dp),
     ) {
         ActivityHeader(
-            label = inv.toolName,
+            label = toolLabel(inv),
             preview = inv.toolResult?.lineSequence()?.firstOrNull()?.take(100),
             expanded = detailExpanded,
             onClick = { detailExpanded = !detailExpanded },
@@ -738,7 +736,7 @@ private fun ToolCallRow(
 private fun ToolDetails(inv: ToolCallInfo, onReadImage: (suspend (String) -> Result<ByteArray>)?) {
     Column(modifier = Modifier.padding(top = 6.dp)) {
         Text(
-            text = stringResource(R.string.msg_parameters),
+            text = "${inv.toolName} · ${stringResource(R.string.msg_parameters)}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

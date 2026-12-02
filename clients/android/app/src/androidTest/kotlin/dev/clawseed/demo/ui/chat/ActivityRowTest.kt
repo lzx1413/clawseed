@@ -49,7 +49,7 @@ class ActivityRowTest {
         val failed = a.copy(toolResult = "lookup failed", toolSuccess = false, running = false)
         compose.runOnIdle { tools.value = tools.value.copy(invocations = listOf(failed, b)) }
         compose.onNodeWithText("search").assertIsDisplayed()
-        compose.onNodeWithText("1/2").assertIsDisplayed()
+        compose.onNodeWithText("1/2", substring = true).assertIsDisplayed()
         compose.runOnIdle {
             tools.value = tools.value.copy(invocations = listOf(failed, b.copy(toolResult = "ok", toolSuccess = true, running = false)))
         }

@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import dev.clawseed.demo.R
 import dev.clawseed.demo.data.ToolCallInfo
 import dev.clawseed.demo.data.ChatEntry
@@ -105,6 +108,7 @@ internal fun ActivityHeader(
     preview: String?,
     expanded: Boolean,
     onClick: () -> Unit,
+    statusText: String? = null,
     glyph: @Composable () -> Unit,
 ) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -125,9 +129,35 @@ internal fun ActivityHeader(
                     style = MaterialTheme.typography.bodySmall, color = color)
             }
         }
+        if (!statusText.isNullOrBlank()) {
+            Text(statusText, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = color)
+        }
         Icon(Icons.Default.KeyboardArrowDown, null,
             Modifier.size(16.dp).graphicsLayer { rotationZ = angle }, tint = color)
     }
+}
+
+@Composable
+internal fun toolLabel(call: ToolCallInfo): String {
+    val (verb, field) = when (call.toolName) {
+        "file_read", "pdf_read" -> R.string.msg_action_read to "path"
+        "content_search", "glob_search" -> R.string.msg_action_search to "pattern"
+        "web_search_tool" -> R.string.msg_action_search to "query"
+        "shell", "background_run" -> R.string.msg_action_run to "command"
+        else -> return call.toolName
+    }
+    val target = remember(field, call.toolArgs) {
+        val args = runCatching { Json.parseToJsonElement(call.toolArgs) as? JsonObject }.getOrNull()
+        (args?.get(field) as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.isNotEmpty() }
+    }
+    return if (target == null) call.toolName else "${stringResource(verb)} · $target"
+}
+
+@Composable
+internal fun failedToolCount(calls: List<ToolCallInfo>): String? {
+    val count = calls.count { it.toolSuccess == false }
+    return if (count > 0 && calls.size > 1) stringResource(R.string.msg_failed_count, count) else null
 }
 
 internal enum class ToolStatus(val description: Int) {

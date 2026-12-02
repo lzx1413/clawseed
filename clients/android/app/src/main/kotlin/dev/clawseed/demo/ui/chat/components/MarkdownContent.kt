@@ -31,6 +31,7 @@ fun MarkdownContent(
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     cacheDocument: Boolean = true,
+    streaming: Boolean = false,
 ) {
     val cached = remember(content, cacheDocument) {
         if (cacheDocument) chatMarkdownCache.get(content) else null
@@ -49,5 +50,5 @@ fun MarkdownContent(
     val document = cached ?: parsed ?: remember(content) {
         MarkdownDocument(listOf(Paragraph(listOf(Text(content)))))
     }
-    MarkdownContent(document = document, modifier = modifier, contentColor = contentColor)
+    MarkdownContent(document = document, modifier = modifier, contentColor = contentColor, streaming = streaming)
 }

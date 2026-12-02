@@ -141,6 +141,10 @@
     <string name="msg_parameters">参数</string>
     <string name="msg_result">结果</string>
     <string name="msg_thinking_active">思考中…</string>
+    <string name="msg_action_read">读取</string>
+    <string name="msg_action_search">搜索</string>
+    <string name="msg_action_run">运行</string>
+    <string name="msg_failed_count">%1$d 项失败</string>
     <string name="msg_tool_completed">已完成</string>
     <string name="msg_tool_succeeded">成功</string>
     <string name="msg_tool_failed">失败</string>

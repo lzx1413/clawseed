@@ -141,6 +141,10 @@
     <string name="msg_parameters">Parameters</string>
     <string name="msg_result">Result</string>
     <string name="msg_thinking_active">Thinking…</string>
+    <string name="msg_action_read">Read</string>
+    <string name="msg_action_search">Search</string>
+    <string name="msg_action_run">Run</string>
+    <string name="msg_failed_count">%1$d failed</string>
     <string name="msg_tool_completed">Completed</string>
     <string name="msg_tool_succeeded">Succeeded</string>
     <string name="msg_tool_failed">Failed</string>

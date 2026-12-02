@@ -43,22 +43,23 @@ fun MarkdownContent(
     document: MarkdownDocument,
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    streaming: Boolean = false,
 ) {
     CompositionLocalProvider(LocalContentColor provides contentColor) {
         Column(modifier) {
-            for (block in document.blocks) {
-                BlockRenderer(block)
+            document.blocks.forEachIndexed { index, block ->
+                BlockRenderer(block, streaming && index == document.blocks.lastIndex)
             }
         }
     }
 }
 
 @Composable
-private fun BlockRenderer(block: BlockNode) {
+private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
     when (block) {
-        is Heading -> HeadingBlock(block)
+        is Heading -> HeadingBlock(block, cursor)
 
-        is Paragraph -> ParagraphBlock(block)
+        is Paragraph -> ParagraphBlock(block, cursor)
 
         is CodeFence -> {
             if (block.code.isNotBlank() || !block.language.isNullOrBlank()) {
@@ -75,11 +76,11 @@ private fun BlockRenderer(block: BlockNode) {
             modifier = Modifier.padding(vertical = 4.dp),
         )
 
-        is Blockquote -> BlockquoteBlock(block)
+        is Blockquote -> BlockquoteBlock(block, cursor)
 
-        is BulletList -> BulletListBlock(block)
+        is BulletList -> BulletListBlock(block, cursor)
 
-        is OrderedList -> OrderedListBlock(block)
+        is OrderedList -> OrderedListBlock(block, cursor)
 
         is Table -> TableBlock(block)
 
@@ -88,7 +89,7 @@ private fun BlockRenderer(block: BlockNode) {
 }
 
 @Composable
-private fun HeadingBlock(block: Heading) {
+private fun HeadingBlock(block: Heading, cursor: Boolean) {
     val typography = MaterialTheme.typography
     val style = when (block.level) {
         1 -> typography.headlineSmall
@@ -100,16 +101,18 @@ private fun HeadingBlock(block: Heading) {
     }
     InlineContent(
         inlines = block.inlines,
+        cursor = cursor,
         style = style,
         modifier = Modifier.padding(vertical = 4.dp),
     )
 }
 
 @Composable
-private fun ParagraphBlock(block: Paragraph) {
+private fun ParagraphBlock(block: Paragraph, cursor: Boolean) {
     if (block.inlines.none { it is Image }) {
         InlineContent(
             inlines = block.inlines,
+            cursor = cursor,
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(vertical = 2.dp),
         )
@@ -135,11 +138,12 @@ private fun ParagraphBlock(block: Paragraph) {
     }
     flushTextRun()
 
-    for (segment in segments) {
+    segments.forEachIndexed { index, segment ->
         when (segment) {
             is Image -> MarkdownImageBlock(segment)
             is List<*> -> InlineContent(
                 inlines = segment.filterIsInstance<InlineNode>(),
+                cursor = cursor && index == segments.lastIndex,
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(vertical = 2.dp),
             )
@@ -201,7 +205,7 @@ private fun List<InlineNode>.hasVisibleContent(): Boolean {
 }
 
 @Composable
-private fun BlockquoteBlock(block: Blockquote) {
+private fun BlockquoteBlock(block: Blockquote, cursor: Boolean) {
     Row(modifier = Modifier.padding(vertical = 4.dp).height(IntrinsicSize.Min)) {
         VerticalDivider(
             thickness = 3.dp,
@@ -209,25 +213,27 @@ private fun BlockquoteBlock(block: Blockquote) {
             modifier = Modifier.fillMaxHeight(),
         )
         Column(Modifier.padding(start = 8.dp)) {
-            block.children.forEach { BlockRenderer(it) }
+            block.children.forEachIndexed { index, child ->
+                BlockRenderer(child, cursor && index == block.children.lastIndex)
+            }
         }
     }
 }
 
 @Composable
-private fun BulletListBlock(block: BulletList) {
-    Column(modifier = Modifier.padding(vertical = 2.dp)) {
-        for (item in block.items) {
-            ListItemRow("•", 16.dp, item)
-        }
-    }
-}
-
-@Composable
-private fun OrderedListBlock(block: OrderedList) {
+private fun BulletListBlock(block: BulletList, cursor: Boolean) {
     Column(modifier = Modifier.padding(vertical = 2.dp)) {
         block.items.forEachIndexed { index, item ->
-            ListItemRow("${block.start + index}.", 24.dp, item)
+            ListItemRow("•", 16.dp, item, cursor && index == block.items.lastIndex)
+        }
+    }
+}
+
+@Composable
+private fun OrderedListBlock(block: OrderedList, cursor: Boolean) {
+    Column(modifier = Modifier.padding(vertical = 2.dp)) {
+        block.items.forEachIndexed { index, item ->
+            ListItemRow("${block.start + index}.", 24.dp, item, cursor && index == block.items.lastIndex)
         }
     }
 }
@@ -237,6 +243,7 @@ private fun ListItemRow(
     marker: String,
     markerWidth: androidx.compose.ui.unit.Dp,
     item: ListItem,
+    cursor: Boolean,
 ) {
     Row {
         Text(
@@ -245,7 +252,9 @@ private fun ListItemRow(
             modifier = Modifier.width(markerWidth).padding(end = 4.dp),
         )
         Column(Modifier.fillMaxWidth()) {
-            item.children.forEach { BlockRenderer(it) }
+            item.children.forEachIndexed { index, child ->
+                BlockRenderer(child, cursor && index == item.children.lastIndex)
+            }
         }
     }
 }
