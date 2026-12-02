@@ -8,7 +8,7 @@
 
 ```text
 Android Profile
-  → Gateway /api/knowledge/capture
+  → Gateway /api/users/me/knowledge
   → Evidence + Entity + completed Outbox row
   → search / evidence / relate / relations / stats
   → Android 图谱列表
@@ -29,13 +29,13 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 
 | API | 用途 |
 | --- | --- |
-| `POST /api/knowledge/capture` | 手机手动创建实体和 Evidence |
-| `POST /api/knowledge/search` | 按名称或类型检索实体 |
-| `POST /api/knowledge/relate` | 创建幂等关系 |
-| `GET /api/knowledge/entities/{id}/relations` | 查看一跳关系 |
-| `GET /api/knowledge/evidence/{id}` | 查看 Evidence 摘录 |
-| `GET /api/knowledge/stats` | 查看实体、关系和 Evidence 计数 |
-| `GET /api/knowledge/outbox` | 查看手动捕获完成计数 |
+| `POST /api/users/me/knowledge` | 手机手动创建实体和 Evidence |
+| `POST /api/users/me/knowledge/search` | 按名称或类型检索实体 |
+| `POST /api/users/me/knowledge/relate` | 创建幂等关系 |
+| `GET /api/users/me/knowledge/entities/{id}/relations` | 查看一跳关系 |
+| `GET /api/users/me/knowledge/evidence/{id}` | 查看 Evidence 摘录 |
+| `GET /api/users/me/knowledge/stats` | 查看实体和关系计数 |
+| `GET /api/users/me/knowledge/outbox` | 查看手动捕获完成计数 |
 
 所有写操作使用 `operation_id` 幂等。关系写入检查两个端点和 Evidence 是否在同一可写范围内。实体和关系删除继续使用现有版本校验和 tombstone 记录。
 
@@ -43,7 +43,7 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 
 1. 启动本机 Gateway 并打开 Android Profile 页的知识图谱区域。
 2. 输入项目标题和正文，点击保存。
-3. 确认实体列表和统计中的实体、Evidence、关系数量变化。
+3. 确认实体列表和统计中的实体、关系数量变化。
 4. 使用搜索框检索标题，打开实体查看 Evidence 摘录。
 5. 使用两个已存在实体建立 `uses` 或 `related_to` 关系，确认关系列表出现。
 6. 重启 Gateway 或 Android，确认数据仍来自工作区 SQLite。
@@ -84,9 +84,11 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 
 ### 阶段一：手机闭环
 
-- 补齐 Android 的实体详情、Evidence 查看和关系创建操作。
+- [x] 补齐 Android 的实体详情、Evidence 查看和关系创建操作。
 - 增加 Gateway API 的请求错误和 namespace 回归测试。
-- 用 adb 验证保存、检索、重启恢复和重复 `operation_id`。
+- [x] 用 adb 验证保存和检索。
+- [x] 用 adb 验证实体详情、Evidence 展示和关系创建。
+- 用 adb 验证重启恢复和重复 `operation_id`。
 
 ### 阶段二：复用数据传输
 

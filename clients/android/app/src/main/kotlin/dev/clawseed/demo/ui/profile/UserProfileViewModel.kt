@@ -14,6 +14,7 @@ import dev.clawseed.sdk.core.model.MemoryEntry
 import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
 import dev.clawseed.sdk.core.model.KnowledgeEntity
 import dev.clawseed.sdk.core.model.KnowledgeOutboxStats
+import dev.clawseed.sdk.core.model.KnowledgeRelation
 import dev.clawseed.sdk.core.model.KnowledgeSearchRequest
 import dev.clawseed.sdk.core.model.KnowledgeStats
 import dev.clawseed.sdk.core.model.ProfileSource
@@ -49,6 +50,12 @@ data class UserProfileUiState(
     val knowledgeCaptureTitle: String = "",
     val knowledgeCaptureContent: String = "",
     val knowledgeCaptureOpen: Boolean = false,
+    val knowledgeSelectedEntity: KnowledgeEntity? = null,
+    val knowledgeRelations: List<KnowledgeRelation> = emptyList(),
+    val knowledgeDetailOpen: Boolean = false,
+    val knowledgeRelationOpen: Boolean = false,
+    val knowledgeRelationTargetId: String? = null,
+    val knowledgeRelationPredicate: String = "related_to",
 )
 
 enum class KnowledgeTab { ABOUT_ME, MEMORY, GRAPH }
@@ -147,6 +154,89 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
 
     fun closeKnowledgeCapture() {
         _uiState.value = _uiState.value.copy(knowledgeCaptureOpen = false)
+    }
+
+    fun openKnowledgeDetails(entity: KnowledgeEntity) {
+        _uiState.value = _uiState.value.copy(
+            knowledgeSelectedEntity = entity,
+            knowledgeRelations = emptyList(),
+            knowledgeDetailOpen = true,
+            error = null,
+        )
+        loadKnowledgeRelations(entity.id)
+    }
+
+    private fun loadKnowledgeRelations(entityId: String) {
+        viewModelScope.launch {
+            ClawSeedAndroid.gatewayClient().knowledgeRelations(entityId)
+                .onSuccess { relations ->
+                    _uiState.value = _uiState.value.copy(knowledgeRelations = relations.relations)
+                }
+                .onFailure { error -> _uiState.value = _uiState.value.copy(error = error.message) }
+        }
+    }
+
+    fun closeKnowledgeDetails() {
+        _uiState.value = _uiState.value.copy(
+            knowledgeDetailOpen = false,
+            knowledgeRelationOpen = false,
+            knowledgeSelectedEntity = null,
+            knowledgeRelations = emptyList(),
+        )
+    }
+
+    fun openKnowledgeRelation() {
+        if (_uiState.value.knowledgeEntities.size < 2) return
+        _uiState.value = _uiState.value.copy(
+            knowledgeRelationOpen = true,
+            knowledgeRelationTargetId = null,
+            knowledgeRelationPredicate = "related_to",
+            error = null,
+        )
+    }
+
+    fun closeKnowledgeRelation() {
+        _uiState.value = _uiState.value.copy(knowledgeRelationOpen = false)
+    }
+
+    fun selectKnowledgeRelationTarget(entityId: String) {
+        _uiState.value = _uiState.value.copy(knowledgeRelationTargetId = entityId)
+    }
+
+    fun updateKnowledgeRelationPredicate(value: String) {
+        _uiState.value = _uiState.value.copy(knowledgeRelationPredicate = value)
+    }
+
+    fun saveKnowledgeRelation() {
+        val state = _uiState.value
+        val source = state.knowledgeSelectedEntity ?: return
+        val targetId = state.knowledgeRelationTargetId
+        val predicate = state.knowledgeRelationPredicate.trim()
+        if (targetId.isNullOrBlank() || predicate.isBlank()) {
+            _uiState.value = state.copy(error = "Select a target and enter a relation")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSaving = true, error = null)
+            ClawSeedAndroid.gatewayClient().relateKnowledge(
+                dev.clawseed.sdk.core.model.KnowledgeRelateRequest(
+                    operationId = "android-${java.util.UUID.randomUUID()}",
+                    fromId = source.id,
+                    relation = predicate,
+                    toId = targetId,
+                    evidenceId = source.evidence.id,
+                ),
+            ).onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    knowledgeRelationOpen = false,
+                    isSaving = false,
+                )
+                loadKnowledgeRelations(source.id)
+                loadKnowledge()
+            }.onFailure { error ->
+                _uiState.value = _uiState.value.copy(isSaving = false, error = error.message)
+            }
+        }
     }
 
     fun saveKnowledgeCapture() {

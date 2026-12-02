@@ -72,7 +72,6 @@
     <string name="common_confirm">确定</string>
     <string name="common_cancel">取消</string>
     <string name="common_delete">删除</string>
-    <string name="common_close">关闭</string>
     <string name="common_retry">重试</string>
     <string name="common_loading">加载中…</string>
     <string name="common_back">返回</string>
@@ -388,6 +387,14 @@
     <string name="knowledge_graph_stats">实体 %1$d · 关系 %2$d</string>
     <string name="knowledge_outbox_stats">队列待处理 %1$d · 失败 %2$d</string>
     <string name="knowledge_empty">暂无知识实体</string>
+    <string name="knowledge_relations">关系</string>
+    <string name="knowledge_no_relations">暂无关系</string>
+    <string name="knowledge_relation_item">%1$s → %2$s</string>
+    <string name="knowledge_add_relation">建立关系</string>
+    <string name="knowledge_relation_source">起点：%1$s</string>
+    <string name="knowledge_relation_type">关系类型</string>
+    <string name="knowledge_relation_target">目标实体</string>
+    <string name="common_close">关闭</string>
     <string name="common_save">保存</string>
     <string name="common_search">搜索</string>
     <string name="profile_filter_all">全部</string>

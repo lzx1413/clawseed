@@ -72,7 +72,6 @@
     <string name="common_confirm">Confirm</string>
     <string name="common_cancel">Cancel</string>
     <string name="common_delete">Delete</string>
-    <string name="common_close">Close</string>
     <string name="common_retry">Retry</string>
     <string name="common_loading">Loading…</string>
     <string name="common_back">Back</string>
@@ -388,6 +387,14 @@
     <string name="knowledge_graph_stats">Entities %1$d · Relations %2$d</string>
     <string name="knowledge_outbox_stats">Queue pending %1$d · failed %2$d</string>
     <string name="knowledge_empty">No knowledge entities</string>
+    <string name="knowledge_relations">Relations</string>
+    <string name="knowledge_no_relations">No relations</string>
+    <string name="knowledge_relation_item">%1$s → %2$s</string>
+    <string name="knowledge_add_relation">Add relation</string>
+    <string name="knowledge_relation_source">From %1$s</string>
+    <string name="knowledge_relation_type">Relation type</string>
+    <string name="knowledge_relation_target">Target entity</string>
+    <string name="common_close">Close</string>
     <string name="common_save">Save</string>
     <string name="common_search">Search</string>
     <string name="profile_filter_all">All</string>

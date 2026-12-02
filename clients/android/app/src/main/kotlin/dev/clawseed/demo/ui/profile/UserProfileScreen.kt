@@ -46,8 +46,7 @@ import dev.clawseed.demo.ui.components.ClawSeedCheckbox
 import dev.clawseed.demo.ui.components.ClawSeedTab
 import dev.clawseed.demo.ui.components.ClawSeedTabRow
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
@@ -67,6 +66,7 @@ import dev.clawseed.sdk.core.model.ProfileCategory
 import dev.clawseed.sdk.core.model.ProfileSource
 import dev.clawseed.sdk.core.model.ProfileStatus
 import dev.clawseed.sdk.core.model.UserProfileItem
+import dev.clawseed.sdk.core.model.KnowledgeEntity
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,6 +146,33 @@ fun UserProfileScreen(
                     Text(stringResource(R.string.common_cancel))
                 }
             },
+        )
+    }
+
+    if (uiState.knowledgeDetailOpen) {
+        uiState.knowledgeSelectedEntity?.let { entity ->
+            KnowledgeDetailDialog(
+                entity = entity,
+                relations = uiState.knowledgeRelations,
+                relationTargets = uiState.knowledgeEntities.filter { it.id != entity.id },
+                isLoading = uiState.isLoading,
+                onDismiss = viewModel::closeKnowledgeDetails,
+                onCreateRelation = viewModel::openKnowledgeRelation,
+            )
+        }
+    }
+
+    if (uiState.knowledgeRelationOpen) {
+        KnowledgeRelationDialog(
+            source = uiState.knowledgeSelectedEntity,
+            targets = uiState.knowledgeEntities.filter { it.id != uiState.knowledgeSelectedEntity?.id },
+            selectedTargetId = uiState.knowledgeRelationTargetId,
+            predicate = uiState.knowledgeRelationPredicate,
+            isSaving = uiState.isSaving,
+            onTargetSelected = viewModel::selectKnowledgeRelationTarget,
+            onPredicateChange = viewModel::updateKnowledgeRelationPredicate,
+            onDismiss = viewModel::closeKnowledgeRelation,
+            onSave = viewModel::saveKnowledgeRelation,
         )
     }
 
@@ -334,7 +361,11 @@ private fun KnowledgeGraphList(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
                 items(state.knowledgeEntities, key = { it.id }) { entity ->
-                    Surface(shape = ClawSeedShapes.Card, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = ClawSeedShapes.Card,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth().clickable { viewModel.openKnowledgeDetails(entity) },
+                    ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(entity.title, style = MaterialTheme.typography.titleMedium)
                             Text(entity.nodeType, style = MaterialTheme.typography.labelSmall)
@@ -346,6 +377,100 @@ private fun KnowledgeGraphList(
             }
         }
     }
+}
+
+@Composable
+private fun KnowledgeDetailDialog(
+    entity: KnowledgeEntity,
+    relations: List<dev.clawseed.sdk.core.model.KnowledgeRelation>,
+    relationTargets: List<KnowledgeEntity>,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onCreateRelation: () -> Unit,
+) {
+    dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entity.title) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(entity.nodeType, style = MaterialTheme.typography.labelSmall)
+                Text(entity.evidence.excerpt)
+                Text(entity.evidence.observedAt, style = MaterialTheme.typography.labelSmall)
+                Text(entity.evidence.id, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                Text(stringResource(R.string.knowledge_relations), style = MaterialTheme.typography.titleSmall)
+                if (relations.isEmpty()) {
+                    Text(stringResource(R.string.knowledge_no_relations), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    relations.forEach { relation ->
+                        val target = relationTargets.firstOrNull { it.id == relation.toId }
+                        Text(
+                            stringResource(
+                                R.string.knowledge_relation_item,
+                                relation.relation,
+                                target?.title ?: relation.toId,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            ClawSeedButton(onClick = onCreateRelation, enabled = relationTargets.isNotEmpty()) {
+                Text(stringResource(R.string.knowledge_add_relation))
+            }
+        },
+        dismissButton = { ClawSeedTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+    )
+}
+
+@Composable
+private fun KnowledgeRelationDialog(
+    source: KnowledgeEntity?,
+    targets: List<KnowledgeEntity>,
+    selectedTargetId: String?,
+    predicate: String,
+    isSaving: Boolean,
+    onTargetSelected: (String) -> Unit,
+    onPredicateChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+) {
+    dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.knowledge_add_relation)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                source?.let { Text(stringResource(R.string.knowledge_relation_source, it.title)) }
+                ClawSeedTextField(
+                    value = predicate,
+                    onValueChange = onPredicateChange,
+                    label = { Text(stringResource(R.string.knowledge_relation_type)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(stringResource(R.string.knowledge_relation_target), style = MaterialTheme.typography.titleSmall)
+                targets.forEach { target ->
+                    ClawSeedChoiceChip(
+                        selected = target.id == selectedTargetId,
+                        onClick = { onTargetSelected(target.id) },
+                        label = { Text(target.title) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            ClawSeedButton(onClick = onSave, enabled = !isSaving && selectedTargetId != null) {
+                Text(stringResource(R.string.common_save))
+            }
+        },
+        dismissButton = { ClawSeedTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
 }
 
 @Composable
