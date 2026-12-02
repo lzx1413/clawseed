@@ -1,4 +1,4 @@
-# Android 离线 Linux、Node.js 和 Python
+# Android 离线 Linux、Node.js、Python 和 Git
 
 ClawSeed 可以将 arm64 Linux runtime 随 APK 分发，首次在设置页启用时离线安装。
 Rust Gateway 仍直接运行在 Android 上，`shell` 和 `background_run` 选择 `backend=linux` 时默认进入
@@ -8,7 +8,7 @@ Rust Gateway 仍直接运行在 Android 上，`shell` 和 `background_run` 选�
 
 ## 构建 APK
 
-从仓库根目录执行（需要 curl、GNU tar、ar、xz、Python 3.11+、Rust 和 Android NDK）：
+从仓库根目录执行（需要 curl、GNU tar、ar、dpkg-deb、xz、Python 3.11+、Rust 和 Android NDK）：
 
 ```bash
 ./tools/build-proot-runtime.sh arm64-v8a build/proot-runtime-arm64
@@ -26,7 +26,7 @@ Python 的 `python`/`python3` 入口使用脚本 exec 实际 `/opt/python/bin/py
 
 第一步下载固定版本并核对 SHA-256：Ubuntu Base 24.04.5、Termux PRoot 5.1.107.102、
 Node.js 24.22.1 和 CPython 3.12.15（python-build-standalone 20261021）。
-构建机不执行 arm64 解释器。缓存、staging、压缩包和 APK 输入位于忽略提交的
+Git 2.43.0 和 HTTPS 传输依赖来自 Ubuntu Noble arm64 软件包，文件和哈希锁定在 `tools/proot-git-arm64.lock`。构建机不执行 arm64 解释器。缓存、staging、压缩包和 APK 输入位于忽略提交的
 `build/proot-runtime-arm64/`，无须将大型二进制文件放入 Git。
 
 第二步生成 `packaged/assets/clawseed-runtime/{manifest.json,runtime.tar.xz}` 和
@@ -35,7 +35,6 @@ Node.js 24.22.1 和 CPython 3.12.15（python-build-standalone 20261021）。
 Gradle 自动读取该目录；缺少生成物的普通开发构建仍可构建，但不会携带离线环境。
 XZ 资源不再经过 ZIP 二次压缩，原生组件由 Android 解压到 `nativeLibraryDir`。
 
-本次构建的 runtime 压缩体积约 68.82 MiB，解压后普通文件合计约 366.24 MiB。
 实际安装还需要目录、文件系统块和 staging 预留空间；安装器按解压大小至少预留 20%。
 APK 自身继续保留压缩资源，安装器直接读取 assets，不额外保存一份压缩包。
 不同构建的字节数与哈希以生成的 manifest 为准。
@@ -56,6 +55,8 @@ Linux 后端每次执行重新解析 active generation，所以首次安装无�
 `runtime_status` 返回 generation 路径、runtime 版本及 manifest 声明的 Node/Python 版本。
 工作区映射为 `/workspace`，每条命令有独立 `/tmp`；宿主临时文件使用 App 私有目录，
 guest 环境通过 `env -i` 重建，避免 Android 动态库变量污染 Linux 解释器。
+
+覆盖安装新版 APK 后，在 Linux 运行环境设置中点「更新或修复环境」，即可在 Linux shell 执行 `git --version`。本地提交可离线完成，HTTPS 克隆使用随包提供的 CA 证书。
 
 推荐每个项目独立管理依赖：
 

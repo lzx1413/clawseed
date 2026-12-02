@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build an offline Ubuntu + Node.js/npm + CPython/pip runtime for Android.
+# Build an offline Ubuntu + Node.js/npm + CPython/pip + Git runtime for Android.
 # PRoot inputs come from Termux; guest interpreters are Linux/glibc builds.
 # This is an independent ClawSeed recipe; no DSH engine or bridge is included.
 
@@ -11,6 +11,7 @@ BASE_URL="${3:-https://example.com/clawseed/proot}"
 PROOT_VERSION="${PROOT_VERSION:-5.1.107.102}"
 NODE_VERSION="24.22.1"
 PYTHON_VERSION="3.12.15"
+GIT_VERSION="2.43.0"
 PYTHON_RELEASE="20261021"
 TALLOC_VERSION="2.5.0"
 SHMEM_VERSION="0.7"
@@ -24,6 +25,7 @@ UBUNTU_BASE_URL="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base
 }
 
 command -v curl >/dev/null || { printf 'curl is required\n' >&2; exit 1; }
+command -v dpkg-deb >/dev/null || { printf 'dpkg-deb is required\n' >&2; exit 1; }
 command -v ar >/dev/null || { printf 'ar is required\n' >&2; exit 1; }
 command -v tar >/dev/null || { printf 'tar is required\n' >&2; exit 1; }
 command -v xz >/dev/null || { printf 'xz is required\n' >&2; exit 1; }
@@ -34,7 +36,7 @@ CACHE="${CACHE_DIR:-$OUT/cache}"
 STAGE="$OUT/stage"
 ARCHIVE="$OUT/clawseed-proot-runtime-$ABI.tar.xz"
 MANIFEST="$OUT/manifest.json"
-RUNTIME_ID="ubuntu-$UBUNTU_VERSION-node-$NODE_VERSION-python-$PYTHON_VERSION-$ABI-r2"
+RUNTIME_ID="ubuntu-$UBUNTU_VERSION-node-$NODE_VERSION-python-$PYTHON_VERSION-git-$GIT_VERSION-$ABI-r3"
 
 rm -rf "$STAGE"
 mkdir -p "$CACHE" "$STAGE/rootfs" "$STAGE/proot-libs" "$STAGE/licenses" "$OUT"
@@ -132,6 +134,16 @@ done
 for command in pip pip3; do
   ln -s "../../../opt/python/bin/$command" "$STAGE/rootfs/usr/local/bin/$command"
 done
+# Export Ubuntu's Git binaries, helpers, templates and runtime dependencies
+# into the same guest layout as the other bundled tools, without running ARM
+# maintainer scripts on the build host. Keep upstream copyright notices.
+while read -r hash path; do
+  deb="$CACHE/${path##*/}"
+  fetch "${UBUNTU_PORTS_URL:-https://snapshot.ubuntu.com/ubuntu/20261202T000000Z}/$path" "$deb" "$hash"
+  dpkg-deb --extract "$deb" "$STAGE/rootfs"
+done < "$(dirname "${BASH_SOURCE[0]}")/proot-git-arm64.lock"
+test -x "$STAGE/rootfs/usr/bin/git"
+test -x "$STAGE/rootfs/usr/lib/git-core/git-remote-https"
 # pip's pinned distribution includes a Mozilla CA bundle. Reuse those exact bytes
 # for Python's ssl and system clients; there is no build-host certificate input.
 cp "$STAGE/rootfs/opt/python/lib/python3.12/site-packages/pip/_vendor/certifi/cacert.pem" \
@@ -145,6 +157,7 @@ libandroid-shmem: $SHMEM_VERSION (Termux), BSD-2-Clause
 Ubuntu Base: $ubuntu_base (copyright files in rootfs/usr/share/doc)
 Node.js: $NODE_VERSION (license in rootfs/opt/node/LICENSE)
 CPython standalone: $PYTHON_VERSION+$PYTHON_RELEASE (licenses in rootfs/opt/python)
+Git: $GIT_VERSION (Ubuntu Noble; package copyrights in rootfs/usr/share/doc)
 CA bundle: pip vendored certifi in the hash-pinned CPython distribution
 ClawSeed runtime: no DSH engine or bridge.
 EOF
@@ -159,13 +172,13 @@ cp "$CACHE/proot-COPYING" "$STAGE/licenses/proot-COPYING.txt"
 # Dereference hardlinks only; symlinks remain guest paths. Bound XZ dictionary
 # size so Android can stream-decode with modest memory.
 tar --hard-dereference -c -C "$STAGE" proot proot-loader proot-libs rootfs licenses | xz -T2 -6 > "$ARCHIVE"
-python3 - "$MANIFEST" "$ARCHIVE" "$BASE_URL" "$ABI" "$RUNTIME_ID" "$NODE_VERSION" "$PYTHON_VERSION" <<'PYMANIFEST'
+python3 - "$MANIFEST" "$ARCHIVE" "$BASE_URL" "$ABI" "$RUNTIME_ID" "$NODE_VERSION" "$PYTHON_VERSION" "$GIT_VERSION" <<'PYMANIFEST'
 import hashlib
 import json
 import pathlib
 import sys
 import tarfile
-manifest_path, archive_path, base_url, abi, runtime_id, node, python = sys.argv[1:]
+manifest_path, archive_path, base_url, abi, runtime_id, node, python, git = sys.argv[1:]
 archive = pathlib.Path(archive_path)
 with tarfile.open(archive) as contents:
     unpacked = sum(entry.size for entry in contents if entry.isfile())
@@ -181,7 +194,7 @@ manifest = {
     "archive_url": base_url.rstrip("/") + "/" + archive.name,
     "archive_sha256": hashlib.file_digest(archive.open("rb"), "sha256").hexdigest(),
     "publisher_key_id": "clawseed-runtime",
-    "components": {"node": node, "python": python},
+    "components": {"node": node, "python": python, "git": git},
 }
 pathlib.Path(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n")
 print(f"Runtime archive: {archive.stat().st_size / 1048576:.2f} MiB; unpacked files: {unpacked / 1048576:.2f} MiB")

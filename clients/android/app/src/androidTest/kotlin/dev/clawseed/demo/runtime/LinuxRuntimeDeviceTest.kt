@@ -42,6 +42,56 @@ class LinuxRuntimeDeviceTest {
         }
     }
 
+    @Test fun bundledGitCommitsAndClones() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = ProotRuntimeManager(context)
+        val bundledVersion = context.assets.open("clawseed-runtime/manifest.json").bufferedReader().use {
+            org.json.JSONObject(it.readText()).getString("runtime_version")
+        }
+        val status = runBlocking {
+            if (manager.status().version == bundledVersion) manager.ensureReady() else manager.updateInstalled()
+        }
+        assertEquals(status.error, bundledVersion, status.version)
+        assertEquals(status.error, ProotRuntimeState.READY, status.state)
+        val rootfs = File(requireNotNull(status.path), "rootfs")
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "git-test-").toFile()
+        val cloneUrl = InstrumentationRegistry.getArguments().getString("gitHttpsUrl").orEmpty()
+        val script = """
+            cd /tmp
+            git --version
+            git init -q origin
+            cd origin
+            echo hello > example
+            git add example
+            git -c user.name=ClawSeed -c user.email=test@example.invalid commit -qm test
+            cd ..
+            git -C origin fsck
+            test "$(git -C origin show HEAD:example)" = hello
+            if [ -n "$1" ]; then
+                git clone --depth 1 "$1" remote
+                git -C remote rev-parse --verify HEAD
+            fi
+        """.trimIndent()
+        try {
+            val log = File(temp, "output")
+            val native = context.applicationInfo.nativeLibraryDir
+            val process = ProcessBuilder(
+                "$native/libtawcroot.so", "-r", rootfs.absolutePath, "-b", "/dev:/dev",
+                "-b", "/proc:/proc", "-b", "${temp.absolutePath}:/tmp", "--", "/usr/bin/env", "-i",
+                "HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "GIT_TERMINAL_PROMPT=0",
+                "/bin/sh", "-ec", script, "git-test", cloneUrl,
+            ).redirectErrorStream(true).redirectOutput(log).start()
+            val completed = process.waitFor(120, TimeUnit.SECONDS)
+            if (!completed) process.destroyForcibly()
+            val output = log.readText()
+            android.util.Log.i("LinuxRuntimeDeviceTest", output)
+            assertTrue(output, completed)
+            assertEquals(output, 0, process.exitValue())
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
     @Test fun installsBundledRuntimeAndCreatesBothVenvKinds() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wakeLock = context.getSystemService(android.os.PowerManager::class.java)

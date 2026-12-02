@@ -121,9 +121,9 @@ jobs:
         if: env.ARCH == 'aarch64'
         with:
           path: build/proot-runtime-arm64/cache
-          key: linux-runtime-arm64-${{ hashFiles('tools/build-proot-runtime.sh') }}
+          key: linux-runtime-arm64-${{ hashFiles('tools/build-proot-runtime.sh', 'tools/proot-git-arm64.lock') }}
 
-      - name: Build bundled Linux, Node.js and Python (arm64)
+      - name: Build bundled Linux, Node.js, Python and Git (arm64)
         if: env.ARCH == 'aarch64'
         run: |
           ./tools/build-proot-runtime.sh arm64-v8a build/proot-runtime-arm64

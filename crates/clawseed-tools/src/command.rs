@@ -72,7 +72,7 @@ pub(crate) fn command_schema(max_timeout_secs: u64) -> Value {
             "command": {"type": "string", "description": "Shell command to run in the workspace"},
             "backend": {
                 "type": "string", "enum": ["host", "android", "linux"], "default": "host",
-                "description": "host (or android): native shell; linux: installed PRoot environment with Python and Node.js. No fallback if Linux is unavailable."
+                "description": "Use host or android for the native shell. Use linux for the installed Linux runtime. Query runtime_status to check readiness and bundled components. An unavailable Linux runtime returns an error."
             },
             "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_timeout_secs},
             "max_output_bytes": {"type": "integer", "minimum": 1024, "maximum": MAX_OUTPUT_BYTES}

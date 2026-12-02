@@ -100,7 +100,8 @@ class RuntimeArchiveExtractorTest {
         val launcher = File(destination, "rootfs/usr/local/bin/python3")
         assertFalse("Python entry must preserve the real installation path for copied venvs", Files.isSymbolicLink(launcher.toPath()))
         assertTrue(launcher.readText().contains("exec /opt/python/bin/python3"))
-        for (name in listOf("bin/sh", "usr/bin/env", "opt/node/bin/node", "opt/python/bin/python3")) {
+        for (name in listOf("bin/sh", "usr/bin/env", "opt/node/bin/node", "opt/python/bin/python3",
+            "usr/bin/git", "usr/lib/git-core/git-remote-https")) {
             assertTrue("missing $name", File(destination, "rootfs/$name").canExecute())
         }
     }

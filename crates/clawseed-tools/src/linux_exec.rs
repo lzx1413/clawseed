@@ -884,7 +884,7 @@ impl Tool for RuntimeStatusTool {
     }
 
     fn description(&self) -> &str {
-        "Report whether the PRoot Linux runtime is installed and ready"
+        "Check whether the Linux runtime is ready and which bundled tools and versions its active manifest lists, such as Python, Node.js or Git."
     }
 
     fn parameters_schema(&self) -> Value {

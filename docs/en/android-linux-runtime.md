@@ -1,4 +1,4 @@
-# Offline Linux, Node.js and Python on Android
+# Offline Linux, Node.js, Python and Git on Android
 
 ClawSeed can bundle an arm64 Linux runtime in the APK. Users install it offline
 from Settings. The Rust gateway stays on Android; `shell` and `background_run` use the small tawcroot launcher by default when `backend=linux`, and fall back to PRoot when tawcroot is unavailable or cannot start. Both share the same rootfs, generation and task directory; Linux plugins use the same selection. Neither backend is a strong security sandbox. Packaging follows the layout used by
@@ -16,14 +16,13 @@ cd clients/android
   -PruntimeBundle=../../build/proot-runtime-arm64/clawseed-proot-runtime-arm64-v8a.tar.xz
 ```
 
-The recipe requires curl, GNU tar, ar, xz and Python 3.11+. Inputs are pinned by
+The recipe requires curl, GNU tar, ar, dpkg-deb, xz and Python 3.11+. Inputs are pinned by
 version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.102, Node.js 24.22.1
-and CPython 3.12.15 from python-build-standalone 20261021. No arm64 code runs on
+and CPython 3.12.15 from python-build-standalone 20261021. Git 2.43.0 and its HTTPS transport come from Ubuntu Noble ARM64 packages pinned in `tools/proot-git-arm64.lock`. No arm64 code runs on
 the build host. Generated files are ignored under `build/proot-runtime-arm64/` and `build/tawcroot/`.
 Gradle reads its `packaged/assets` and `packaged/jniLibs` directories. A normal
 developer build without these generated inputs does not contain an offline runtime.
 
-The measured archive is about 68.82 MiB; extracted regular files total 366.24 MiB.
 Consult the generated manifest for exact bytes and hashes. Installation reserves
 20% additional space, plus filesystem overhead. Assets stream directly from the
 APK without retaining a second compressed copy. Native libraries use legacy
@@ -40,6 +39,8 @@ The `python`/`python3` entry scripts exec `/opt/python/bin/python3` directly.
 Do not replace them with `/usr/local/bin` symlinks: copied venv interpreters may
 then fall back to the standalone build prefix `/install` and fail to import
 `encodings`. The readiness probe checks both copied and symlinked environments.
+
+After installing a newer APK, select **Update or repair environment** in Linux runtime settings to activate bundled Git. Run `git --version` in the Linux shell. Local commits work offline and HTTPS clones use the bundled CA certificates.
 
 Projects live under `/workspace`; each command gets a private `/tmp`. Use project
 `node_modules` and Python `.venv` directories. Interpreters and installed packages

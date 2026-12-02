@@ -39,7 +39,7 @@ impl Tool for ShellTool {
         "shell"
     }
     fn description(&self) -> &str {
-        "Execute a workspace command on host (Android/native shell) or linux (PRoot with Python/Node.js); defaults to host. Use background_run for asynchronous tasks."
+        "Run a workspace command in the native shell (default). Choose backend=linux for Python or Node.js scripts, data processing, or local Git operations. Check runtime_status for bundled tools and versions. Use background_run for asynchronous tasks."
     }
     fn parameters_schema(&self) -> Value {
         crate::command::command_schema(crate::command::MAX_SYNC_TIMEOUT_SECS)
