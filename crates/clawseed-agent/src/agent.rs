@@ -42,6 +42,7 @@ pub enum TurnEvent {
         id: String,
         name: String,
         output: String,
+        success: Option<bool>,
         presentation: Option<clawseed_api::tool::ToolPresentation>,
     },
     DebugPrompt {

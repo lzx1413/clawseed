@@ -59,12 +59,13 @@ class ChatAccumulator(private val session: ClawSeedSession) {
      * Publishes the current reasoning buffer into the ordered message stream.
      * The entry is updated in place so a streaming block keeps one stable key.
      */
-    private fun publishThinkingBlock() {
+    private fun publishThinkingBlock(active: Boolean = true) {
         val id = activeThinkingId ?: return
         val content = thinkingBuffer.toString()
         val message = AccumulatedMessage.Thinking(
             id = id,
             timestamp = activeThinkingTimestamp,
+            active = active,
             content = content,
         )
         val index = _messages.value.indexOfFirst { it.id == id }
@@ -78,7 +79,7 @@ class ChatAccumulator(private val session: ClawSeedSession) {
     /** Ends the current reasoning block without removing it from the timeline. */
     private fun closeThinkingBlock() {
         if (activeThinkingId != null) {
-            publishThinkingBlock()
+            publishThinkingBlock(active = false)
             activeThinkingId = null
             activeThinkingTimestamp = 0L
         }
@@ -309,6 +310,7 @@ class ChatAccumulator(private val session: ClawSeedSession) {
                     name = event.name,
                     output = event.output,
                     presentation = event.presentation,
+                    success = event.success,
                 ))
             }
             is ChatEvent.Aborted -> {

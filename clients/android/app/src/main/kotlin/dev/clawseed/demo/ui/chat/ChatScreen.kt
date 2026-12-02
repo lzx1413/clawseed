@@ -34,7 +34,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -452,8 +452,8 @@ fun ChatScreen(
                         top = chatTopContentPadding,
                         bottom = bottomBarContentPadding,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val messages = uiState.messages
                     if (
                         sessionSwitchReady &&
                         uiState.messages.isEmpty() &&
@@ -462,7 +462,7 @@ fun ChatScreen(
                     ) {
                         item(key = "__empty_chat_state__", contentType = "empty_chat_state") {
                             EmptyChatState(
-                                modifier = Modifier.heightIn(min = 360.dp),
+                                modifier = Modifier.padding(bottom = 8.dp).heightIn(min = 360.dp),
                                 persona = uiState.currentPersona?.takeIf { it.isNotEmpty() },
                                 onSuggestion = { prompt ->
                                     viewModel.sendMessage(prompt, uiState.currentSessionId)
@@ -470,17 +470,20 @@ fun ChatScreen(
                             )
                         }
                     }
-                    items(
-                        items = uiState.messages,
-                        key = { it.id },
-                        contentType = { it.javaClass },
-                    ) { entry ->
+                    itemsIndexed(
+                        items = messages,
+                        key = { _, entry -> entry.id },
+                        contentType = { _, entry -> entry.javaClass },
+                    ) { index, entry ->
+                        val next = messages.getOrNull(index + 1)
+                        val spacing = if (entry.isProcessRow() && next?.isProcessRow() == true) 0.dp else 8.dp
                         val isLastAssistant = entry is ChatEntry.AssistantMessage
                             && !entry.isStreaming
                             && entry.id == lastAssistantId
                         val canSpeak = entry is ChatEntry.AssistantMessage && !entry.isStreaming
                         androidx.compose.runtime.CompositionLocalProvider(LocalSessionMedia provides sessionMedia) {
                             MessageBubble(
+                                modifier = Modifier.padding(bottom = spacing),
                                 onReadImage = { id -> viewModel.readImage(uiState.currentSessionId.orEmpty(), id) },
                                 entry = if (entry is ChatEntry.AssistantMessage && !uiState.showDebugInfo)
                                     entry.copy(
@@ -501,6 +504,7 @@ fun ChatScreen(
                     if (uiState.streamingContent.isNotEmpty()) {
                         item(key = "__streaming__", contentType = ChatEntry.AssistantMessage::class.java) {
                             MessageBubble(
+                                modifier = Modifier.padding(bottom = 8.dp),
                                 entry = ChatEntry.AssistantMessage(
                                     id = "__streaming__",
                                     timestamp = System.currentTimeMillis(),
@@ -812,3 +816,6 @@ private fun RenameChatDialog(
         }
     }
 }
+
+private fun ChatEntry.isProcessRow() =
+    this is ChatEntry.Thinking || this is ChatEntry.ToolInvocations || this is ChatEntry.TurnActivity

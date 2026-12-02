@@ -6,9 +6,10 @@ data class ToolCallInfo(
     val toolCallId: String,
     val toolName: String,
     val toolArgs: String,
-    val toolResult: String? = null,    // null = 正在调用中
-    val toolSuccess: Boolean? = null,  // null = 正在调用中
+    val toolResult: String? = null,
+    val toolSuccess: Boolean? = null,
     val presentation: dev.clawseed.sdk.core.model.ToolPresentation? = null,
+    val running: Boolean = false,
 )
 
 sealed class ChatEntry {
@@ -44,6 +45,7 @@ sealed class ChatEntry {
         override val id: String,
         override val timestamp: Long,
         val content: String,
+        val active: Boolean = false,
     ) : ChatEntry()
 
     /** Completed-turn activity summary containing the original thinking/tool order. */

@@ -134,7 +134,7 @@ internal data class SessionSlot(
         accumulator.stop()
     }
 
-    fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value).first
+    fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
     fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList()): Boolean {
         if ((content.isBlank() && attachments.isEmpty() && files.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
@@ -175,6 +175,7 @@ internal data class SessionSlot(
     private fun mapAccumulatedToEntries(
         accumulated: List<dev.clawseed.sdk.android.AccumulatedMessage>,
         stripEnrichment: Boolean = false,
+        generating: Boolean = false,
     ): Pair<List<ChatEntry>, List<String>> {
         val errors = mutableListOf<String>()
 
@@ -188,7 +189,8 @@ internal data class SessionSlot(
         // attach them to the next assistant message flushed for this turn.
         val pendingPresentationBlocks = mutableListOf<dev.clawseed.sdk.core.model.ContentBlock>()
         val intermediate = mutableListOf<Any>()
-        for (msg in accumulated) {
+        val lastUser = accumulated.indexOfLast { it is dev.clawseed.sdk.android.AccumulatedMessage.User }
+        for ((index, msg) in accumulated.withIndex()) {
             when (msg) {
                 is dev.clawseed.sdk.android.AccumulatedMessage.User -> {
                     // A user boundary must never inherit media from an
@@ -224,7 +226,8 @@ internal data class SessionSlot(
                         toolName = msg.name,
                         toolArgs = msg.args,
                         toolResult = result?.output,
-                        toolSuccess = if (result != null) true else null,
+                        toolSuccess = result?.success,
+                        running = generating && index > lastUser && result == null,
                         presentation = result?.presentation?.searchResultsOnly(),
                     ))
                 }
@@ -232,6 +235,7 @@ internal data class SessionSlot(
                     msg.presentation?.withoutSearchResults()?.blocks?.let(pendingPresentationBlocks::addAll)
                 }
                 is dev.clawseed.sdk.android.AccumulatedMessage.Thinking -> intermediate.add(ChatEntry.Thinking(
+                    active = msg.active,
                     id = msg.id,
                     timestamp = msg.timestamp,
                     content = msg.content,
@@ -358,14 +362,9 @@ internal data class SessionSlot(
     }
 
 private fun toolGroupId(startIndex: Int, tools: List<ToolCallInfo>): String {
-    val suffix = tools
-        .mapIndexed { index, tool ->
-            tool.toolCallId
-                .takeIf { it.isNotBlank() }
-                ?: "${tool.toolName.ifBlank { "tool" }}-$index"
-        }
-        .joinToString("-") { it.hashCode().toUInt().toString(16) }
-    return "tools-${startIndex.coerceAtLeast(0)}-$suffix"
+    val first = tools.first()
+    val suffix = first.toolCallId.ifBlank { first.toolName }.hashCode().toUInt().toString(16)
+    return "tools-$startIndex-$suffix"
 }
 
 private fun jsonText(value: JsonElement?): String? = when (value) {
@@ -413,7 +412,7 @@ private fun toolResultInfoFromJson(value: JsonElement): ToolCallInfo? {
         toolName = jsonText(obj["name"] ?: obj["tool_name"]).orEmpty(),
         toolArgs = "",
         toolResult = output,
-        toolSuccess = obj["success"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true,
+        toolSuccess = obj["success"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull(),
         presentation = parseToolPresentation(obj["presentation"])?.searchResultsOnly(),
     )
 }
@@ -469,7 +468,7 @@ private fun appendPersistedTimeline(
                 toolName = jsonText(obj["name"]).orEmpty(),
                 toolArgs = "",
                 toolResult = jsonText(obj["output"] ?: obj["content"]).orEmpty(),
-                toolSuccess = true,
+                toolSuccess = obj["success"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull(),
                 presentation = parseToolPresentation(obj["presentation"])?.searchResultsOnly(),
             )
         }
@@ -543,7 +542,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                             toolName = legacyToolName,
                             toolArgs = msg.toolArgs.orEmpty(),
                             toolResult = msg.toolResult,
-                            toolSuccess = msg.toolResult?.let { msg.success ?: true },
+                            toolSuccess = msg.success,
                             presentation = parseToolPresentation(msg.presentation)?.searchResultsOnly(),
                         )
                     }
@@ -1453,7 +1452,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             launch {
                 acc.isGenerating.collect { generating ->
                     if (currentSlot !== slot) return@collect
-                    _uiState.value = _uiState.value.copy(isGenerating = generating)
+                    _uiState.value = _uiState.value.copy(isGenerating = generating, messages = slot.messages())
                 }
             }
             launch {

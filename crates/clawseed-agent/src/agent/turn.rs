@@ -442,6 +442,7 @@ impl Agent {
                 stream_opts,
             );
 
+            let mut proxy_calls = std::collections::VecDeque::new();
             let mut streamed_text = String::new();
             let mut streamed_reasoning = String::new();
             let mut streamed_tool_calls: Vec<clawseed_api::provider::ToolCall> = Vec::new();
@@ -500,6 +501,7 @@ impl Agent {
                         }
                         clawseed_api::provider::StreamEvent::PreExecutedToolCall { name, args } => {
                             let call_id = uuid::Uuid::new_v4().to_string();
+                            proxy_calls.push_back((name.clone(), call_id.clone()));
                             let _ = event_tx
                                 .send(TurnEvent::ToolCall {
                                     id: call_id,
@@ -512,12 +514,17 @@ impl Agent {
                             name,
                             output,
                         } => {
-                            let result_id = uuid::Uuid::new_v4().to_string();
+                            let result_id = proxy_calls
+                                .iter()
+                                .position(|(tool, _)| tool == &name)
+                                .and_then(|index| proxy_calls.remove(index))
+                                .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, id)| id);
                             let _ = event_tx
                                 .send(TurnEvent::ToolResult {
                                     id: result_id,
                                     name,
                                     output,
+                                    success: None,
                                     presentation: None,
                                 })
                                 .await;
@@ -671,6 +678,7 @@ impl Agent {
                         id: result_id,
                         name: result.name.clone(),
                         output: result.output.clone(),
+                        success: Some(result.success),
                         presentation: result.presentation.clone(),
                     })
                     .await;

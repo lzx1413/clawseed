@@ -45,6 +45,7 @@ sealed class AccumulatedMessage {
         val name: String,
         val output: String,
         val presentation: ToolPresentation? = null,
+        val success: Boolean? = null,
     ) : AccumulatedMessage()
 
     /** Reasoning or thinking block captured before flush. */
@@ -52,6 +53,7 @@ sealed class AccumulatedMessage {
         override val id: String,
         override val timestamp: Long,
         val content: String,
+        val active: Boolean = false,
     ) : AccumulatedMessage()
 
     /** System-level informational message, such as abort acknowledgement. */

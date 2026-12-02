@@ -140,6 +140,11 @@
     <string name="msg_calling">Calling…</string>
     <string name="msg_parameters">Parameters</string>
     <string name="msg_result">Result</string>
+    <string name="msg_thinking_active">Thinking…</string>
+    <string name="msg_tool_completed">Completed</string>
+    <string name="msg_tool_succeeded">Succeeded</string>
+    <string name="msg_tool_failed">Failed</string>
+    <string name="msg_tool_incomplete">No result</string>
     <string name="msg_thinking_process">Thinking Process</string>
     <string name="msg_image_unavailable">Image unavailable</string>
     <string name="msg_audio_unavailable">Audio unavailable</string>

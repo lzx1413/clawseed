@@ -1284,12 +1284,13 @@ async fn process_chat_message(
                             }));
                             serde_json::json!({ "type": "tool_call", "id": id, "name": name, "args": args })
                         }
-                        TurnEvent::ToolResult { id, name, output, presentation } => {
+                        TurnEvent::ToolResult { id, name, output, success, presentation } => {
                             turn_timeline.push(serde_json::json!({
                                 "kind": "tool_result",
                                 "id": id.clone(),
                                 "name": name.clone(),
                                 "output": output.clone(),
+                                "success": success,
                             }));
                             if let Some(ref presentation) = presentation {
                                 turn_presentations.push(presentation.clone());
@@ -1299,6 +1300,7 @@ async fn process_chat_message(
                                 "id": id,
                                 "name": name,
                                 "output": output,
+                                "success": success,
                                 "presentation": presentation,
                             })
                         }

@@ -48,6 +48,8 @@ class SessionSlotTest {
 
         slot.sendMessage("question")
         session.events.emit(ChatEvent.ThinkingChunk("before tool"))
+        runCurrent()
+        assertTrue((slot.messages().last() as ChatEntry.Thinking).active)
         session.events.emit(
             ChatEvent.ToolCallStarted(
                 id = "call-1",
@@ -55,7 +57,10 @@ class SessionSlotTest {
                 args = kotlinx.serialization.json.buildJsonObject {},
             ),
         )
-        session.events.emit(ChatEvent.ToolCallCompleted("call-1", "lookup", "result"))
+        runCurrent()
+        assertFalse(slot.messages().filterIsInstance<ChatEntry.Thinking>().single().active)
+        assertTrue((slot.messages().last() as ChatEntry.ToolInvocations).invocations.single().running)
+        session.events.emit(ChatEvent.ToolCallCompleted("call-1", "lookup", "result", success = false))
         session.events.emit(ChatEvent.ThinkingChunk("after tool"))
         session.events.emit(ChatEvent.Done("answer"))
         runCurrent()
@@ -74,7 +79,26 @@ class SessionSlotTest {
             listOf(ChatEntry.Thinking::class, ChatEntry.ToolInvocations::class, ChatEntry.Thinking::class),
             activity.activities.map { it::class },
         )
-        assertEquals("result", (activity.activities[1] as ChatEntry.ToolInvocations).invocations.single().toolResult)
+        val tool = (activity.activities[1] as ChatEntry.ToolInvocations).invocations.single()
+        assertEquals("result", tool.toolResult)
+        assertEquals(false, tool.toolSuccess)
+        assertFalse(tool.running)
+    }
+
+    @Test fun interruptedToolStaysIdleWhenAnotherTurnStarts() = runTest {
+        val session = FakeSession()
+        val acc = ChatAccumulator(session).also { it.startIn(backgroundScope) }
+        runCurrent()
+        val slot = SessionSlot(session, acc)
+        slot.sendMessage("first")
+        session.events.emit(ChatEvent.ToolCallStarted("call", "lookup", kotlinx.serialization.json.buildJsonObject {}))
+        runCurrent()
+        fun running() = slot.messages().filterIsInstance<ChatEntry.ToolInvocations>().single().invocations.single().running
+        assertTrue(running())
+        acc.failTurn("disconnected")
+        assertFalse(running())
+        slot.sendMessage("next")
+        assertFalse(running())
     }
 
     @Test fun regeneratingLoadedHistoryReplacesOnlyTheLastReply() = runTest {
@@ -139,7 +163,7 @@ class SessionSlotTest {
                     role = "assistant",
                     content = "answer",
                     timeline = Json.parseToJsonElement(
-                        """{"version":1,"events":[{"kind":"thinking","content":"think"},{"kind":"tool_call","id":"call-1","name":"lookup","args":"{}"},{"kind":"tool_result","id":"call-1","name":"lookup","output":"result"}]}""",
+                        """{"version":1,"events":[{"kind":"thinking","content":"think"},{"kind":"tool_call","id":"call-1","name":"lookup","args":"{}"},{"kind":"tool_result","id":"call-1","name":"lookup","output":"result","success":false}]}""",
                     ),
                 ),
             ),
@@ -147,7 +171,10 @@ class SessionSlotTest {
         val activity = entries[1] as ChatEntry.TurnActivity
         assertEquals(1, activity.toolCount)
         assertEquals("think", (activity.activities.first() as ChatEntry.Thinking).content)
-        assertEquals("result", (activity.activities[1] as ChatEntry.ToolInvocations).invocations.single().toolResult)
+        val tool = (activity.activities[1] as ChatEntry.ToolInvocations).invocations.single()
+        assertEquals("result", tool.toolResult)
+        assertEquals(false, tool.toolSuccess)
+        assertFalse(tool.running)
     }
 
     @Test fun automaticSendRejectsThePreviousSessionAndWaitsForAnIdleTurn() {

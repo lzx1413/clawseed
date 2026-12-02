@@ -80,6 +80,7 @@ sealed class ChatEvent {
         val name: String,
         val output: String,
         val presentation: ToolPresentation? = null,
+        val success: Boolean? = null,
     ) : ChatEvent()
 
     /** Requests the client to execute a registered remote tool. */
@@ -187,6 +188,7 @@ sealed class ChatEvent {
                     name = obj["name"]?.jsonPrimitive?.content ?: "",
                     output = obj["output"]?.jsonPrimitive?.content ?: "",
                     presentation = parseToolPresentation(obj["presentation"]),
+                    success = obj["success"]?.jsonPrimitive?.booleanOrNull,
                 )
                 "tool_call_request" -> ToolCallRequested(
                     id = obj["id"]?.jsonPrimitive?.content ?: "",

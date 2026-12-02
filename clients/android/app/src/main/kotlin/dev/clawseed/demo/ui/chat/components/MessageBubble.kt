@@ -24,7 +24,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -105,7 +104,7 @@ fun MessageBubble(
             modifier = modifier,
         )
         is ChatEntry.ToolInvocations -> ToolInvocationsCard(entry, onReadImage, modifier)
-        is ChatEntry.Thinking -> ThinkingCard(entry.content, modifier)
+        is ChatEntry.Thinking -> ThinkingCard(entry, modifier)
         is ChatEntry.TurnActivity -> TurnActivityCard(entry, onReadImage, modifier)
         is ChatEntry.SystemMessage -> SystemBubble(entry.content, modifier)
         is ChatEntry.DebugInfo -> DebugInfoCard(entry, modifier)
@@ -119,36 +118,25 @@ private fun TurnActivityCard(
     onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
+    val onlyThinking = entry.activities.singleOrNull() as? ChatEntry.Thinking
+    if (onlyThinking != null) {
+        ThinkingCard(onlyThinking, modifier)
+        return
+    }
     var expanded by remember(entry.id) { mutableStateOf(false) }
-    val fg = MaterialTheme.colorScheme.onSurfaceVariant
-
+    val calls = entry.activities.filterIsInstance<ChatEntry.ToolInvocations>().flatMap { it.invocations }
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("turn_activity_${entry.id}")
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth().testTag("turn_activity_${entry.id}").padding(horizontal = 16.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (expanded) "▼" else "▶",
-                style = MaterialTheme.typography.labelSmall,
-                color = fg,
-            )
-            Text(
-                text = stringResource(R.string.msg_turn_tool_summary, entry.toolCount),
-                style = MaterialTheme.typography.labelLarge,
-                color = fg,
-            )
-        }
+        ActivityHeader(
+            label = stringResource(R.string.msg_turn_tool_summary, entry.toolCount),
+            preview = null,
+            expanded = expanded,
+            onClick = { expanded = !expanded },
+            glyph = { ToolStatusIcon(toolStatus(calls)) },
+        )
         AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier.padding(top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Column {
                 entry.activities.forEach { activity ->
                     MessageBubble(entry = activity, onReadImage = onReadImage)
                 }
@@ -512,63 +500,25 @@ private fun ToolInvocationsCard(
     onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val invocations = entry.invocations
-    val callingCount = invocations.count { it.toolResult == null }
-    val completedCount = invocations.count { it.toolResult != null }
-    val anyCalling = callingCount > 0
-    val allSuccess = invocations.all { it.toolSuccess == true }
-    val hasFailure = invocations.any { it.toolSuccess == false }
-
-    val fg = MaterialTheme.colorScheme.onSurfaceVariant
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (expanded) "▼" else "▶",
-                style = MaterialTheme.typography.labelSmall,
-                color = fg,
-            )
-            if (anyCalling) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = fg,
-                )
-                Text(
-                    text = stringResource(R.string.msg_tool_calling),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fg,
-                )
-                Text(
-                    text = "($completedCount/${invocations.size})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fg.copy(alpha = 0.6f),
-                )
-            } else {
-                Text(
-                    text = if (allSuccess) "✅" else if (hasFailure) "⚠️" else "✅",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                Text(
-                    text = stringResource(R.string.msg_tool_calls, invocations.size),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fg,
-                )
-            }
-        }
+    var expanded by remember(entry.id) { mutableStateOf(false) }
+    val calls = entry.invocations
+    val running = calls.firstOrNull { it.running }
+    val completed = calls.count { it.toolResult != null }
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        ActivityHeader(
+            label = running?.toolName ?: calls.singleOrNull()?.toolName
+                ?: stringResource(R.string.msg_tool_calls, calls.size),
+            preview = if (calls.size > 1 && running != null) "$completed/${calls.size}" else null,
+            expanded = expanded,
+            onClick = { expanded = !expanded },
+            glyph = { ToolStatusIcon(toolStatus(calls)) },
+        )
         AnimatedVisibility(visible = expanded) {
-            Column(modifier = Modifier.padding(top = 8.dp)) {
-                for (inv in invocations) {
-                    ToolCallRow(inv, onReadImage)
+            if (calls.size == 1) {
+                ToolDetails(calls.single(), onReadImage)
+            } else {
+                Column {
+                    for (inv in calls) ToolCallRow(inv, onReadImage)
                 }
             }
         }
@@ -766,140 +716,61 @@ private fun ToolCallRow(
     modifier: Modifier = Modifier,
 ) {
     var detailExpanded by remember { mutableStateOf(false) }
-    val isCalling = inv.toolResult == null
-    val isSuccess = inv.toolSuccess == true
-
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(ClawSeedShapes.Content)
+        modifier = modifier.fillMaxWidth().clip(ClawSeedShapes.Content)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-            .clickable { detailExpanded = !detailExpanded }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (detailExpanded) "▼" else "▶",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (isCalling) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.5.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = inv.toolName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.msg_calling),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(
-                    text = if (isSuccess) "✅" else "❌",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                Text(
-                    text = inv.toolName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!detailExpanded && inv.toolResult != null && inv.toolResult.length > 50) {
-                    Text(
-                        text = inv.toolResult.take(50) + "…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
+        ActivityHeader(
+            label = inv.toolName,
+            preview = inv.toolResult?.lineSequence()?.firstOrNull()?.take(100),
+            expanded = detailExpanded,
+            onClick = { detailExpanded = !detailExpanded },
+            glyph = { ToolStatusIcon(toolStatus(listOf(inv))) },
+        )
         AnimatedVisibility(visible = detailExpanded) {
-            Column(modifier = Modifier.padding(top = 6.dp)) {
-                Text(
-                    text = stringResource(R.string.msg_parameters),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatJson(inv.toolArgs),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                if (inv.toolResult != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.msg_result),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    SelectionContainer {
-                        Text(
-                            text = inv.toolResult,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-                inv.presentation?.let { presentation ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RichContentBlocks(
-                        presentation = presentation,
-                        onAction = null,
-                        onReadImage = onReadImage,
-                    )
-                }
-            }
+            ToolDetails(inv, onReadImage)
         }
     }
 }
 
 @Composable
-private fun ThinkingCard(content: String, modifier: Modifier = Modifier) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+private fun ToolDetails(inv: ToolCallInfo, onReadImage: (suspend (String) -> Result<ByteArray>)?) {
+    Column(modifier = Modifier.padding(top = 6.dp)) {
+        Text(
+            text = stringResource(R.string.msg_parameters),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = formatJson(inv.toolArgs),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        if (inv.toolResult != null) {
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (expanded) "▼" else "▶",
+                text = stringResource(R.string.msg_result),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = stringResource(R.string.msg_thinking_process),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
             SelectionContainer {
-                MarkdownContent(
-                    content = content,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                    cacheDocument = false,
+                Text(
+                    text = inv.toolResult,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
+        }
+        inv.presentation?.let { presentation ->
+            Spacer(modifier = Modifier.height(8.dp))
+            RichContentBlocks(
+                presentation = presentation,
+                onAction = null,
+                onReadImage = onReadImage,
+            )
         }
     }
 }
