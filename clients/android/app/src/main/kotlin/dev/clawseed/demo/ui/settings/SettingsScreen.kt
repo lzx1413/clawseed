@@ -10,10 +10,8 @@ import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
-import dev.clawseed.demo.ui.components.ClawSeedSectionHeader
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -101,17 +99,6 @@ import dev.clawseed.demo.ui.chat.MIMO_VOICE_OPTIONS
 import kotlinx.coroutines.launch
 
 @Composable
-private fun ExpandableSection(
-    title: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    subtitle: String? = null,
-    content: @Composable () -> Unit,
-) {
-    dev.clawseed.demo.ui.components.ClawSeedExpandableSection(title, expanded, onToggle, subtitle, content)
-}
-
-@Composable
 private fun SettingSaveError(state: SettingsUiState, section: Int) {
     if (state.saveErrorSection == section) {
         state.saveErrorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -130,17 +117,8 @@ fun SettingsScreen(
     val viewModel: SettingsViewModel = viewModel()
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    var llmExpanded by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<Int?>(null) }
     val settingsListState = rememberLazyListState()
-    val providerScrollState = rememberScrollState()
-    var userModelExpanded by remember { mutableStateOf(false) }
-    var searchEngineExpanded by remember { mutableStateOf(false) }
-    var developerExpanded by remember { mutableStateOf(false) }
-    var appearanceExpanded by remember { mutableStateOf(false) }
-    var voiceExpanded by remember { mutableStateOf(false) }
-    var sessionExpanded by remember { mutableStateOf(false) }
-    var compactionExpanded by remember { mutableStateOf(false) }
-    var dataTransferExpanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.error) {
         uiState.error?.let {
@@ -156,27 +134,9 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = llmExpanded) { llmExpanded = false }
-    BackHandler(enabled = dataTransferExpanded) { dataTransferExpanded = false }
-    if (dataTransferExpanded) {
-        Scaffold(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-            topBar = {
-                ClawSeedTopAppBar(
-                    title = { Text(stringResource(R.string.settings_data_management)) },
-                    navigationIcon = { ClawSeedIconButton(onClick = { dataTransferExpanded = false }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    } },
-                )
-            },
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                DataTransferSection()
-            }
-        }
-        return
-    }
-    if (llmExpanded) {
+    val detail = page
+    BackHandler(enabled = detail != null) { page = null }
+    if (detail == R.string.settings_llm_config) {
         LaunchedEffect(uiState.baseUrl, uiState.apiKey, uiState.isLoading) {
             viewModel.clearBalance()
             if (!uiState.isLoading) {
@@ -187,20 +147,22 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    if (detail != null) {
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
             topBar = {
                 ClawSeedTopAppBar(
-                    title = { Text(stringResource(R.string.settings_llm_config)) },
+                    title = { Text(stringResource(detail)) },
                     navigationIcon = {
-                        ClawSeedIconButton(onClick = { llmExpanded = false }) {
+                        ClawSeedIconButton(onClick = { page = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                         }
                     },
                 )
             },
             bottomBar = {
-                Column(Modifier.navigationBarsPadding().imePadding()) {
+                if (detail == R.string.settings_llm_config) Column(Modifier.navigationBarsPadding().imePadding()) {
                     HorizontalDivider()
                     ClawSeedButton(
                         onClick = viewModel::saveConfig,
@@ -216,21 +178,131 @@ fun SettingsScreen(
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(providerScrollState).padding(16.dp)) {
-                ProviderFormEditor(
-                    state = uiState,
-                    onSelectProvider = viewModel::selectProvider,
-                    onBaseUrlChange = viewModel::updateBaseUrl,
-                    onApiKeyChange = viewModel::updateApiKey,
-                    onFetchModels = viewModel::fetchModels,
-                    onSelectModel = viewModel::chooseModel,
-                    onModelTextChange = viewModel::selectModel,
-                    onToggleThinking = viewModel::toggleThinking,
-                    onVisionChange = viewModel::updateVision,
-                    onUpdateMaxTokens = viewModel::updateMaxTokens,
-                    onUpdateContextWindowTokens = viewModel::updateContextWindowTokens,
-                )
-                SettingSaveError(uiState, R.string.settings_llm_config)
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (detail) {
+                    R.string.settings_llm_config -> {
+                        ProviderFormEditor(
+                            state = uiState,
+                            onSelectProvider = viewModel::selectProvider,
+                            onBaseUrlChange = viewModel::updateBaseUrl,
+                            onApiKeyChange = viewModel::updateApiKey,
+                            onFetchModels = viewModel::fetchModels,
+                            onSelectModel = viewModel::chooseModel,
+                            onModelTextChange = viewModel::selectModel,
+                            onToggleThinking = viewModel::toggleThinking,
+                            onVisionChange = viewModel::updateVision,
+                            onUpdateMaxTokens = viewModel::updateMaxTokens,
+                            onUpdateContextWindowTokens = viewModel::updateContextWindowTokens,
+                        )
+                        SettingSaveError(uiState, R.string.settings_llm_config)
+                    }
+                    R.string.settings_session_title -> {
+                        SessionSettingsCard(
+                            ttlHours = uiState.sessionTtlHours,
+                            onTtlChange = { viewModel.updateSessionTtlHours(it) },
+                        )
+                        SettingSaveError(uiState, R.string.settings_session_title)
+                        ClawSeedButton(
+                            onClick = viewModel::saveSessionTtl,
+                            enabled = !uiState.isSaving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (uiState.isSaving) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(if (uiState.isSaving) stringResource(R.string.common_saving) else stringResource(R.string.settings_save_session_config))
+                        }
+                    }
+                    R.string.settings_context_compaction_title -> {
+                        ContextCompactionCard(
+                            enabled = uiState.contextCompactionEnabled,
+                            isSaving = uiState.isSaving,
+                            keepRecentTurns = uiState.contextCompactionKeepRecentTurns,
+                            thresholdPercent = uiState.contextCompactionThresholdPercent,
+                            onToggleEnabled = viewModel::toggleContextCompaction,
+                            onKeepRecentTurnsChange = viewModel::updateContextCompactionKeepRecentTurns,
+                            onThresholdChange = viewModel::updateContextCompactionThresholdPercent,
+                        )
+                        SettingSaveError(uiState, R.string.settings_context_compaction_title)
+                    }
+                    R.string.settings_search_engine -> {
+                        SearchEngineCard(
+                            searchEngine = uiState.searchEngine,
+                            tavilyApiKey = uiState.tavilyApiKey,
+                            tavilyApiKeyVisible = uiState.tavilyApiKeyVisible,
+                            onSearchEngineChange = viewModel::updateSearchEngine,
+                            onTavilyApiKeyChange = viewModel::updateTavilyApiKey,
+                            onToggleTavilyApiKeyVisibility = viewModel::toggleTavilyApiKeyVisibility,
+                        )
+                        SettingSaveError(uiState, R.string.settings_search_engine)
+                        if (uiState.searchEngine == "tavily") {
+                            ClawSeedButton(onClick = viewModel::saveSearchCredentials, enabled = !uiState.isSaving && uiState.tavilyApiKey.isNotBlank()) {
+                                Text(stringResource(R.string.settings_save_search_config))
+                            }
+                        }
+                    }
+                    R.string.settings_user_model -> {
+                        UserModelCard(
+                            enabled = uiState.userModelAutoInfer,
+                            controlsEnabled = !uiState.isSaving && uiState.configToml.isNotBlank(),
+                            onToggle = viewModel::toggleUserModelAutoInfer,
+                        )
+                        SettingSaveError(uiState, R.string.settings_user_model)
+                        ClawSeedOutlinedButton(
+                            onClick = onManageUserProfile,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.settings_manage_user_profile))
+                            Spacer(modifier = Modifier.weight(1f))
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                            )
+                        }
+                    }
+                    R.string.settings_developer_options -> if (localStore != null) {
+                        DeveloperOptionsCard(localStore)
+                        ProotRuntimeCard()
+                        SettingsGroup(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_global_config),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_global_config_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TomlEditor(
+                                    toml = uiState.configDraft ?: uiState.configToml,
+                                    onTomlChange = { viewModel.updateConfigToml(it) },
+                                )
+                                ClawSeedButton(
+                                    onClick = { viewModel.saveConfigToml() },
+                                    enabled = !uiState.isSaving,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (uiState.isSaving) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(if (uiState.isSaving) stringResource(R.string.common_saving) else stringResource(R.string.settings_save_global_config))
+                                }
+                            }
+                        }
+                    }
+                    R.string.settings_voice -> if (localStore != null) VoiceSettingsCard(localStore)
+                    R.string.settings_data_management -> DataTransferSection()
+                    R.string.settings_gateway_status -> GatewayDetails(uiState.status, uiState.downloadProgress)
+                }
             }
         }
         return
@@ -271,267 +343,13 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item { Spacer(modifier = Modifier.height(4.dp)) }
-
-                item { StatusCard(uiState.status, uiState.downloadProgress) }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ClawSeedSectionHeader(
-                            title = stringResource(R.string.settings_skill_management),
-                            expanded = false,
-                            onToggle = onManageSkills,
-                            subtitle = stringResource(R.string.settings_skill_management_desc, uiState.skills.size),
-                        )
-                        ClawSeedSectionHeader(
-                            title = stringResource(R.string.settings_tool_management),
-                            expanded = false,
-                            onToggle = onManageTools,
-                            subtitle = stringResource(R.string.settings_tool_management_desc, uiState.nonPluginTools.size, uiState.plugins.size),
-                        )
-                    }
-                }
-
+                item { SettingsModelSummary(uiState, onOpen = { page = it }) }
+                item { ModelAndChatGroup(uiState, onOpen = { page = it }) }
+                item { ToolsGroup(uiState, onManageTools, onManageSkills, onSearch = { page = R.string.settings_search_engine }) }
                 if (localStore != null) {
-                    item {
-                        val speechOutput by localStore.speechOutputEnabled.collectAsState(initial = false)
-                        ExpandableSection(
-                            title = stringResource(R.string.settings_voice),
-                            expanded = voiceExpanded,
-                            onToggle = { voiceExpanded = !voiceExpanded },
-                            subtitle = stringResource(
-                                R.string.settings_voice_enabled_summary,
-                                stringResource(if (speechOutput) R.string.settings_voice_on else R.string.settings_voice_off),
-                            ).takeIf { !voiceExpanded },
-                        ) {
-                            VoiceSettingsCard(localStore)
-                        }
-                    }
-                    item {
-                        val themeMode by localStore.themeMode.collectAsState(initial = "system")
-                        ExpandableSection(
-                            title = stringResource(R.string.settings_appearance),
-                            expanded = appearanceExpanded,
-                            onToggle = { appearanceExpanded = !appearanceExpanded },
-                            subtitle = if (!appearanceExpanded) when (themeMode) {
-                                "light" -> stringResource(R.string.settings_theme_light)
-                                "dark" -> stringResource(R.string.settings_theme_dark)
-                                else -> stringResource(R.string.settings_theme_system)
-                            } else null,
-                        ) {
-                            AppearanceCard(localStore)
-                        }
-                    }
+                    item { AppearanceAndVoiceGroup(localStore, onVoice = { page = R.string.settings_voice }) }
                 }
-
-                // Session settings section
-                item {
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_session_title),
-                        expanded = sessionExpanded,
-                        onToggle = { sessionExpanded = !sessionExpanded },
-                        subtitle = if (!sessionExpanded) {
-                            val d = ttlHoursToDays(uiState.sessionTtlHours)
-                            if (d.isEmpty() || d == "0") stringResource(R.string.settings_session_ttl_never_delete) else stringResource(R.string.settings_session_ttl_days, d.toInt())
-                        } else null,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SessionSettingsCard(
-                                ttlHours = uiState.sessionTtlHours,
-                                onTtlChange = { viewModel.updateSessionTtlHours(it) },
-                            )
-                            SettingSaveError(uiState, R.string.settings_session_title)
-                            ClawSeedButton(
-                                onClick = viewModel::saveSessionTtl,
-                                enabled = !uiState.isSaving,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                if (uiState.isSaving) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                Text(if (uiState.isSaving) stringResource(R.string.common_saving) else stringResource(R.string.settings_save_session_config))
-                            }
-                        }
-                    }
-                }
-
-                // Context compaction section
-                item {
-                    val contextWindow = uiState.contextWindowTokens.toLongOrNull() ?: 0L
-                    val threshold = uiState.contextCompactionThresholdPercent.toIntOrNull() ?: 80
-                    val trigger = (contextWindow * threshold / 100L).coerceAtLeast(0L)
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_context_compaction_title),
-                        expanded = compactionExpanded,
-                        onToggle = { compactionExpanded = !compactionExpanded },
-                        subtitle = if (!compactionExpanded) {
-                            if (uiState.contextCompactionEnabled) {
-                                stringResource(
-                                    R.string.settings_context_compaction_subtitle,
-                                    formatTokenCount(trigger),
-                                    uiState.contextCompactionKeepRecentTurns,
-                                )
-                            } else {
-                                stringResource(R.string.settings_context_compaction_disabled)
-                            }
-                        } else null,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ContextCompactionCard(
-                                enabled = uiState.contextCompactionEnabled,
-                                isSaving = uiState.isSaving,
-                                keepRecentTurns = uiState.contextCompactionKeepRecentTurns,
-                                thresholdPercent = uiState.contextCompactionThresholdPercent,
-                                onToggleEnabled = viewModel::toggleContextCompaction,
-                                onKeepRecentTurnsChange = viewModel::updateContextCompactionKeepRecentTurns,
-                                onThresholdChange = viewModel::updateContextCompactionThresholdPercent,
-                            )
-                            SettingSaveError(uiState, R.string.settings_context_compaction_title)
-
-                        }
-                    }
-                }
-
-                // LLM Config section
-                item {
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_llm_config),
-                        expanded = false,
-                        onToggle = { llmExpanded = true },
-                        subtitle = if (!llmExpanded && uiState.selectedModel.isNotBlank())
-                            "${stringResource(PROVIDER_PRESETS[uiState.selectedPresetIndex].displayNameRes)} / ${uiState.selectedModel}"
-                        else if (!llmExpanded) stringResource(R.string.settings_not_configured) else null,
-                    ) {}
-                }
-
-                // Search Engine section
-                item {
-                    val searchSubtitle = when (uiState.searchEngine) {
-                        "tavily" -> "Tavily"
-                        "bing" -> "Bing"
-                        "deepseek" -> "DeepSeek Search"
-                        else -> null
-                    }
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_search_engine),
-                        expanded = searchEngineExpanded,
-                        onToggle = { searchEngineExpanded = !searchEngineExpanded },
-                        subtitle = if (!searchEngineExpanded) searchSubtitle else null,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SearchEngineCard(
-                                searchEngine = uiState.searchEngine,
-                                tavilyApiKey = uiState.tavilyApiKey,
-                                tavilyApiKeyVisible = uiState.tavilyApiKeyVisible,
-                                onSearchEngineChange = viewModel::updateSearchEngine,
-                                onTavilyApiKeyChange = viewModel::updateTavilyApiKey,
-                                onToggleTavilyApiKeyVisibility = viewModel::toggleTavilyApiKeyVisibility,
-                            )
-                            SettingSaveError(uiState, R.string.settings_search_engine)
-                            if (uiState.searchEngine == "tavily") {
-                                ClawSeedButton(onClick = viewModel::saveSearchCredentials, enabled = !uiState.isSaving && uiState.tavilyApiKey.isNotBlank()) {
-                                    Text(stringResource(R.string.settings_save_search_config))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // User modeling section
-                item {
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_user_model),
-                        expanded = userModelExpanded,
-                        onToggle = { userModelExpanded = !userModelExpanded },
-                        subtitle = if (!userModelExpanded) {
-                            if (uiState.userModelAutoInfer) {
-                                stringResource(R.string.settings_user_model_enabled)
-                            } else {
-                                stringResource(R.string.settings_user_model_disabled)
-                            }
-                        } else null,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            UserModelCard(
-                                enabled = uiState.userModelAutoInfer,
-                                controlsEnabled = !uiState.isSaving && uiState.configToml.isNotBlank(),
-                                onToggle = viewModel::toggleUserModelAutoInfer,
-                            )
-                            SettingSaveError(uiState, R.string.settings_user_model)
-                            ClawSeedOutlinedButton(
-                                onClick = onManageUserProfile,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(stringResource(R.string.settings_manage_user_profile))
-                                Spacer(modifier = Modifier.weight(1f))
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                )
-                            }
-
-                        }
-                    }
-                }
-
-                // Developer Options section
-                if (localStore != null) {
-                    item {
-                        ExpandableSection(
-                            title = stringResource(R.string.settings_developer_options),
-                            expanded = developerExpanded,
-                            onToggle = { developerExpanded = !developerExpanded },
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                DeveloperOptionsCard(localStore)
-                                ProotRuntimeCard()
-                                SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_global_config),
-                                            style = MaterialTheme.typography.titleSmall,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_global_config_desc),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        TomlEditor(
-                                            toml = uiState.configDraft ?: uiState.configToml,
-                                            onTomlChange = { viewModel.updateConfigToml(it) },
-                                        )
-                                        ClawSeedButton(
-                                            onClick = { viewModel.saveConfigToml() },
-                                            enabled = !uiState.isSaving,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            if (uiState.isSaving) {
-                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                            }
-                                            Text(if (uiState.isSaving) stringResource(R.string.common_saving) else stringResource(R.string.settings_save_global_config))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Data Transfer section
-                item {
-                    ExpandableSection(
-                        title = stringResource(R.string.settings_data_management),
-                        expanded = false,
-                        onToggle = { dataTransferExpanded = true },
-                        subtitle = stringResource(R.string.settings_data_management_subtitle),
-                    ) {}
-                }
-
+                item { DataAndRuntimeGroup(localStore != null, onOpen = { page = it }) }
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
@@ -792,51 +610,6 @@ private fun VoiceEngineRow(
 }
 
 @Composable
-private fun AppearanceCard(localStore: LocalStore) {
-    val themeMode by localStore.themeMode.collectAsState(initial = "system")
-    val oledMode by localStore.oledMode.collectAsState(initial = false)
-    val languageMode by localStore.languageMode.collectAsState(initial = "system")
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val useDarkTheme = when (themeMode) {
-        "light" -> false
-        "dark" -> true
-        else -> isSystemInDarkTheme()
-    }
-
-    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            ClawSeedSegmentedPill(
-                options = listOf(stringResource(R.string.settings_theme_light), stringResource(R.string.settings_theme_dark), stringResource(R.string.settings_theme_system)),
-                selectedIndex = listOf("light", "dark", "system").indexOf(themeMode),
-                onSelect = { index -> scope.launch { localStore.setThemeMode(listOf("light", "dark", "system")[index]) } },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.bodyMedium)
-            val languages = listOf("system", "en", "zh")
-            ClawSeedSegmentedPill(
-                options = listOf(stringResource(R.string.settings_language_system), stringResource(R.string.settings_language_english), stringResource(R.string.settings_language_chinese)),
-                selectedIndex = languages.indexOf(languageMode),
-                onSelect = { index ->
-                    scope.launch {
-                        localStore.setLanguageMode(languages[index])
-                        (context as? android.app.Activity)?.recreate()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (useDarkTheme) {
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingsSwitchRow(title = stringResource(R.string.settings_oled_mode),
-                subtitle = stringResource(R.string.settings_oled_mode_desc), checked = oledMode,
-                onCheckedChange = { scope.launch { localStore.setOledMode(it) } })
-            }
-        }
-    }
-}
-
-@Composable
 private fun DeveloperOptionsCard(localStore: LocalStore) {
     val debugEnabled by localStore.showDebugInfo.collectAsState(initial = false)
     val scope = rememberCoroutineScope()
@@ -1088,51 +861,42 @@ private fun SoulEditor(
 }
 
 @Composable
-private fun StatusCard(
+private fun GatewayDetails(
     status: dev.clawseed.sdk.core.model.GatewayStatus?,
     downloadProgress: dev.clawseed.sdk.core.model.EmbeddingDownloadProgress?,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        ExpandableSection(
-            title = stringResource(R.string.settings_gateway_status),
-            expanded = expanded,
-            onToggle = { expanded = !expanded },
-            subtitle = if (status != null) stringResource(R.string.settings_gateway_ready, status.model) else null,
-        ) {
-            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                if (status != null) {
-                    StatusRow("Provider", status.provider ?: stringResource(R.string.settings_gateway_unknown))
-                    StatusRow("Model", status.model)
-                    val mem = status.memory
-                    if (mem != null) {
-                        StatusRow("Memory", mem.backend)
-                        if (mem.embeddingProvider != "none") {
-                            StatusRow("Embedding", "${mem.embeddingProvider}/${mem.embeddingModel}")
-                            StatusRow("Dimensions", mem.embeddingDims.toString())
-                            StatusRow("Search", mem.searchMode)
-                        }
-                        StatusRow("Memories", mem.count.toString())
-                    } else {
-                        StatusRow("Memory", status.memoryBackend ?: "none")
+    SettingsGroup {
+        Column(Modifier.padding(16.dp)) {
+            if (status != null) {
+                StatusRow("Provider", status.provider ?: stringResource(R.string.settings_gateway_unknown))
+                StatusRow("Model", status.model)
+                val mem = status.memory
+                if (mem != null) {
+                    StatusRow("Memory", mem.backend)
+                    if (mem.embeddingProvider != "none") {
+                        StatusRow("Embedding", "${mem.embeddingProvider}/${mem.embeddingModel}")
+                        StatusRow("Dimensions", mem.embeddingDims.toString())
+                        StatusRow("Search", mem.searchMode)
                     }
+                    StatusRow("Memories", mem.count.toString())
+                } else {
+                    StatusRow("Memory", status.memoryBackend ?: "none")
+                }
+            }
+            if (status == null) {
+                if (downloadProgress != null && !downloadProgress.isComplete) {
+                    Text(
+                        stringResource(R.string.settings_gateway_starting_download),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DownloadProgressIndicator(downloadProgress)
+                } else {
+                    Text(stringResource(R.string.settings_gateway_unreachable), color = MaterialTheme.colorScheme.error)
                 }
             }
         }
-        if (status == null) {
-            if (downloadProgress != null && !downloadProgress.isComplete) {
-                Text(
-                    stringResource(R.string.settings_gateway_starting_download),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                DownloadProgressIndicator(downloadProgress)
-            } else {
-                Text(stringResource(R.string.settings_gateway_unreachable), color = MaterialTheme.colorScheme.error)
-            }
-        }
-        HorizontalDivider(Modifier.padding(top = 8.dp))
     }
 }
 
@@ -1845,7 +1609,7 @@ private fun SearchEngineCard(
 
 // ── Session TTL helpers ──────────────────────────────────────────
 
-private fun ttlHoursToDays(hours: String): String {
+internal fun ttlHoursToDays(hours: String): String {
     val h = hours.toIntOrNull() ?: 0
     return if (h == 0) "" else (h / 24).toString()
 }
@@ -1855,7 +1619,7 @@ private fun ttlDaysToHours(days: String): String {
     return if (d == 0) "0" else (d * 24).toString()
 }
 
-private fun formatTokenCount(tokens: Long): String = when {
+internal fun formatTokenCount(tokens: Long): String = when {
     tokens >= 1_000_000L && tokens % 1_000_000L == 0L -> "${tokens / 1_000_000L}M"
     tokens >= 1_000L -> "${tokens / 1_000L}K"
     else -> tokens.toString()

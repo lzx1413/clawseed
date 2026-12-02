@@ -171,8 +171,11 @@
     <string name="drawer_rename">重命名</string>
     <string name="drawer_rename_dialog_title">重命名对话</string>
     <string name="drawer_about_title">关于</string>
-    <string name="drawer_version">版本: %1$s</string>
-    <string name="drawer_build_date">编译日期: %1$s</string>
+    <string name="about_version_info">版本信息</string>
+    <string name="about_version">应用版本</string>
+    <string name="about_build_date">编译日期</string>
+    <string name="about_links">更新与链接</string>
+    <string name="about_repository">GitHub 仓库</string>
 
     <!-- ========== Scheduled Tasks ========== -->
     <string name="task_title">定时任务</string>
@@ -845,4 +848,10 @@
     <string name="task_skipped">已跳过重叠运行</string>
     <string name="task_mode_label">会话模式</string>
     <string name="task_existing_requires_chat">续接指定聊天需要先选择一个聊天。</string>
+    <string name="settings_group_chat">模型与对话</string>
+    <string name="settings_group_tools">工具与能力</string>
+    <string name="settings_group_appearance_voice">外观与语音</string>
+    <string name="settings_group_data_runtime">数据与运行</string>
+    <string name="settings_gateway_connected">已连接</string>
+    <string name="settings_theme">主题</string>
 </resources>

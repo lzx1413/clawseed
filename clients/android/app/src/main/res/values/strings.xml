@@ -171,8 +171,11 @@
     <string name="drawer_rename">Rename</string>
     <string name="drawer_rename_dialog_title">Rename Conversation</string>
     <string name="drawer_about_title">About</string>
-    <string name="drawer_version">Version: %1$s</string>
-    <string name="drawer_build_date">Build date: %1$s</string>
+    <string name="about_version_info">Version information</string>
+    <string name="about_version">App version</string>
+    <string name="about_build_date">Build date</string>
+    <string name="about_links">Updates and links</string>
+    <string name="about_repository">GitHub repository</string>
 
     <!-- ========== Scheduled Tasks ========== -->
     <string name="task_title">Scheduled Tasks</string>
@@ -845,4 +848,10 @@
     <string name="task_skipped">Skipped overlapping run</string>
     <string name="task_mode_label">Session mode</string>
     <string name="task_existing_requires_chat">Existing chat mode requires a selected chat.</string>
+    <string name="settings_group_chat">Model and chat</string>
+    <string name="settings_group_tools">Tools and capabilities</string>
+    <string name="settings_group_appearance_voice">Appearance and voice</string>
+    <string name="settings_group_data_runtime">Data and runtime</string>
+    <string name="settings_gateway_connected">Connected</string>
+    <string name="settings_theme">Theme</string>
 </resources>

@@ -16,12 +16,14 @@ import dev.clawseed.demo.ui.chat.ChatScreen
 import dev.clawseed.demo.ui.persona.PersonaManagerScreen
 import dev.clawseed.demo.ui.profile.UserProfileScreen
 import dev.clawseed.demo.ui.scheduled.ScheduledTasksScreen
+import dev.clawseed.demo.ui.settings.AboutScreen
 import dev.clawseed.demo.ui.settings.SettingsScreen
 import dev.clawseed.demo.ui.settings.SkillManagementScreen
 import dev.clawseed.demo.ui.settings.ToolManagementScreen
 
 object Routes {
     const val CHAT = "chat"
+    const val ABOUT = "about"
     const val SETTINGS = "settings"
     const val SCHEDULED_TASKS = "scheduled_tasks"
     const val PERSONAS = "personas"
@@ -70,6 +72,9 @@ fun ClawseedNavHost(
                 onNewSessionPersonaConsumed = onNewSessionPersonaConsumed,
                 onOpenPersona = { persona -> navController.navigate(Routes.personaDetail(persona)) },
             )
+        }
+        composable(Routes.ABOUT) {
+            AppPageBackdrop { AboutScreen(onBack = { navController.popBackStack() }) }
         }
         composable(Routes.SETTINGS) {
             AppPageBackdrop { SettingsScreen(

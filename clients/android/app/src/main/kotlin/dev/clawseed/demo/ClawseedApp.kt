@@ -91,6 +91,10 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.SETTINGS)
                 },
+                onAbout = {
+                    scope.launch { drawerState.close() }
+                    navController.navigate(Routes.ABOUT) { launchSingleTop = true }
+                },
                 onScheduledTasks = {
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.SCHEDULED_TASKS)
