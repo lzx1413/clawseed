@@ -347,20 +347,20 @@
     <string name="settings_save_memory_config">Save Memory Config</string>
     <string name="settings_embedding_local_hint">First use will download ~80MB model file, then cached locally</string>
 
-    <string name="settings_user_model_auto_infer">Learn from conversations</string>
+    <string name="settings_user_model_auto_infer">Automatic user profile</string>
     <string name="settings_user_model_auto_infer_desc">After 3 minutes of inactivity, learn durable preferences and how to address you. Manual profile choices take priority.</string>
     <string name="memory_management_title">Memory Management</string>
     <string name="memory_settings_title">Memory settings</string>
-    <string name="memory_auto_save">Save conversation memories</string>
+    <string name="memory_auto_save">Automatic conversation memory</string>
     <string name="memory_auto_save_desc">After 3 minutes of inactivity, summarize project decisions and durable facts for later recall.</string>
     <string name="memory_follow_chat">Follow chat</string>
 
     <!-- ========== User Profile ========== -->
     <string name="profile_title">Your Profile</string>
-    <string name="profile_add">Add Item</string>
+    <string name="profile_add">Add personal information</string>
     <string name="profile_edit">Edit Item</string>
-    <string name="profile_reject">Reject</string>
-    <string name="profile_clear">Clear Profile</string>
+    <string name="profile_reject">Incorrect inference</string>
+    <string name="profile_clear">Clear About me</string>
     <string name="profile_key">Key</string>
     <string name="profile_value">Value</string>
     <string name="profile_category">Category</string>
@@ -388,7 +388,7 @@
     <string name="profile_status_superseded">Superseded</string>
     <string name="profile_status_rejected">Rejected</string>
     <string name="knowledge_about_me">About me</string>
-    <string name="knowledge_memory">Memory</string>
+    <string name="knowledge_memory">Memory records</string>
     <string name="knowledge_graph">Knowledge graph</string>
     <string name="knowledge_capture">Capture knowledge</string>
     <string name="knowledge_entity_title">Entity title</string>
@@ -407,9 +407,9 @@
     <string name="common_close">Close</string>
     <string name="common_save">Save</string>
     <string name="common_search">Search</string>
-    <string name="profile_filter_all">All</string>
+    <string name="profile_filter_all">All categories</string>
     <string name="profile_delete_selected">Delete %1$d</string>
-    <string name="profile_reject_selected">Reject selected</string>
+    <string name="profile_reject_selected">Reject %1$d inferred</string>
     <string name="profile_delete_inferred">Delete all inferred</string>
     <string name="profile_plan_title">Apply profile changes?</string>
     <string name="profile_plan_desc">This plan affects %1$d items and expires at %2$s.</string>
@@ -808,9 +808,9 @@
     <string name="chat_file_records">%1$d records (including header)</string>
     <string name="chat_file_characters">%1$d characters</string>
     <string name="profile_confirm_delete_title">Confirm deletion</string>
-    <string name="profile_confirm_clear">Delete all About me entries? This cannot be undone.</string>
+    <string name="profile_confirm_clear">Delete all %1$d entries across all categories? This cannot be undone.</string>
     <string name="profile_confirm_selected">Delete %1$d selected entries? This cannot be undone.</string>
-    <string name="profile_confirm_inferred">Delete all inferred entries, including those hidden by filters? This cannot be undone.</string>
+    <string name="profile_confirm_inferred">Delete all %1$d inferred entries across all categories? This cannot be undone.</string>
     <string name="profile_confirm_item">Delete this entry? This cannot be undone.</string>
     <string name="profile_no_filter_results">No entries match these filters.</string>
     <string name="profile_clear_filters">Clear filters</string>
@@ -852,4 +852,13 @@
     <string name="settings_group_data_runtime">Data and runtime</string>
     <string name="settings_gateway_connected">Connected</string>
     <string name="settings_theme">Theme</string>
+    <string name="profile_more">More options</string>
+    <string name="profile_filters">Filters</string>
+    <string name="profile_manage">Manage entries</string>
+    <string name="profile_show_all">View all entries</string>
+    <string name="memory_shared">Shared</string>
+    <string name="memory_category_core">Core</string>
+    <string name="memory_category_daily">Daily</string>
+    <string name="memory_category_conversation">Conversation</string>
+    <string name="memory_entry_count">%1$d entries</string>
 </resources>

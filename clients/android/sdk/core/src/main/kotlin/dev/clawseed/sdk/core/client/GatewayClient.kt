@@ -23,6 +23,9 @@ import dev.clawseed.sdk.core.model.UserProfileSearchResult
 import dev.clawseed.sdk.core.model.UserProfileChangePlanRequest
 import dev.clawseed.sdk.core.model.UserProfileChangePlan
 import dev.clawseed.sdk.core.model.UserProfileMutationResult
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import dev.clawseed.sdk.core.model.MemoryEntry
 import dev.clawseed.sdk.core.model.MemoryEntries
 import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
 import dev.clawseed.sdk.core.model.KnowledgeEntities
@@ -366,6 +369,25 @@ class GatewayClient(
         }
     }
 
+    suspend fun updateMemory(entry: MemoryEntry, content: String): Result<Unit> {
+        val body = buildJsonObject {
+            put("namespace", JsonPrimitive(entry.namespace))
+            put("key", JsonPrimitive(entry.key))
+            put("content", JsonPrimitive(content))
+            put("category", JsonPrimitive(entry.category))
+            entry.sessionId?.let { put("session_id", JsonPrimitive(it)) }
+            entry.importance?.let { put("importance", JsonPrimitive(it)) }
+        }
+        return execute(Request.Builder().url("$baseUrl/api/memory").addAuth()
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()).map { Unit }
+    }
+
+    suspend fun deleteMemory(entry: MemoryEntry): Result<Unit> {
+        val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/memory")
+            .addPathSegment(entry.key).addQueryParameter("namespace", entry.namespace).build()
+        return execute(Request.Builder().url(url).addAuth().delete().build()).map { Unit }
+    }
+
     private fun knowledgeUrl(
         path: String,
         namespace: String? = null,
@@ -686,9 +708,9 @@ class GatewayClient(
         apiKey: String?,
     ): Result<dev.clawseed.sdk.core.model.ProviderBalance> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = kotlinx.serialization.json.buildJsonObject {
-                put("base_url", kotlinx.serialization.json.JsonPrimitive(providerBaseUrl))
-                apiKey?.let { put("api_key", kotlinx.serialization.json.JsonPrimitive(it)) }
+            val payload = buildJsonObject {
+                put("base_url", JsonPrimitive(providerBaseUrl))
+                apiKey?.let { put("api_key", JsonPrimitive(it)) }
             }
             val request = Request.Builder().url("$baseUrl/api/provider/balance")
                 .addAuth().post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
@@ -731,13 +753,13 @@ class GatewayClient(
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             require(text.isNotBlank()) { "TTS text must not be blank" }
-            val payload = kotlinx.serialization.json.buildJsonObject {
-                put("text", kotlinx.serialization.json.JsonPrimitive(text))
-                put("model", kotlinx.serialization.json.JsonPrimitive(model))
-                put("voice", kotlinx.serialization.json.JsonPrimitive(voice))
-                put("format", kotlinx.serialization.json.JsonPrimitive(format))
+            val payload = buildJsonObject {
+                put("text", JsonPrimitive(text))
+                put("model", JsonPrimitive(model))
+                put("voice", JsonPrimitive(voice))
+                put("format", JsonPrimitive(format))
                 instructions?.takeIf { it.isNotBlank() }?.let {
-                    put("instructions", kotlinx.serialization.json.JsonPrimitive(it))
+                    put("instructions", JsonPrimitive(it))
                 }
             }
             val request = Request.Builder()

@@ -347,20 +347,20 @@
     <string name="settings_save_memory_config">保存记忆配置</string>
     <string name="settings_embedding_local_hint">首次使用将下载约 80MB 模型文件，之后缓存到本地</string>
 
-    <string name="settings_user_model_auto_infer">从对话中学习</string>
+    <string name="settings_user_model_auto_infer">自动用户画像</string>
     <string name="settings_user_model_auto_infer_desc">回复后静默 3 分钟，提取称呼和长期偏好，优先保留手动设置的画像。</string>
     <string name="memory_management_title">记忆管理</string>
     <string name="memory_settings_title">记忆设置</string>
-    <string name="memory_auto_save">保存对话记忆</string>
+    <string name="memory_auto_save">自动对话记忆</string>
     <string name="memory_auto_save_desc">回复后静默 3 分钟，总结项目决策和长期事实，供后续对话召回。</string>
     <string name="memory_follow_chat">跟随对话</string>
 
     <!-- ========== User Profile ========== -->
     <string name="profile_title">我的用户画像</string>
-    <string name="profile_add">新增条目</string>
+    <string name="profile_add">添加个人信息</string>
     <string name="profile_edit">编辑条目</string>
-    <string name="profile_reject">拒绝</string>
-    <string name="profile_clear">清空画像</string>
+    <string name="profile_reject">推断有误</string>
+    <string name="profile_clear">清空“关于我”</string>
     <string name="profile_key">键名</string>
     <string name="profile_value">值</string>
     <string name="profile_category">类别</string>
@@ -388,7 +388,7 @@
     <string name="profile_status_superseded">已替代</string>
     <string name="profile_status_rejected">已拒绝</string>
     <string name="knowledge_about_me">关于我</string>
-    <string name="knowledge_memory">记忆</string>
+    <string name="knowledge_memory">记忆记录</string>
     <string name="knowledge_graph">知识图谱</string>
     <string name="knowledge_capture">记录知识</string>
     <string name="knowledge_entity_title">实体名称</string>
@@ -407,9 +407,9 @@
     <string name="common_close">关闭</string>
     <string name="common_save">保存</string>
     <string name="common_search">搜索</string>
-    <string name="profile_filter_all">全部</string>
+    <string name="profile_filter_all">全部分类</string>
     <string name="profile_delete_selected">删除 %1$d 项</string>
-    <string name="profile_reject_selected">拒绝所选项</string>
+    <string name="profile_reject_selected">拒绝 %1$d 条推断</string>
     <string name="profile_delete_inferred">删除全部自动推断</string>
     <string name="profile_plan_title">执行画像变更？</string>
     <string name="profile_plan_desc">该计划影响 %1$d 项，将于 %2$s 过期。</string>
@@ -808,9 +808,9 @@
     <string name="chat_file_records">%1$d 条记录（含表头）</string>
     <string name="chat_file_characters">%1$d 字符</string>
     <string name="profile_confirm_delete_title">确认删除</string>
-    <string name="profile_confirm_clear">删除所有关于我的信息？此操作无法撤销。</string>
+    <string name="profile_confirm_clear">删除所有分类中的 %1$d 条个人信息？此操作无法撤销。</string>
     <string name="profile_confirm_selected">删除选中的 %1$d 条信息？此操作无法撤销。</string>
-    <string name="profile_confirm_inferred">删除全部推断信息，包括筛选后隐藏的信息？此操作无法撤销。</string>
+    <string name="profile_confirm_inferred">删除所有分类中的 %1$d 条自动推断？此操作无法撤销。</string>
     <string name="profile_confirm_item">删除这条信息？此操作无法撤销。</string>
     <string name="profile_no_filter_results">没有符合筛选条件的信息。</string>
     <string name="profile_clear_filters">清除筛选</string>
@@ -852,4 +852,13 @@
     <string name="settings_group_data_runtime">数据与运行</string>
     <string name="settings_gateway_connected">已连接</string>
     <string name="settings_theme">主题</string>
+    <string name="profile_more">更多</string>
+    <string name="profile_filters">筛选</string>
+    <string name="profile_manage">批量管理</string>
+    <string name="profile_show_all">查看全部</string>
+    <string name="memory_shared">共享</string>
+    <string name="memory_category_core">核心记忆</string>
+    <string name="memory_category_daily">日常记忆</string>
+    <string name="memory_category_conversation">会话记忆</string>
+    <string name="memory_entry_count">%1$d 条</string>
 </resources>

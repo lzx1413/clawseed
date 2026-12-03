@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.model.ProfileCategory
-import dev.clawseed.sdk.core.model.ProfileStatus
 import dev.clawseed.sdk.core.model.UserProfileItem
 import dev.clawseed.sdk.core.model.UserProfilePatch
 import dev.clawseed.sdk.core.model.UserProfileUpsert
@@ -17,7 +16,6 @@ import dev.clawseed.sdk.core.model.KnowledgeOutboxStats
 import dev.clawseed.sdk.core.model.KnowledgeRelation
 import dev.clawseed.sdk.core.model.KnowledgeSearchRequest
 import dev.clawseed.sdk.core.model.KnowledgeStats
-import dev.clawseed.sdk.core.model.ProfileSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,9 +38,7 @@ data class UserProfileUiState(
     val tab: KnowledgeTab = KnowledgeTab.ABOUT_ME,
     val memories: List<MemoryEntry> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
-    val categoryFilter: ProfileCategory? = null,
-    val sourceFilter: ProfileSource? = null,
-    val statusFilter: ProfileStatus? = null,
+    val personaNames: Map<String, String> = emptyMap(),
     val knowledgeStats: KnowledgeStats? = null,
     val knowledgeOutbox: KnowledgeOutboxStats? = null,
     val knowledgeEntities: List<KnowledgeEntity> = emptyList(),
@@ -98,16 +94,47 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             if (!ClawSeedAndroid.isInitialized) return@launch
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            ClawSeedAndroid.gatewayClient().memories()
-                .onSuccess { result ->
-                    _uiState.value = _uiState.value.copy(
-                        memories = result.entries,
-                        isLoading = false,
-                    )
-                }
-                .onFailure { error ->
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = error.message)
-                }
+            val client = ClawSeedAndroid.gatewayClient()
+            runCatching {
+                val base = client.memories().getOrThrow().entries
+                val personas = client.personas().getOrThrow()
+                val namespaces = personas.filter { !it.memoryNamespace.isNullOrBlank() }
+                    .groupBy { it.memoryNamespace!! }
+                val extra = namespaces.keys.filter { ns -> ns != "public" && base.none { it.namespace == ns } }
+                    .flatMap { client.memories(namespace = it).getOrThrow().entries }
+                _uiState.value = _uiState.value.copy(memories = base + extra,
+                    personaNames = namespaces.mapValues { (_, owners) -> owners.joinToString(" / ") { it.name } },
+                    isLoading = false)
+            }.onFailure { _uiState.value = _uiState.value.copy(isLoading = false, error = it.message) }
+        }
+    }
+
+    fun updateMemory(entry: MemoryEntry, content: String, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSaving = true)
+            ClawSeedAndroid.gatewayClient().updateMemory(entry, content)
+                .onSuccess {
+                    _uiState.value = _uiState.value.copy(isSaving = false, memories = _uiState.value.memories.map {
+                        if (it.id == entry.id) it.copy(content = content) else it
+                    })
+                    onSaved()
+                }.onFailure { _uiState.value = _uiState.value.copy(isSaving = false, error = it.message) }
+        }
+    }
+
+    fun deleteMemories(entries: List<MemoryEntry>) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSaving = true)
+            val deleted = mutableSetOf<String>()
+            var failure: Throwable? = null
+            for (entry in entries) {
+                ClawSeedAndroid.gatewayClient().deleteMemory(entry)
+                    .onSuccess { deleted += entry.id }
+                    .onFailure { failure = it }
+            }
+            _uiState.value = _uiState.value.copy(isSaving = false,
+                memories = _uiState.value.memories.filterNot { it.id in deleted },
+                selectedIds = _uiState.value.selectedIds - deleted, error = failure?.message)
         }
     }
 
@@ -265,18 +292,6 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun setCategoryFilter(value: ProfileCategory?) {
-        _uiState.value = _uiState.value.copy(categoryFilter = value, selectedIds = emptySet())
-    }
-
-    fun setSourceFilter(value: ProfileSource?) {
-        _uiState.value = _uiState.value.copy(sourceFilter = value, selectedIds = emptySet())
-    }
-
-    fun setStatusFilter(value: ProfileStatus?) {
-        _uiState.value = _uiState.value.copy(statusFilter = value, selectedIds = emptySet())
-    }
-
     fun toggleSelection(itemId: String) {
         val selected = _uiState.value.selectedIds.toMutableSet()
         if (!selected.add(itemId)) selected.remove(itemId)
@@ -288,15 +303,6 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteSelected() = deleteItems(_uiState.value.selectedIds)
-
-    fun rejectSelected() = rejectItems(_uiState.value.selectedIds)
-
-    fun deleteAllInferred() {
-        val ids = _uiState.value.items
-            .filter { it.source == ProfileSource.INFERRED }
-            .map { it.id }
-        deleteItems(ids)
-    }
 
     private fun deleteItems(itemIds: Collection<String>) {
         if (itemIds.isEmpty()) return
@@ -379,35 +385,6 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
             }.onFailure { error ->
                 _uiState.value = _uiState.value.copy(isSaving = false, error = error.message)
             }
-        }
-    }
-
-    fun reject(item: UserProfileItem) {
-        rejectItems(listOf(item.id))
-    }
-
-    private fun rejectItems(itemIds: Collection<String>) {
-        if (itemIds.isEmpty()) return
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSaving = true, error = null)
-            val updates = mutableMapOf<String, UserProfileItem>()
-            var failure: Throwable? = null
-            for (itemId in itemIds.sorted()) {
-                ClawSeedAndroid.gatewayClient().patchUserProfileItem(
-                    itemId,
-                    UserProfilePatch(status = ProfileStatus.REJECTED),
-                ).onSuccess { updated -> updates[itemId] = updated }
-                    .onFailure { error -> if (failure == null) failure = error }
-            }
-            _uiState.value = _uiState.value.copy(
-                items = _uiState.value.items
-                    .map { updates[it.id] ?: it }
-                    .sortedProfileItems(),
-                version = maxOf(_uiState.value.version, updates.values.maxOfOrNull { it.version } ?: 0),
-                selectedIds = emptySet(),
-                isSaving = false,
-                error = failure?.message,
-            )
         }
     }
 

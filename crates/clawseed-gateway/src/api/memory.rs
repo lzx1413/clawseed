@@ -30,6 +30,8 @@ pub struct MemoryQuery {
 
 #[derive(Deserialize)]
 pub struct MemoryStoreBody {
+    pub session_id: Option<String>,
+    pub importance: Option<f64>,
     pub key: String,
     pub content: String,
     pub category: Option<String>,
@@ -330,9 +332,9 @@ pub async fn handle_api_memory_store(
             &body.key,
             &body.content,
             category,
-            None,
+            body.session_id.as_deref(),
             Some(&namespace),
-            None,
+            body.importance,
         )
         .await
     {

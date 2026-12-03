@@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -27,6 +28,31 @@ class GatewayClientUserProfileTest {
           "created_at":"2026-07-16T00:00:00Z","updated_at":"2026-07-16T00:00:00Z","version":1
         }
     """.trimIndent()
+
+    @Test
+    fun mutationsScopeSameKeyToItsOwnNamespaceAndKeepMetadata() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val client = GatewayClient(server.url("").toString().trimEnd('/'))
+            val first = dev.clawseed.sdk.core.model.MemoryEntry("id-a", "shared/key", "before", "daily",
+                "2026-05-01", sessionId = "session-a", namespace = "persona-a", importance = 0.8)
+            val second = first.copy(id = "id-b", namespace = "persona-b")
+            for (entry in listOf(first, second)) {
+                server.enqueue(MockResponse().setBody("{}"))
+                client.updateMemory(entry, "updated").getOrThrow()
+                val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                assertEquals(JsonPrimitive(entry.namespace), body["namespace"])
+                assertEquals(JsonPrimitive(entry.key), body["key"])
+                assertEquals(JsonPrimitive("session-a"), body["session_id"])
+                assertEquals(JsonPrimitive(0.8), body["importance"])
+                server.enqueue(MockResponse().setBody("""{"deleted":true}"""))
+                client.deleteMemory(entry).getOrThrow()
+                val request = server.takeRequest()
+                assertEquals("DELETE", request.method)
+                assertEquals("/api/memory/shared%2Fkey?namespace=${entry.namespace}", request.path)
+            }
+        }
+    }
 
     @Test
     fun readsAndCreatesProfileItemsWithAuthentication() = runTest {

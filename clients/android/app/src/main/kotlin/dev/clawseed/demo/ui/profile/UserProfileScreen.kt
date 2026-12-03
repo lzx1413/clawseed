@@ -1,5 +1,13 @@
 package dev.clawseed.demo.ui.profile
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.rotate
+import dev.clawseed.sdk.core.model.MemoryEntry
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -66,7 +74,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.saveable.rememberSaveable
 import dev.clawseed.demo.ui.settings.MemorySettingsDialog
 import dev.clawseed.sdk.core.model.ProfileCategory
-import dev.clawseed.sdk.core.model.ProfileSource
 import dev.clawseed.sdk.core.model.ProfileStatus
 import dev.clawseed.sdk.core.model.UserProfileItem
 import dev.clawseed.sdk.core.model.KnowledgeEntity
@@ -97,16 +104,68 @@ fun MemoryManagementScreen(
             dismissButton = { ClawSeedTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
-    val clearDescription = stringResource(R.string.profile_confirm_clear)
+    var batch by rememberSaveable(uiState.tab) { mutableStateOf(false) }
+    var topMenu by remember { mutableStateOf(false) }
+    var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+    val endBatch = { batch = false; viewModel.clearSelection() }
+    BackHandler(enabled = batch, onBack = endBatch)
+    var memoryDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var content by rememberSaveable { mutableStateOf("") }
+    val editMemory: (MemoryEntry) -> Unit = { memoryDraft = it.id; content = it.content }
+    uiState.memories.firstOrNull { it.id == memoryDraft }?.let { entry ->
+        dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+            onDismissRequest = { if (!uiState.isSaving) memoryDraft = null },
+            title = { Text(stringResource(R.string.profile_edit)) },
+            text = {
+                ClawSeedTextField(value = content, onValueChange = { content = it },
+                    label = { Text(entry.key) }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+            },
+            confirmButton = { ClawSeedButton(enabled = content.isNotBlank() && !uiState.isSaving, onClick = {
+                viewModel.updateMemory(entry, content) { memoryDraft = null }
+            }) { Text(stringResource(R.string.common_save)) } },
+            dismissButton = { ClawSeedTextButton(enabled = !uiState.isSaving, onClick = { memoryDraft = null }) {
+                Text(stringResource(R.string.common_cancel))
+            } },
+        )
+    }
+    val clearDescription = stringResource(R.string.profile_confirm_clear, uiState.items.size)
     val selectedDescription = stringResource(R.string.profile_confirm_selected, uiState.selectedIds.size)
-    val inferredDescription = stringResource(R.string.profile_confirm_inferred)
-    val itemDescription = stringResource(R.string.profile_confirm_item)
+    val refresh: () -> Unit = {
+        when (uiState.tab) {
+            KnowledgeTab.MEMORY -> viewModel.loadMemories()
+            KnowledgeTab.GRAPH -> viewModel.loadKnowledge()
+            KnowledgeTab.ABOUT_ME -> viewModel.load()
+        }
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val retry = stringResource(R.string.common_retry)
     LaunchedEffect(Unit) { viewModel.load() }
     LaunchedEffect(uiState.error) {
         uiState.error?.let {
-            snackbarHostState.showSnackbar(it)
+            val result = snackbarHostState.showSnackbar(it, actionLabel = retry,
+                duration = androidx.compose.material3.SnackbarDuration.Long)
             viewModel.clearError()
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) refresh()
         }
+    }
+    uiState.items.firstOrNull { it.id == detailId }?.let { item ->
+        dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+            onDismissRequest = { detailId = null },
+            title = { Text(item.category.label()) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(UserProfileValueCodec.display(item.value), style = MaterialTheme.typography.titleMedium)
+                    Text(listOf(
+                        stringResource(R.string.profile_confidence, (item.confidence * 100).roundToInt()),
+                        stringResource(R.string.profile_updated, item.updatedAt.take(10))).joinToString(" · "))
+                    Text(item.key, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+            },
+            confirmButton = { ClawSeedButton(onClick = { detailId = null; viewModel.edit(item) }) {
+                Text(stringResource(R.string.profile_edit))
+            } },
+            dismissButton = { ClawSeedTextButton(onClick = { detailId = null }) { Text(stringResource(R.string.common_close)) } },
+        )
     }
 
     uiState.editing?.let { draft ->
@@ -187,7 +246,7 @@ fun MemoryManagementScreen(
             ClawSeedTopAppBar(
                 title = { Text(stringResource(R.string.memory_management_title)) },
                 navigationIcon = {
-                    ClawSeedIconButton(onClick = onBack) {
+                    ClawSeedIconButton(onClick = if (batch) endBatch else onBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_back),
@@ -198,28 +257,31 @@ fun MemoryManagementScreen(
                     ClawSeedIconButton(onClick = { settingsOpen = true }) {
                         Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.memory_settings_title))
                     }
-                    ClawSeedIconButton(
-                        onClick = {
-                            when (uiState.tab) {
-                                KnowledgeTab.MEMORY -> viewModel.loadMemories()
-                                KnowledgeTab.GRAPH -> viewModel.loadKnowledge()
-                                KnowledgeTab.ABOUT_ME -> viewModel.load()
+                    Box {
+                        ClawSeedIconButton(onClick = { topMenu = true }) {
+                            Icon(Icons.Default.MoreVert, stringResource(R.string.profile_more))
+                        }
+                        DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.common_refresh)) },
+                                enabled = !uiState.isLoading && !uiState.isSaving,
+                                onClick = { topMenu = false; refresh() })
+                            if (uiState.tab == KnowledgeTab.ABOUT_ME && uiState.items.isNotEmpty()) {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.profile_manage)) },
+                                    enabled = !uiState.isSaving, onClick = { topMenu = false; batch = true })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.profile_clear),
+                                    color = MaterialTheme.colorScheme.error) }, enabled = !uiState.isSaving,
+                                    onClick = {
+                                        topMenu = false; deleteDescription = clearDescription
+                                        pendingDelete = viewModel::clear
+                                    })
                             }
-                        },
-                        enabled = !uiState.isLoading && !uiState.isSaving,
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
-                    }
-                    if (uiState.tab == KnowledgeTab.ABOUT_ME && uiState.items.isNotEmpty()) {
-                        ClawSeedIconButton(onClick = { deleteDescription = clearDescription; pendingDelete = viewModel::clear }, enabled = !uiState.isSaving) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.profile_clear))
                         }
                     }
                 },
             )
         },
         floatingActionButton = {
-            if (!uiState.isSaving && uiState.tab == KnowledgeTab.ABOUT_ME) {
+            if (!batch && !uiState.isSaving && uiState.tab == KnowledgeTab.ABOUT_ME) {
                 ClawSeedAddAction(
                     onClick = viewModel::create,
                     contentDescription = stringResource(R.string.profile_add),
@@ -256,43 +318,47 @@ fun MemoryManagementScreen(
                     text = { Text(stringResource(R.string.knowledge_graph)) },
                 )
             }
-            val profileHeader: @Composable () -> Unit = {
-                ProfileFilters(uiState, viewModel, onDeleteInferred = { deleteDescription = inferredDescription; pendingDelete = viewModel::deleteAllInferred })
-                if (uiState.selectedIds.isNotEmpty()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ClawSeedButton(onClick = { deleteDescription = selectedDescription; pendingDelete = viewModel::deleteSelected }, dangerous = true) {
-                            Text(stringResource(R.string.profile_delete_selected, uiState.selectedIds.size))
-                        }
-                        ClawSeedTextButton(onClick = viewModel::rejectSelected) {
-                            Text(stringResource(R.string.profile_reject_selected))
-                        }
-                        ClawSeedIconButton(onClick = viewModel::clearSelection) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_cancel))
-                        }
-                    }
-                }
-            }
-            val filteredItems = uiState.items.filter { item ->
-                uiState.categoryFilter?.let { item.category == it } ?: true
-            }.filter { item ->
-                uiState.sourceFilter?.let { item.source == it } ?: true
-            }.filter { item ->
-                uiState.statusFilter?.let { item.status == it } ?: true
-            }
+            val select: (String) -> Unit = { id -> batch = true; viewModel.toggleSelection(id) }
             when {
                 uiState.isLoading && uiState.items.isEmpty() && uiState.memories.isEmpty() -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) { CircularProgressIndicator() }
 
-                uiState.tab == KnowledgeTab.MEMORY -> MemoryList(
-                    memories = uiState.memories,
-                    modifier = Modifier.weight(1f),
-                )
+                uiState.tab == KnowledgeTab.MEMORY -> {
+                    val groups = uiState.memories.groupBy { it.namespace to it.category }
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (groups.isEmpty()) item { Text(stringResource(R.string.memory_empty)) }
+                        groups.forEach { (group, records) ->
+                            val (namespace, category) = group
+                            item(key = "${namespace.length}:$namespace$category") {
+                                val owner = when (namespace) {
+                                    "public" -> stringResource(R.string.memory_shared)
+                                    else -> uiState.personaNames[namespace] ?: stringResource(R.string.persona_default)
+                                }
+                                val label = when (category) {
+                                    "core" -> stringResource(R.string.memory_category_core)
+                                    "daily" -> stringResource(R.string.memory_category_daily)
+                                    "conversation" -> stringResource(R.string.memory_category_conversation)
+                                    else -> category
+                                }
+                                MemoryGroup("$owner · $label", records.size) {
+                                    records.forEach { entry ->
+                                        androidx.compose.runtime.key(entry.id) {
+                                            EntryRow(entry.content, batch, entry.id in uiState.selectedIds,
+                                                !uiState.isSaving, { select(entry.id) }, { editMemory(entry) },
+                                                { editMemory(entry) }, {
+                                                    deleteDescription = context.getString(R.string.profile_delete_desc, entry.content)
+                                                    pendingDelete = { viewModel.deleteMemories(listOf(entry)) }
+                                                })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 uiState.tab == KnowledgeTab.GRAPH -> KnowledgeGraphList(
                     state = uiState,
@@ -300,20 +366,39 @@ fun MemoryManagementScreen(
                     modifier = Modifier.weight(1f),
                 )
 
-                else -> UserProfileList(
-                    items = filteredItems,
-                    hasFilters = uiState.categoryFilter != null || uiState.sourceFilter != null || uiState.statusFilter != null,
-                    onClearFilters = { viewModel.setCategoryFilter(null); viewModel.setSourceFilter(null); viewModel.setStatusFilter(null) },
-                    header = profileHeader,
-                    onAdd = viewModel::create,
-                    selectedIds = uiState.selectedIds,
-                    enabled = !uiState.isSaving,
-                    modifier = Modifier.weight(1f),
-                    onToggleSelection = viewModel::toggleSelection,
-                    onEdit = viewModel::edit,
-                    onReject = viewModel::reject,
-                    onDelete = { item -> deleteDescription = itemDescription; pendingDelete = { viewModel.delete(item) } },
-                )
+                else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 90.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ProfileCategory.entries.toList(), key = { it.name }) { category ->
+                        val entries = uiState.items.filter { it.category == category }
+                        MemoryGroup(category.label(), entries.size) {
+                            entries.forEach { item ->
+                                androidx.compose.runtime.key(item.id) {
+                                    EntryRow(UserProfileValueCodec.display(item.value), batch, item.id in uiState.selectedIds,
+                                        !uiState.isSaving, { select(item.id) }, { detailId = item.id }, { viewModel.edit(item) }, {
+                                            deleteDescription = context.getString(R.string.profile_delete_desc, UserProfileValueCodec.display(item.value))
+                                            pendingDelete = { viewModel.delete(item) }
+                                        })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (batch) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.End) {
+                    ClawSeedTextButton(onClick = endBatch) { Text(stringResource(R.string.common_cancel)) }
+                    ClawSeedButton(enabled = uiState.selectedIds.isNotEmpty() && !uiState.isSaving, dangerous = true,
+                        onClick = {
+                            deleteDescription = selectedDescription
+                            val records = uiState.memories.filter { it.id in uiState.selectedIds }
+                            val memoryTab = uiState.tab == KnowledgeTab.MEMORY
+                            pendingDelete = {
+                                if (memoryTab) viewModel.deleteMemories(records) else viewModel.deleteSelected()
+                                batch = false
+                            }
+                        }) { Text(stringResource(R.string.profile_delete_selected, uiState.selectedIds.size)) }
+                }
             }
 
             if (uiState.isSaving) {
@@ -482,246 +567,41 @@ private fun KnowledgeRelationDialog(
 }
 
 @Composable
-private fun ProfileFilters(uiState: UserProfileUiState, viewModel: UserProfileViewModel, onDeleteInferred: () -> Unit) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val categories = listOf(null) + ProfileCategory.entries
-        ClawSeedSegmentedPill(
-            options = categories.map { it?.label() ?: stringResource(R.string.profile_filter_all) },
-            selectedIndex = categories.indexOf(uiState.categoryFilter),
-            onSelect = { viewModel.setCategoryFilter(categories[it]) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        ClawSeedChoiceChip(
-            selected = uiState.sourceFilter == ProfileSource.INFERRED,
-            onClick = {
-                viewModel.setSourceFilter(
-                    ProfileSource.INFERRED.takeUnless { uiState.sourceFilter == it },
-                )
-            },
-            label = { Text(stringResource(R.string.profile_source_inferred)) },
-        )
-        ClawSeedChoiceChip(
-            selected = uiState.statusFilter == ProfileStatus.REJECTED,
-            onClick = {
-                viewModel.setStatusFilter(
-                    ProfileStatus.REJECTED.takeUnless { uiState.statusFilter == it },
-                )
-            },
-            label = { Text(stringResource(R.string.profile_status_rejected)) },
-        )
-        if (uiState.items.any { it.source == ProfileSource.INFERRED }) {
-            ClawSeedTextButton(onClick = onDeleteInferred, dangerous = true) {
-                Text(stringResource(R.string.profile_delete_inferred))
-            }
+private fun MemoryGroup(title: String, count: Int, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    dev.clawseed.demo.ui.components.ClawSeedCard {
+        Row(Modifier.fillMaxWidth().clickable(enabled = count > 0) { expanded = !expanded }.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.memory_entry_count, count), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp).rotate(if (expanded) 180f else 0f))
         }
+        if (expanded) content()
     }
 }
 
 @Composable
-private fun UserProfileList(
-    items: List<UserProfileItem>,
-    hasFilters: Boolean,
-    onClearFilters: () -> Unit,
-    header: @Composable () -> Unit,
-    onAdd: () -> Unit,
-    selectedIds: Set<String>,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onToggleSelection: (String) -> Unit,
-    onEdit: (UserProfileItem) -> Unit,
-    onReject: (UserProfileItem) -> Unit,
-    onDelete: (UserProfileItem) -> Unit,
-) {
-    val grouped = items.groupBy { it.category }
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "filters") { header() }
-        if (items.isEmpty()) {
-            item(key = "empty") {
-                if (hasFilters) {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.profile_no_filter_results))
-                        ClawSeedTextButton(onClick = onClearFilters) { Text(stringResource(R.string.profile_clear_filters)) }
-                    }
-                } else EmptyProfileState(onAdd, Modifier.fillMaxWidth())
+private fun EntryRow(text: String, batch: Boolean, selected: Boolean, enabled: Boolean,
+    onSelect: () -> Unit, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    androidx.compose.material3.HorizontalDivider()
+    Row(Modifier.fillMaxWidth().combinedClickable(enabled = enabled, onLongClick = onSelect,
+        onClick = if (batch) onSelect else onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (batch) ClawSeedCheckbox(checked = selected, onCheckedChange = null, enabled = enabled)
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            maxLines = 4, overflow = TextOverflow.Ellipsis)
+        if (!batch) Box {
+            ClawSeedIconButton(onClick = { menu = true }, enabled = enabled) {
+                Icon(Icons.Default.MoreVert, stringResource(R.string.profile_more))
             }
-        }
-        ProfileCategory.entries.forEach { category ->
-            val categoryItems = grouped[category].orEmpty()
-            if (categoryItems.isNotEmpty()) {
-                item(key = "header-${category.name}") {
-                    Text(
-                        text = category.label(),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                    )
-                }
-                items(categoryItems, key = { it.id }) { item ->
-                    UserProfileItemCard(
-                        item = item,
-                        selected = item.id in selectedIds,
-                        enabled = enabled,
-                        onToggleSelection = { onToggleSelection(item.id) },
-                        onEdit = { onEdit(item) },
-                        onReject = { onReject(item) },
-                        onDelete = { onDelete(item) },
-                    )
-                }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.profile_edit)) },
+                    onClick = { menu = false; onEdit() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                    onClick = { menu = false; onDelete() })
             }
-        }
-    }
-}
-
-@Composable
-private fun UserProfileItemCard(
-    item: UserProfileItem,
-    selected: Boolean,
-    enabled: Boolean,
-    onToggleSelection: () -> Unit,
-    onEdit: () -> Unit,
-    onReject: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    dev.clawseed.demo.ui.components.ClawSeedCard(
-        modifier = Modifier.fillMaxWidth(), selected = selected,
-        muted = item.status == ProfileStatus.REJECTED,
-    ) {
-        Column(
-            modifier = Modifier.padding(start = 14.dp, top = 12.dp, end = 6.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth().toggleable(value = selected, enabled = enabled,
-                role = Role.Checkbox, onValueChange = { onToggleSelection() }),
-                verticalAlignment = Alignment.CenterVertically) {
-                ClawSeedCheckbox(checked = selected, onCheckedChange = null, enabled = enabled)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.key,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = UserProfileValueCodec.display(item.value),
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                ClawSeedFloatingIconButton(
-                    onClick = onEdit,
-                    enabled = enabled,
-                    contentDescription = stringResource(R.string.profile_edit),
-                    tooltip = stringResource(R.string.profile_edit),
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
-                }
-                if (item.source == ProfileSource.INFERRED && item.status == ProfileStatus.ACTIVE) {
-                    ClawSeedFloatingIconButton(
-                        onClick = onReject,
-                        enabled = enabled,
-                        dangerous = true,
-                        contentDescription = stringResource(R.string.profile_reject),
-                        tooltip = stringResource(R.string.profile_reject),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(20.dp))
-                    }
-                }
-                ClawSeedFloatingIconButton(
-                    onClick = onDelete,
-                    enabled = enabled,
-                    dangerous = true,
-                    contentDescription = stringResource(R.string.common_delete),
-                    tooltip = stringResource(R.string.common_delete),
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(20.dp))
-                }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ProfileBadge(item.source.label())
-                ProfileBadge(item.status.label())
-                ProfileBadge(stringResource(R.string.profile_confidence, (item.confidence * 100).roundToInt()))
-                ProfileBadge(stringResource(R.string.profile_updated, item.updatedAt.take(10)))
-            }
-        }
-    }
-}
-
-@Composable
-private fun MemoryList(memories: List<dev.clawseed.sdk.core.model.MemoryEntry>, modifier: Modifier = Modifier) {
-    if (memories.isEmpty()) {
-        Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.memory_empty))
-        }
-        return
-    }
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(memories, key = { it.id }) { memory ->
-            dev.clawseed.demo.ui.components.ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(memory.key, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
-                    Text(memory.content, style = MaterialTheme.typography.bodyMedium, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ProfileBadge(memory.category)
-                        ProfileBadge(memory.namespace)
-                        ProfileBadge(memory.timestamp.take(10))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProfileBadge(text: String) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.extraSmall,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-        )
-    }
-}
-
-@Composable
-private fun EmptyProfileState(onAdd: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(stringResource(R.string.profile_empty_title), style = MaterialTheme.typography.titleMedium)
-        Text(
-            stringResource(R.string.profile_empty_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        ClawSeedButton(onClick = onAdd) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.profile_add))
         }
     }
 }
@@ -806,23 +686,5 @@ private fun ProfileCategory.label(): String = stringResource(
         ProfileCategory.GOAL -> R.string.profile_category_goal
         ProfileCategory.CONSTRAINT -> R.string.profile_category_constraint
         ProfileCategory.ACCESSIBILITY -> R.string.profile_category_accessibility
-    },
-)
-
-@Composable
-private fun ProfileSource.label(): String = stringResource(
-    when (this) {
-        ProfileSource.EXPLICIT -> R.string.profile_source_explicit
-        ProfileSource.INFERRED -> R.string.profile_source_inferred
-        ProfileSource.IMPORTED -> R.string.profile_source_imported
-    },
-)
-
-@Composable
-private fun ProfileStatus.label(): String = stringResource(
-    when (this) {
-        ProfileStatus.ACTIVE -> R.string.profile_status_active
-        ProfileStatus.SUPERSEDED -> R.string.profile_status_superseded
-        ProfileStatus.REJECTED -> R.string.profile_status_rejected
     },
 )
