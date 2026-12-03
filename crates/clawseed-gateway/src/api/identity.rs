@@ -184,6 +184,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         "denied_tools": config.agent.denied_tools,
         "denied_skills": config.skills.excluded,
         "model": provider.and_then(|entry| entry.model.clone()),
+        "reasoning_effort": provider.and_then(|entry| entry.reasoning_effort.clone()),
         "thinking_enabled": thinking_enabled,
         "vision": provider.map(|entry| entry.vision),
         "avatar": serde_json::Value::Null,
@@ -209,6 +210,7 @@ fn persona_entry_json(
         "denied_tools": entry.denied_tools,
         "denied_skills": entry.denied_skills,
         "model": entry.model,
+        "reasoning_effort": entry.reasoning_effort,
         "thinking_enabled": entry.thinking_enabled,
         "vision": entry.vision,
         "avatar": entry.avatar,
@@ -242,6 +244,8 @@ pub struct PersonaPutBody {
     #[serde(default)]
     pub thinking_enabled: Option<bool>,
     #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
     pub vision: Option<clawseed_config::schema::VisionMode>,
     #[serde(default)]
     pub avatar: Option<String>,
@@ -274,6 +278,7 @@ pub async fn handle_api_persona_put(
         denied_skills: body.denied_skills,
         model: body.model,
         thinking_enabled: body.thinking_enabled,
+        reasoning_effort: body.reasoning_effort,
         vision: body.vision,
         avatar: body.avatar,
         color: body.color,

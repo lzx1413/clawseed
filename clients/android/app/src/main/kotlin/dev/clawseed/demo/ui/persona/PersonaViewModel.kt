@@ -29,6 +29,7 @@ data class PersonaDraft(
     val model: String = "",
     val provider: String = "",
     val thinkingEnabled: Boolean = false,
+    val reasoningEffort: String = "none",
     val vision: String = "auto",
     val avatar: String = "",
     val color: String = "",
@@ -307,6 +308,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
                 ?: selectedProvider?.model.orEmpty(),
             provider = provider?.takeIf(String::isNotBlank) ?: selectedProvider?.id.orEmpty(),
             thinkingEnabled = thinkingEnabled ?: false,
+            reasoningEffort = reasoningEffort ?: if (thinkingEnabled == true) "medium" else "none",
             vision = vision ?: "auto",
             avatar = avatar.orEmpty(),
             color = color.orEmpty(),
@@ -327,6 +329,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             || deniedSkills.isNotEmpty()
             || provider.isNotBlank()
             || model.isNotBlank()
+            || reasoningEffort != "none"
             || avatar.isNotBlank()
             || color.isNotBlank()
 
@@ -349,7 +352,8 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
         deniedTools = emptyList(),
         deniedSkills = deniedSkills.sorted(),
         model = model.trim(),
-        thinkingEnabled = thinkingEnabled,
+        thinkingEnabled = reasoningEffort != "none",
+        reasoningEffort = reasoningEffort,
         vision = vision,
         avatar = avatar.trim().ifEmpty { null },
         color = color.trim().ifEmpty { null },
@@ -364,7 +368,8 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
         provider = if (before.provider != after.provider) changed.provider else provider,
         model = if (before.model != after.model || before.provider != after.provider) changed.model else model,
         vision = if (before.vision != after.vision) changed.vision else vision,
-        thinkingEnabled = if (before.thinkingEnabled != after.thinkingEnabled) changed.thinkingEnabled else thinkingEnabled,
+        thinkingEnabled = if (before.reasoningEffort != after.reasoningEffort || before.thinkingEnabled != after.thinkingEnabled) changed.thinkingEnabled else thinkingEnabled,
+        reasoningEffort = if (before.reasoningEffort != after.reasoningEffort) changed.reasoningEffort else reasoningEffort,
         avatar = if (before.avatar != after.avatar) changed.avatar else avatar,
         color = if (before.color != after.color) changed.color else color,
         memoryNamespace = if (before.memoryMode != after.memoryMode || (before.name != after.name && memoryNamespace == before.name)) changed.memoryNamespace else memoryNamespace,

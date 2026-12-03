@@ -71,6 +71,7 @@ data class SettingsUiState(
     val isFetchingModels: Boolean = false,
     val connectionOk: Boolean? = null,
     val thinkingEnabled: Boolean = false,
+    val reasoningEffort: String = "none",
     val vision: String = "auto",
     val maxTokens: String = "262144",
     val contextWindowTokens: String = "512000",
@@ -123,6 +124,7 @@ private data class ProviderDraft(
     val selectedModel: String,
     val availableModels: List<String>,
     val thinkingEnabled: Boolean,
+    val reasoningEffort: String,
     val vision: String,
     val maxTokens: String,
 )
@@ -151,6 +153,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             selectedModel = state.selectedModel,
             availableModels = state.availableModels,
             thinkingEnabled = state.thinkingEnabled,
+            reasoningEffort = state.reasoningEffort,
             vision = state.vision,
             maxTokens = state.maxTokens,
         )
@@ -208,6 +211,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
             val currentModel = extractProviderModel(toml, status)
             val thinking = extractProviderThinking(toml)
+            val reasoningEffort = extractProviderReasoningEffort(toml)
             val maxTokens = extractProviderMaxTokens(toml)
             val contextWindowTokens = extractContextWindowTokens(toml)
             val contextCompactionEnabled = extractContextCompactionEnabled(toml)
@@ -219,6 +223,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 selectedModel = currentModel,
                 availableModels = extractProviderModels(toml),
                 thinkingEnabled = thinking,
+                reasoningEffort = reasoningEffort,
                 vision = extractProviderVision(toml),
                 maxTokens = maxTokens,
             )
@@ -259,6 +264,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 selectedModel = currentModel,
                 availableModels = extractProviderModels(toml),
                 thinkingEnabled = thinking,
+                reasoningEffort = reasoningEffort,
                 vision = extractProviderVision(toml),
                 maxTokens = maxTokens,
                 contextWindowTokens = contextWindowTokens,
@@ -318,6 +324,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             selectedModel = draft?.selectedModel ?: saved?.model ?: "",
             availableModels = draft?.availableModels ?: saved?.models.orEmpty(),
             thinkingEnabled = draft?.thinkingEnabled ?: saved?.thinking ?: false,
+            reasoningEffort = draft?.reasoningEffort ?: saved?.reasoningEffort ?: "none",
             vision = draft?.vision ?: saved?.vision ?: "auto",
             maxTokens = draft?.maxTokens ?: saved?.maxTokens ?: "262144",
             contextWindowTokens = extractContextWindowTokens(toml),
@@ -334,7 +341,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     selectedPresetIndex = index, baseUrl = form.baseUrl, apiKey = displayApiKey,
                     hasServerApiKey = hasServerKey, selectedModel = form.selectedModel,
                     availableModels = form.availableModels, thinkingEnabled = form.thinkingEnabled,
-                    vision = form.vision, maxTokens = form.maxTokens, providerBalance = null, connectionOk = null,
+                    reasoningEffort = form.reasoningEffort, vision = form.vision,
+                    maxTokens = form.maxTokens, providerBalance = null, connectionOk = null,
                 ) },
             )
         } else {
@@ -389,9 +397,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         apply = { it.copy(vision = value) },
     )
 
-    fun toggleThinking(enabled: Boolean) = changeProviderOption(
-        change = { toml, header -> setProviderExtraInSection(toml, header, enabled) },
-        apply = { it.copy(thinkingEnabled = enabled) },
+    fun updateReasoningEffort(value: String) = changeProviderOption(
+        change = { toml, header ->
+            val withEffort = replaceInSection(toml, header, "reasoning_effort", value)
+            setProviderExtraInSection(withEffort, header, value != "none")
+        },
+        apply = { it.copy(reasoningEffort = value, thinkingEnabled = value != "none") },
     )
 
     fun updateSessionTtlHours(value: String) {
@@ -601,6 +612,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
         val currentModel = extractProviderModel(toml, null)
         val thinking = extractProviderThinking(toml)
+        val reasoningEffort = extractProviderReasoningEffort(toml)
         val maxTokens = extractProviderMaxTokens(toml)
         // Update draft with resolved data
         providerDrafts[currentBaseUrl] = ProviderDraft(
@@ -608,6 +620,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             selectedModel = currentModel,
             availableModels = extractProviderModels(toml),
             thinkingEnabled = thinking,
+            reasoningEffort = reasoningEffort,
             vision = extractProviderVision(toml),
             maxTokens = maxTokens,
         )
@@ -643,6 +656,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             selectedModel = currentModel,
             availableModels = extractProviderModels(toml),
             thinkingEnabled = thinking,
+            reasoningEffort = reasoningEffort,
             vision = extractProviderVision(toml),
             maxTokens = maxTokens,
             contextWindowTokens = contextWindowTokens,
@@ -819,7 +833,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 toml = replaceInSection(toml, sectionHeader, "api_key", state.apiKey)
             }
             toml = replaceInIntSection(toml, sectionHeader, "max_tokens", state.maxTokens)
-            toml = setProviderExtraInSection(toml, sectionHeader, state.thinkingEnabled)
+            toml = replaceInSection(toml, sectionHeader, "reasoning_effort", state.reasoningEffort)
+            toml = setProviderExtraInSection(toml, sectionHeader, state.reasoningEffort != "none")
         } else {
             val section = buildString {
                 appendLine()
@@ -837,7 +852,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
                 appendLine("vision = ${tomlString(state.vision)}")
                 appendLine("max_tokens = ${state.maxTokens}")
-                if (state.thinkingEnabled) {
+                appendLine("reasoning_effort = ${tomlString(state.reasoningEffort)}")
+                if (state.reasoningEffort != "none") {
                     appendLine(THINKING_ENABLED_LINE)
                 } else {
                     appendLine(THINKING_DISABLED_LINE)
@@ -1257,6 +1273,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             return false
         }
 
+        private fun extractProviderReasoningEffort(toml: String): String {
+            val fallback = activeProviderKey(toml) ?: return "none"
+            val section = findSection(toml, "[providers.models.${tomlKey(fallback)}]")
+            return extractTomlValueInBlock(section, "reasoning_effort")
+                ?.lowercase()
+                ?.takeIf { it.isNotBlank() }
+                ?: if (extractProviderThinking(toml)) "medium" else "none"
+        }
+
         private fun extractProviderMaxTokens(toml: String): String {
             val fallback = activeProviderKey(toml) ?: return "262144"
             val section = findSection(toml, "[providers.models.${tomlKey(fallback)}]")
@@ -1313,6 +1338,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val thinking: Boolean,
             val vision: String,
             val maxTokens: String,
+            val reasoningEffort: String,
         )
 
         private fun findSavedProviderSettings(toml: String, providerKey: String): SavedProviderSettings? {
@@ -1331,7 +1357,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     thinking = extractTomlValueInBlock(subSection, "type") == "enabled"
                 }
             }
-            return SavedProviderSettings(apiKey, model, models, thinking, extractTomlValueInBlock(section, "vision") ?: "auto", maxTokens)
+            val reasoningEffort = extractTomlValueInBlock(section, "reasoning_effort")
+                ?.lowercase()
+                ?.takeIf { it.isNotBlank() }
+                ?: if (thinking) "medium" else "none"
+            return SavedProviderSettings(apiKey, model, models, thinking, extractTomlValueInBlock(section, "vision") ?: "auto", maxTokens, reasoningEffort)
         }
 
         private fun sectionHasThinkingEnabled(section: String): Boolean {

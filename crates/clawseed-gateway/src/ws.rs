@@ -311,6 +311,7 @@ async fn handle_socket(
                 || entry.model.is_some()
                 || entry.vision.is_some()
                 || entry.thinking_enabled.is_some()
+                || entry.reasoning_effort.is_some()
         });
     let agent_provider = if persona_has_llm_override {
         let profile = agent_config.providers.fallback_provider();

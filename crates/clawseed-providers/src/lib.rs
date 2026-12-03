@@ -25,8 +25,8 @@ pub mod traits;
 // `crate::sanitize_api_error`, `super::api_error`, etc.
 pub use aliases::MAX_API_ERROR_CHARS;
 pub use options::{
-    ProviderRuntimeOptions, api_error, provider_runtime_options_from_config,
-    resolve_provider_credential, sanitize_api_error,
+    ProviderRuntimeOptions, REASONING_EFFORT_LEVELS, api_error, normalize_reasoning_effort,
+    provider_runtime_options_from_config, resolve_provider_credential, sanitize_api_error,
 };
 
 /// Create a resilient provider using a specific factory registry.
@@ -71,7 +71,7 @@ pub fn create_resilient_provider_with_registry(
         if let Some(extra) = options.provider_extra.clone() {
             p = p.with_provider_extra(extra);
         }
-        Box::new(p.with_image_options(options))
+        Box::new(p.with_runtime_options(options))
     };
 
     // Wrap in ReliableProvider with retry/backoff and extra API keys.

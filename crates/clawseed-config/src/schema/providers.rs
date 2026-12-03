@@ -47,7 +47,7 @@ pub struct ProvidersConfig {
     #[serde(default)]
     pub fallback: Option<String>,
 
-    /// Reasoning effort level (low/medium/high).
+    /// Reasoning effort level (none/minimal/low/medium/high/xhigh).
     #[serde(default)]
     pub reasoning_effort: Option<String>,
 
@@ -95,6 +95,10 @@ pub struct ModelProviderConfig {
     pub wire_api: Option<String>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    /// Reasoning effort for models that expose an effort parameter.
+    /// Supported values include none, minimal, low, medium, high, and xhigh.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub provider_extra: Option<serde_json::Value>,
     /// When true, system messages are merged into the first user message.

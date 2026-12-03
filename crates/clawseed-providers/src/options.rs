@@ -37,6 +37,25 @@ pub struct ProviderRuntimeOptions {
     pub provider_extra: Option<serde_json::Value>,
 }
 
+/// Stable public effort names accepted by provider configuration and UI.
+pub const REASONING_EFFORT_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
+
+/// Normalize an externally configured effort value before sending it.
+pub fn normalize_reasoning_effort(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    if value.is_empty() || matches!(value.as_str(), "auto" | "none" | "off" | "disabled") {
+        return None;
+    }
+    Some(match value.as_str() {
+        "minimal" | "min" => "minimal".to_string(),
+        "low" => "low".to_string(),
+        "medium" | "balanced" => "medium".to_string(),
+        "high" => "high".to_string(),
+        "xhigh" | "extra_high" | "extra-high" => "xhigh".to_string(),
+        _ => value,
+    })
+}
+
 impl Default for ProviderRuntimeOptions {
     fn default() -> Self {
         Self {
@@ -90,7 +109,9 @@ pub fn provider_runtime_options_from_config(
         clawseed_dir: config.config_path.parent().map(PathBuf::from),
         secrets_encrypt: config.secrets.encrypt,
         reasoning_enabled: config.runtime.reasoning_enabled,
-        reasoning_effort: config.runtime.reasoning_effort.clone(),
+        reasoning_effort: fallback
+            .and_then(|entry| entry.reasoning_effort.clone())
+            .or_else(|| config.runtime.reasoning_effort.clone()),
         provider_timeout_secs: Some(fallback.and_then(|e| e.timeout_secs).unwrap_or(120)),
         extra_headers: fallback
             .map(|e| e.extra_headers.clone())
@@ -398,5 +419,28 @@ pub fn parse_custom_provider_url(
         _ => anyhow::bail!(
             "{provider_label} requires an http:// or https:// URL. Format: {format_hint}"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_reasoning_effort;
+
+    #[test]
+    fn normalizes_public_reasoning_effort_levels() {
+        assert_eq!(
+            normalize_reasoning_effort(Some("minimal")).as_deref(),
+            Some("minimal")
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("extra_high")).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("balanced")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(normalize_reasoning_effort(Some("none")), None);
+        assert_eq!(normalize_reasoning_effort(Some(" auto ")), None);
     }
 }

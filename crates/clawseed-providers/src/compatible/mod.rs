@@ -200,6 +200,20 @@ impl OpenAiCompatibleProvider {
         self
     }
 
+    /// Apply shared transport and request options for compatible providers.
+    pub fn with_runtime_options(mut self, options: &crate::ProviderRuntimeOptions) -> Self {
+        if let Some(timeout_secs) = options.provider_timeout_secs {
+            self = self.with_timeout_secs(timeout_secs);
+        }
+        self = self.with_extra_headers(options.extra_headers.clone());
+        self = self.with_reasoning_effort(options.reasoning_effort.clone());
+        self = self.with_api_path(options.api_path.clone());
+        if let Some(extra) = options.provider_extra.clone() {
+            self = self.with_provider_extra(extra);
+        }
+        self.with_image_options(options)
+    }
+
     /// Disable native tool calling, forcing prompt-guided tool use instead.
     pub fn without_native_tools(mut self) -> Self {
         self.native_tool_calling = false;
@@ -230,7 +244,8 @@ impl OpenAiCompatibleProvider {
 
     /// Set reasoning effort for GPT-5/Codex-compatible chat-completions APIs.
     pub fn with_reasoning_effort(mut self, reasoning_effort: Option<String>) -> Self {
-        self.reasoning_effort = reasoning_effort;
+        self.reasoning_effort =
+            crate::options::normalize_reasoning_effort(reasoning_effort.as_deref());
         self
     }
 
@@ -466,7 +481,7 @@ impl OpenAiCompatibleProvider {
         let id = model.rsplit('/').next().unwrap_or(model);
         let supports_reasoning_effort = id.starts_with("gpt-5") || id.contains("codex");
         supports_reasoning_effort
-            .then(|| self.reasoning_effort.clone())
+            .then(|| crate::options::normalize_reasoning_effort(self.reasoning_effort.as_deref()))
             .flatten()
     }
 
@@ -2161,6 +2176,36 @@ mod tests {
     fn with_timeout_secs_overrides_default() {
         let p = make_provider("test", "https://example.com", None).with_timeout_secs(300);
         assert_eq!(p.timeout_secs, 300);
+    }
+
+    #[test]
+    fn runtime_options_apply_transport_and_reasoning_settings() {
+        let mut options = crate::ProviderRuntimeOptions {
+            provider_timeout_secs: Some(45),
+            api_path: Some("/v2/generate".into()),
+            reasoning_effort: Some("extra_high".into()),
+            ..Default::default()
+        };
+        options
+            .extra_headers
+            .insert("X-Provider".into(), "test".into());
+        let provider =
+            make_provider("test", "https://example.com", None).with_runtime_options(&options);
+
+        assert_eq!(provider.timeout_secs, 45);
+        assert_eq!(provider.api_path.as_deref(), Some("/v2/generate"));
+        assert_eq!(
+            provider.extra_headers.get("X-Provider").map(String::as_str),
+            Some("test")
+        );
+        assert_eq!(
+            provider.reasoning_effort_for_model("gpt-5.2"),
+            Some("xhigh".into())
+        );
+        assert_eq!(
+            provider.chat_completions_url(),
+            "https://example.com/v2/generate"
+        );
     }
 
     #[test]

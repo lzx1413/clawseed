@@ -765,7 +765,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub reasoning_enabled: Option<bool>,
 
-    /// Reasoning effort level (low/medium/high).
+    /// Reasoning effort level (none/minimal/low/medium/high/xhigh).
     #[serde(default)]
     pub reasoning_effort: Option<String>,
 }
@@ -1713,6 +1713,9 @@ pub struct AgentEntryConfig {
     /// resolved config.
     #[serde(default)]
     pub thinking_enabled: Option<bool>,
+    /// Detailed reasoning effort for providers that support effort levels.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 
     /// Optional short avatar label for UI clients, typically an emoji or one
     /// to two display characters. Runtime resolution ignores this field.
@@ -1744,6 +1747,7 @@ impl AgentEntryConfig {
             || !self.denied_skills.is_empty()
             || self.model.is_some()
             || self.thinking_enabled.is_some()
+            || self.reasoning_effort.is_some()
             || self.vision.is_some()
             || self.avatar.is_some()
             || self.color.is_some()

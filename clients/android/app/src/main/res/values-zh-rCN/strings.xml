@@ -328,6 +328,13 @@
     <string name="settings_server_has_key">服务器已保存密钥，无需重新输入</string>
     <string name="settings_thinking_mode">Thinking Mode</string>
     <string name="settings_thinking_desc">启用后模型会先推理思考再回答，适用于复杂任务</string>
+    <string name="settings_reasoning_effort">推理强度</string>
+    <string name="settings_reasoning_none">关闭</string>
+    <string name="settings_reasoning_minimal">极低</string>
+    <string name="settings_reasoning_low">低</string>
+    <string name="settings_reasoning_medium">中</string>
+    <string name="settings_reasoning_high">高</string>
+    <string name="settings_reasoning_xhigh">极高</string>
     <string name="settings_max_tokens_desc">最大输出 Token 数（思考+回复共享），建议 262144 (256K)。过小可能导致长回复被截断</string>
     <string name="settings_context_window">最大上下文</string>
     <string name="settings_context_window_desc">用于计算压缩触发阈值：最大上下文 × 压缩阈值</string>

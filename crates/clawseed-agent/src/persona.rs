@@ -191,6 +191,15 @@ fn apply_provider_overrides(cfg: &mut Config, entry: &AgentEntryConfig) {
         }
         provider.provider_extra = Some(extra);
     }
+
+    if let Some(effort) = entry
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        provider.reasoning_effort = Some(effort.to_ascii_lowercase());
+    }
 }
 
 #[cfg(test)]
@@ -439,6 +448,7 @@ mod tests {
                 extra_headers: std::collections::HashMap::new(),
                 wire_api: None,
                 max_tokens: None,
+                reasoning_effort: None,
                 provider_extra: Some(serde_json::json!({
                     "thinking": { "type": "enabled" },
                     "other": "kept"
@@ -451,6 +461,7 @@ mod tests {
             AgentEntryConfig {
                 model: Some("persona-model".into()),
                 thinking_enabled: Some(false),
+                reasoning_effort: Some("high".into()),
                 ..Default::default()
             },
         );
@@ -463,6 +474,7 @@ mod tests {
             .get("default")
             .expect("provider profile");
         assert_eq!(provider.model.as_deref(), Some("persona-model"));
+        assert_eq!(provider.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(
             provider.provider_extra.as_ref().and_then(|extra| {
                 extra

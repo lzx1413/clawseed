@@ -73,7 +73,7 @@ pub struct ProvidersConfig {
     pub model_routes: Vec<ModelRouteConfig>,
     pub embedding_routes: Vec<EmbeddingRouteConfig>,
     pub fallback: Option<String>,
-    pub reasoning_effort: Option<String>,
+    pub reasoning_effort: Option<String>, // none/minimal/low/medium/high/xhigh
     pub reasoning_enabled: Option<bool>,
 }
 
@@ -88,6 +88,7 @@ pub struct ModelProviderConfig {
     pub extra_headers: HashMap<String, String>,
     pub wire_api: Option<String>,
     pub max_tokens: Option<u32>,
+    pub reasoning_effort: Option<String>, // none/minimal/low/medium/high/xhigh
     pub provider_extra: Option<serde_json::Value>,
     pub merge_system_into_user: bool,
 }

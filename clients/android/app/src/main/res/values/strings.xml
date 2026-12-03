@@ -328,6 +328,13 @@
     <string name="settings_server_has_key">Server already has the key saved, no need to re-enter</string>
     <string name="settings_thinking_mode">Thinking Mode</string>
     <string name="settings_thinking_desc">When enabled, the model will think before answering. Suitable for complex tasks</string>
+    <string name="settings_reasoning_effort">Reasoning effort</string>
+    <string name="settings_reasoning_none">Off</string>
+    <string name="settings_reasoning_minimal">Minimal</string>
+    <string name="settings_reasoning_low">Low</string>
+    <string name="settings_reasoning_medium">Medium</string>
+    <string name="settings_reasoning_high">High</string>
+    <string name="settings_reasoning_xhigh">Extra high</string>
     <string name="settings_max_tokens_desc">Max output tokens (thinking + reply shared). Recommended 262144 (256K). Too small may truncate long responses</string>
     <string name="settings_context_window">Maximum context</string>
     <string name="settings_context_window_desc">Compaction trigger = maximum context × compaction threshold</string>

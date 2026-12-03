@@ -14,6 +14,7 @@ import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
+import dev.clawseed.demo.ui.components.ReasoningEffortSlider
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -384,12 +385,11 @@ private fun PersonaDetailView(
                         ?: stringResource(R.string.persona_model_not_configured),
                 )
                 SettingLine(
-                    label = stringResource(R.string.persona_thinking_override),
-                    value = when (detail.thinkingEnabled) {
-                        true -> stringResource(R.string.persona_thinking_on)
-                        false -> stringResource(R.string.persona_thinking_off)
-                        null -> stringResource(R.string.persona_not_configured)
-                    },
+                    label = stringResource(R.string.settings_reasoning_effort),
+                    value = (detail.reasoningEffort
+                        ?: if (detail.thinkingEnabled == true) "medium" else null)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.persona_not_configured),
                 )
             }
         }
@@ -513,13 +513,7 @@ private fun personaFeatureTags(detail: PersonaDetail): List<String> {
             detail.model?.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.persona_not_configured)
         )
-        add(
-            when (detail.thinkingEnabled) {
-                true -> stringResource(R.string.persona_feature_thinking_on)
-                false -> stringResource(R.string.persona_feature_thinking_off)
-                null -> stringResource(R.string.persona_not_configured)
-            }
-        )
+        add(detail.reasoningEffort ?: if (detail.thinkingEnabled == true) "medium" else "none")
         add(
             if (detail.memoryNamespace.isNullOrBlank()) {
                 stringResource(R.string.persona_feature_shared_memory)
@@ -653,19 +647,25 @@ private fun PersonaAppearanceSection(
 }
 
 @Composable
-private fun ThinkingModeSelector(
-    value: Boolean,
-    onChange: (Boolean) -> Unit,
+private fun ReasoningEffortSelector(
+    value: String,
+    onChange: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.persona_thinking_mode))
-        ClawSeedSegmentedPill(
-            options = listOf(stringResource(R.string.persona_thinking_on), stringResource(R.string.persona_thinking_off)),
-            selectedIndex = if (value) 0 else 1,
-            onSelect = { onChange(it == 0) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
+    val values = listOf("none", "minimal", "low", "medium", "high", "xhigh")
+    ReasoningEffortSlider(
+        title = stringResource(R.string.settings_reasoning_effort),
+        labels = listOf(
+                stringResource(R.string.settings_reasoning_none),
+                stringResource(R.string.settings_reasoning_minimal),
+                stringResource(R.string.settings_reasoning_low),
+                stringResource(R.string.settings_reasoning_medium),
+                stringResource(R.string.settings_reasoning_high),
+                stringResource(R.string.settings_reasoning_xhigh),
+            ),
+        selectedIndex = values.indexOf(value).coerceAtLeast(0),
+        onSelect = { onChange(values[it]) },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -751,9 +751,9 @@ private fun PersonaEditor(
                     value = draft.vision,
                     onChange = { value -> onChoice { it.copy(vision = value) } },
                 )
-                ThinkingModeSelector(
-                    value = draft.thinkingEnabled,
-                    onChange = { value -> onChoice { it.copy(thinkingEnabled = value) } },
+                ReasoningEffortSelector(
+                    value = draft.reasoningEffort,
+                    onChange = { value -> onChoice { it.copy(reasoningEffort = value) } },
                 )
             }
         }
@@ -977,7 +977,7 @@ fun personaSummary(persona: PersonaInfo): String {
     val parts = mutableListOf<String>()
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model $it") }
-    persona.thinkingEnabled?.let { parts.add(if (it) "thinking on" else "thinking off") }
+    persona.reasoningEffort?.let { parts.add("reasoning $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory")
     if (persona.allowedTools.isNotEmpty()) parts.add("allowed ${persona.allowedTools.size} tools")
     if (persona.deniedTools.isNotEmpty()) parts.add("blocked ${persona.deniedTools.size} tools")
@@ -988,7 +988,7 @@ fun personaSummary(persona: dev.clawseed.sdk.core.model.PersonaDetail): String {
     val parts = mutableListOf<String>()
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model: $it") }
-    persona.thinkingEnabled?.let { parts.add(if (it) "thinking: on" else "thinking: off") }
+    persona.reasoningEffort?.let { parts.add("reasoning: $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory: ${persona.memoryNamespace}")
     if (persona.allowedTools.isNotEmpty()) parts.add("allowed: ${persona.allowedTools.joinToString(", ")}")
     if (persona.deniedTools.isNotEmpty()) parts.add("blocked: ${persona.deniedTools.joinToString(", ")}")
@@ -1008,6 +1008,7 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
         deniedSkills = deniedSkills,
         model = model,
         thinkingEnabled = thinkingEnabled,
+        reasoningEffort = reasoningEffort,
         vision = vision,
         avatar = avatar,
         color = color,

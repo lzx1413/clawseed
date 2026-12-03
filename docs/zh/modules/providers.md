@@ -180,6 +180,11 @@ fallback = "anthropic"
 model = "claude-sonnet-4-20250514"
 api_key = "${ANTHROPIC_API_KEY}"
 
+[providers.models.openai]
+model = "gpt-5.2"
+api_key = "${OPENAI_API_KEY}"
+reasoning_effort = "high" # none/minimal/low/medium/high/xhigh
+
 [providers.models.groq]
 model = "llama-3.1-8b"
 api_key = "${GROQ_API_KEY}"
