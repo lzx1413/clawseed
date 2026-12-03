@@ -1,0 +1,6 @@
+[
+  {"id":"zh-topic","query":"咖啡","history":[["咖啡","地铁"]],"gold":["0/0"]},
+  {"id":"zh-greeting","query":"你好","history":[["你好","周末去杭州"]],"negative":true},
+  {"id":"zh-ack","query":"好的","history":[["好的","下周出差"]],"negative":true},
+  {"id":"zh-unrelated","query":"如何计算三角形的面积？","history":[["我喜欢骑行","上次出差在深圳"]],"negative":true}
+]

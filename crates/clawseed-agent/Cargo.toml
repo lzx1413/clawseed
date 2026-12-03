@@ -49,3 +49,7 @@ parking_lot = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 clawseed-memory = { workspace = true }
+
+[[example]]
+name = "eval_mem_runtime"
+path = "../../tools/eval_mem/runtime.rs"
