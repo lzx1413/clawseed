@@ -1,6 +1,8 @@
 package dev.clawseed.demo.ui.profile
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.rotate
 import dev.clawseed.sdk.core.model.MemoryEntry
 import androidx.activity.compose.BackHandler
@@ -299,7 +301,8 @@ fun MemoryManagementScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .memoryTabSwipe(uiState.tab) { tab -> viewModel.selectTab(tab) },
         ) {
             ClawSeedTabRow(selectedTabIndex = uiState.tab.ordinal) {
                 ClawSeedTab(
@@ -408,6 +411,27 @@ fun MemoryManagementScreen(
             }
         }
     }
+}
+
+private fun Modifier.memoryTabSwipe(
+    currentTab: KnowledgeTab,
+    onTabSelected: (KnowledgeTab) -> Unit,
+): Modifier = pointerInput(currentTab) {
+    var dragDistance = 0f
+    detectHorizontalDragGestures(
+        onDragStart = { dragDistance = 0f },
+        onDragCancel = { dragDistance = 0f },
+        onDragEnd = {
+            val target = when {
+                dragDistance < -80f && currentTab != KnowledgeTab.GRAPH ->
+                    KnowledgeTab.entries[currentTab.ordinal + 1]
+                dragDistance > 80f && currentTab != KnowledgeTab.ABOUT_ME ->
+                    KnowledgeTab.entries[currentTab.ordinal - 1]
+                else -> null
+            }
+            if (target != null) onTabSelected(target)
+        },
+    ) { _, delta -> dragDistance += delta }
 }
 
 @Composable
