@@ -203,6 +203,81 @@ struct NativeContentIn {
 }
 
 impl AnthropicProvider {
+    async fn chat_once(
+        &self,
+        request: ProviderChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: Option<clawseed_api::provider::BackgroundLimits>,
+    ) -> anyhow::Result<ProviderChatResponse> {
+        let temperature = temperature.unwrap_or(self.default_temperature());
+        let credential = self.credential.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Anthropic credentials not set. Set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN (setup-token)."
+            )
+        })?;
+
+        let (system_prompt, mut messages) = Self::convert_messages(request.messages);
+
+        // Auto-cache last message if conversation is long
+        if Self::should_cache_conversation(request.messages) {
+            Self::apply_cache_to_last_message(&mut messages);
+        }
+
+        // Check for tool_choice override from the agent loop (e.g. "any"
+        // to force tool use for hardware requests).
+        let tool_choice_override = clawseed_api::TOOL_CHOICE_OVERRIDE
+            .try_with(Clone::clone)
+            .ok()
+            .flatten();
+        let native_tools = Self::convert_tools(request.tools);
+        let tool_choice = if native_tools.is_some() {
+            tool_choice_override.map(|tc| serde_json::json!({ "type": tc }))
+        } else {
+            None
+        };
+
+        // For OAuth tokens, prepend Claude Code identity to system prompt
+        let system_prompt = if Self::is_setup_token(credential) {
+            Self::apply_oauth_system_prompt(system_prompt)
+        } else {
+            system_prompt
+        };
+        tracing::debug!(max_tokens = self.max_tokens, model = %model, "Anthropic streaming API request");
+        let native_request = NativeChatRequest {
+            model: model.to_string(),
+            max_tokens: limits.map_or(self.max_tokens, |limit| limit.output_tokens),
+            system: system_prompt,
+            messages,
+            temperature,
+            tools: native_tools,
+            tool_choice,
+            stream: None,
+        };
+
+        if let Some(limits) = limits {
+            anyhow::ensure!(
+                serde_json::to_vec(&native_request)?.len() <= limits.request_bytes,
+                "Background request exceeds cold-input budget"
+            );
+        }
+        let req = self
+            .http_client()
+            .post(format!("{}/v1/messages", self.base_url))
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .json(&native_request);
+
+        let response = self.apply_auth(req, credential).send().await?;
+        if !response.status().is_success() {
+            return Err(super::api_error("Anthropic", response).await);
+        }
+
+        let native_response: NativeChatResponse = response.json().await?;
+        let stop_reason = native_response.stop_reason.clone();
+        Ok(Self::parse_native_response(native_response, stop_reason))
+    }
+
     pub fn new(credential: Option<&str>) -> Self {
         Self::with_base_url(credential, None)
     }
@@ -918,66 +993,18 @@ impl Provider for AnthropicProvider {
         model: &str,
         temperature: Option<f64>,
     ) -> anyhow::Result<ProviderChatResponse> {
-        let temperature = temperature.unwrap_or(self.default_temperature());
-        let credential = self.credential.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "Anthropic credentials not set. Set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN (setup-token)."
-            )
-        })?;
+        self.chat_once(request, model, temperature, None).await
+    }
 
-        let (system_prompt, mut messages) = Self::convert_messages(request.messages);
-
-        // Auto-cache last message if conversation is long
-        if Self::should_cache_conversation(request.messages) {
-            Self::apply_cache_to_last_message(&mut messages);
-        }
-
-        // Check for tool_choice override from the agent loop (e.g. "any"
-        // to force tool use for hardware requests).
-        let tool_choice_override = clawseed_api::TOOL_CHOICE_OVERRIDE
-            .try_with(Clone::clone)
-            .ok()
-            .flatten();
-        let native_tools = Self::convert_tools(request.tools);
-        let tool_choice = if native_tools.is_some() {
-            tool_choice_override.map(|tc| serde_json::json!({ "type": tc }))
-        } else {
-            None
-        };
-
-        // For OAuth tokens, prepend Claude Code identity to system prompt
-        let system_prompt = if Self::is_setup_token(credential) {
-            Self::apply_oauth_system_prompt(system_prompt)
-        } else {
-            system_prompt
-        };
-        tracing::debug!(max_tokens = self.max_tokens, model = %model, "Anthropic streaming API request");
-        let native_request = NativeChatRequest {
-            model: model.to_string(),
-            max_tokens: self.max_tokens,
-            system: system_prompt,
-            messages,
-            temperature,
-            tools: native_tools,
-            tool_choice,
-            stream: None,
-        };
-
-        let req = self
-            .http_client()
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&native_request);
-
-        let response = self.apply_auth(req, credential).send().await?;
-        if !response.status().is_success() {
-            return Err(super::api_error("Anthropic", response).await);
-        }
-
-        let native_response: NativeChatResponse = response.json().await?;
-        let stop_reason = native_response.stop_reason.clone();
-        Ok(Self::parse_native_response(native_response, stop_reason))
+    async fn background_chat(
+        &self,
+        request: ProviderChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: clawseed_api::provider::BackgroundLimits,
+    ) -> anyhow::Result<ProviderChatResponse> {
+        self.chat_once(request, model, temperature, Some(limits))
+            .await
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

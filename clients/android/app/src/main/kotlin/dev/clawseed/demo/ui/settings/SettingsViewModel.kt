@@ -427,11 +427,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun toggleUserModelAutoInfer(enabled: Boolean) {
-        saveSetting(R.string.settings_user_model,
-            change = { UserModelConfigToml.updateAutoInfer(it, enabled) },
-            applied = { it.copy(userModelAutoInfer = enabled) },
-        )
+    fun saveMemorySettings(autoInfer: Boolean, autoSave: Boolean, provider: String, model: String, onSaved: () -> Unit) {
+        saveSetting(R.string.memory_management_title, change = { current ->
+            val updated = UserModelConfigToml.updateAutoInfer(current, autoInfer)
+            val memory = setValue(updated, "[memory]", "auto_save", autoSave.toString())
+            fun optional(config: String, key: String, value: String) =
+                if (value.isBlank()) removeFromSection(config, "[memory]", key)
+                else setValue(config, "[memory]", key, tomlString(value.trim()))
+            optional(optional(memory, "provider", provider), "model", model)
+        }, applied = { it.copy(userModelAutoInfer = autoInfer) }, onSaved = onSaved)
     }
 
     fun updateSearchEngine(engine: String) {
@@ -668,6 +672,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         change: (String) -> String,
         applied: (SettingsUiState) -> SettingsUiState = { it },
         restart: Boolean = true,
+        onSaved: () -> Unit = {},
     ) {
         viewModelScope.launch {
             settingsWrites.withLock {
@@ -682,6 +687,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     if (online) saveThroughGateway(updated).getOrThrow() else saveToLocalConfig(updated)
                     _uiState.value = applied(_uiState.value).copy(configToml = updated)
                     if (online && restart) ClawSeedAndroid.restartGateway()
+                    onSaved()
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     _uiState.value = _uiState.value.copy(saveErrorSection = section,

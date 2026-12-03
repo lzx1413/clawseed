@@ -12,7 +12,9 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 `memory.namespace` 选择全局 Agent 的记忆 namespace；`agents.<name>.memory_namespace` 为该 Persona 覆盖此值。两者都不是 session ID。
 
-`memory.auto_save` 继续整合由知识路由选中的回合。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+
+`memory.provider` 与 `memory.model` 用于后台画像推断。两者留空时跟随当前对话，指定服务商后可使用该服务商的默认模型或手动选择模型。项目记忆整合使用现有规则。Android 的“记忆管理”通过现有 Gateway 配置更新和重启流程保存设置。
 
 ## Knowledge Graph 边界
 
@@ -171,7 +173,7 @@ pub trait Memory: Send + Sync {
 
 ### consolidation.rs — 记忆整合
 
-启发式两阶段提取，在每次 agent turn 后运行（不调用 LLM）：
+该模块提供旧版启发式整合方法。当前聊天走会话静默总结，见[记忆生成流程](memory-flow.md)。旧方法的行为如下。
 
 1. **Daily 历史** — 从对话上下文自动创建带时间戳的 Daily 条目。键格式：`daily_{date}_{uuid}`。内容在词边界截断至 50 字符。
 2. **Core 晋升** — 当重要性评分 ≥ **0.8**（`CORE_PROMOTION_THRESHOLD`）且内容长度 ≥ 10 字符时，将高重要性内容晋升为 Core 记忆。存储前调用冲突检测——冲突通过取代标记解决。

@@ -966,6 +966,22 @@ impl Provider for ReliableProvider {
         )
     }
 
+    async fn background_chat(
+        &self,
+        request: ChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: clawseed_api::provider::BackgroundLimits,
+    ) -> anyhow::Result<ChatResponse> {
+        let (_, provider) = self
+            .providers
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("No provider configured"))?;
+        provider
+            .background_chat(request, model, temperature, limits)
+            .await
+    }
+
     async fn chat(
         &self,
         request: ChatRequest<'_>,

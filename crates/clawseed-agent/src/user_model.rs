@@ -1,9 +1,9 @@
 //! Background extraction of durable, non-sensitive user profile facts.
 
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 use chrono::{Duration, Utc};
-use clawseed_api::provider::Provider;
+
 use clawseed_api::user_profile::{
     InferenceWriteResult, ProfileCategory, ProfileItemInput, ProfileKeyRegistry, ProfileSource,
     ProfileStatus, UserContext, UserProfileStore,
@@ -11,27 +11,17 @@ use clawseed_api::user_profile::{
 use regex::Regex;
 use serde::Deserialize;
 
-const MAX_INFERENCE_INPUT_CHARS: usize = 12_000;
 const MAX_INFERENCE_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_INFERENCE_VALUE_BYTES: usize = 2_048;
 const MAX_INFERRED_ITEMS_HARD_LIMIT: usize = 10;
-const MAX_CONCURRENT_INFERENCES: usize = 2;
 
 static EMAIL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b").expect("valid email regex")
 });
 static PHONE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?x)\b(?:\+?\d[\d\s().-]{7,}\d)\b").expect("valid phone regex"));
-static INFERENCE_LIMITER: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-
-const EXTRACTION_SYSTEM_PROMPT: &str = r#"You extract durable, useful, non-sensitive user profile facts from one completed conversation turn.
-
-Return JSON only in this exact shape:
-{"items":[{"key":"preference.response_style","value":"concise","category":"preference","confidence":0.95,"expires_in_days":null}]}
-
-Rules:
-- Extract only facts directly stated or unambiguously demonstrated by the user. Never derive facts from the assistant response.
-- Return at most the requested number of items. Return {"items":[]} when there is nothing durable and useful.
+pub(crate) const PROFILE_RULES: &str = r#"- Extract only facts directly stated or unambiguously demonstrated by the user. Never derive facts from the assistant response.
+- Return at most the requested number of items. Leave items empty when there are no durable user attributes.
 - Allowed categories: identity, preference, expertise, goal, constraint, accessibility.
 - Use stable lowercase keys prefixed by the category. Identity keys are limited to identity.display_name, identity.locale, identity.pronouns, and identity.timezone. Accessibility keys are limited to accessibility.captions, accessibility.color_contrast, accessibility.input_method, accessibility.screen_reader, and accessibility.text_size. Other examples include preference.language, preference.response_style, expertise.rust, goal.learn_rust, or constraint.no_cloud_services.
 - Do not collect contact details, precise location, credentials, secrets, authentication data, financial data, government identifiers, health data, biometrics, race or ethnicity, religion, sexuality, or political views.
@@ -61,53 +51,17 @@ pub(crate) struct InferenceOptions {
     pub max_items: usize,
 }
 
-pub(crate) async fn infer_and_store_bounded(
-    provider: &dyn Provider,
+pub(crate) async fn store_candidates(
     store: &dyn UserProfileStore,
     context: &UserContext,
-    model: &str,
-    user_message: &str,
+    response: &str,
     options: InferenceOptions,
 ) -> anyhow::Result<usize> {
-    let limiter = INFERENCE_LIMITER
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_INFERENCES)))
-        .clone();
-    let Ok(_permit) = limiter.try_acquire_owned() else {
-        tracing::debug!(user_id = %context.user_id, "user profile inference skipped: worker limit reached");
-        return Ok(0);
-    };
-    infer_and_store(provider, store, context, model, user_message, options).await
-}
-
-pub(crate) async fn infer_and_store(
-    provider: &dyn Provider,
-    store: &dyn UserProfileStore,
-    context: &UserContext,
-    model: &str,
-    user_message: &str,
-    options: InferenceOptions,
-) -> anyhow::Result<usize> {
-    if user_message.trim().is_empty() || options.max_items == 0 {
-        return Ok(0);
-    }
-
     let max_items = options.max_items.min(MAX_INFERRED_ITEMS_HARD_LIMIT);
-    let payload = serde_json::json!({
-        "max_items": max_items,
-        "user_message": truncate_chars(user_message, MAX_INFERENCE_INPUT_CHARS),
-    });
-    let response = provider
-        .chat_with_system(
-            Some(EXTRACTION_SYSTEM_PROMPT),
-            &serde_json::to_string(&payload)?,
-            model,
-            Some(0.0),
-        )
-        .await?;
     if response.len() > MAX_INFERENCE_RESPONSE_BYTES {
         anyhow::bail!("inference response exceeded {MAX_INFERENCE_RESPONSE_BYTES} bytes");
     }
-    let candidates = parse_candidates(&response)?;
+    let candidates = parse_candidates(response)?;
     let min_confidence = if options.min_confidence.is_finite() {
         options.min_confidence.clamp(0.0, 1.0)
     } else {
@@ -133,10 +87,6 @@ pub(crate) async fn infer_and_store(
     }
 
     Ok(saved)
-}
-
-fn truncate_chars(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
 }
 
 fn parse_candidates(response: &str) -> anyhow::Result<Vec<InferenceCandidate>> {
@@ -229,7 +179,7 @@ fn is_sensitive_key(key: &str) -> bool {
     BLOCKED_PARTS.iter().any(|part| key.contains(part))
 }
 
-fn is_safe_value(value: &serde_json::Value) -> bool {
+pub(crate) fn is_safe_value(value: &serde_json::Value) -> bool {
     if value.is_null() || value.is_object() {
         return false;
     }
@@ -256,7 +206,9 @@ fn is_safe_value(value: &serde_json::Value) -> bool {
     !SENSITIVE_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
-        && !lower.contains("\"sk-")
+        && !lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|word| word.starts_with("sk-") && word.len() > 12)
         && !EMAIL_PATTERN.is_match(&serialized)
         && !PHONE_PATTERN.is_match(&serialized)
 }
@@ -286,24 +238,9 @@ fn may_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
+
     use clawseed_api::user_profile::ProfileItem;
     use clawseed_memory::user_profile::SqliteUserProfileStore;
-
-    struct StaticProvider(&'static str);
-
-    #[async_trait]
-    impl Provider for StaticProvider {
-        async fn chat_with_system(
-            &self,
-            _system_prompt: Option<&str>,
-            _message: &str,
-            _model: &str,
-            _temperature: Option<f64>,
-        ) -> anyhow::Result<String> {
-            Ok(self.0.to_string())
-        }
-    }
 
     fn context() -> UserContext {
         UserContext {
@@ -317,22 +254,18 @@ mod tests {
     async fn saves_valid_candidates_and_filters_sensitive_data() {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteUserProfileStore::new(dir.path()).unwrap();
-        let provider = StaticProvider(
-            r#"```json
+        let response = r#"```json
 {"items":[
   {"key":"preference.response_style","value":"concise","category":"preference","confidence":0.95,"expires_in_days":null},
   {"key":"identity.email","value":"person@example.com","category":"identity","confidence":0.99,"expires_in_days":null},
   {"key":"identity.medical_condition","value":"asthma","category":"identity","confidence":0.99,"expires_in_days":null}
 ]}
-```"#,
-        );
+```"#;
 
-        let saved = infer_and_store(
-            &provider,
+        let saved = store_candidates(
             &store,
             &context(),
-            "test-model",
-            "Please keep responses concise. My email is person@example.com.",
+            response,
             InferenceOptions {
                 min_confidence: 0.8,
                 max_items: 3,
@@ -388,19 +321,15 @@ mod tests {
             )
             .await
             .unwrap();
-        let provider = StaticProvider(
-            r#"{"items":[
+        let response = r#"{"items":[
                 {"key":"preference.language","value":"en-US","category":"preference","confidence":1.0,"expires_in_days":null},
                 {"key":"preference.response_style","value":"concise","category":"preference","confidence":1.0,"expires_in_days":null}
-            ]}"#,
-        );
+            ]}"#;
 
-        let saved = infer_and_store(
-            &provider,
+        let saved = store_candidates(
             &store,
             &context(),
-            "test-model",
-            "Answer in English.",
+            response,
             InferenceOptions {
                 min_confidence: 0.8,
                 max_items: 3,

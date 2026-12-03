@@ -394,22 +394,29 @@ impl Agent {
             return false;
         }
 
-        let candidates = match self
-            .memory
-            .top_core_memories(
-                self.auto_recall_limit
-                    .saturating_add(self.user_profile_items.len()),
-            )
-            .await
-        {
-            Ok(e) => e,
-            Err(_) => return false, // Silently skip on error
+        let mut limit = self
+            .auto_recall_limit
+            .saturating_add(self.user_profile_items.len());
+        let entries = loop {
+            let Ok(candidates) = self.memory.top_core_memories(limit).await else {
+                return false;
+            };
+            let exhausted = candidates.len() < limit;
+            let entries: Vec<_> = candidates
+                .into_iter()
+                .filter(|entry| {
+                    !(entry.key.starts_with("summary_")
+                        && entry.session_id.is_some()
+                        && entry.session_id.as_ref() == self.learning_session_id())
+                })
+                .filter(|entry| !self.memory_is_covered_by_profile(entry))
+                .take(self.auto_recall_limit)
+                .collect();
+            if exhausted || entries.len() == self.auto_recall_limit || limit == usize::MAX {
+                break entries;
+            }
+            limit = limit.saturating_mul(2);
         };
-        let entries = candidates
-            .into_iter()
-            .filter(|entry| !self.memory_is_covered_by_profile(entry))
-            .take(self.auto_recall_limit)
-            .collect::<Vec<_>>();
 
         // Build new state: key → content_hash
         let new_state: std::collections::HashMap<String, String> = entries
@@ -460,6 +467,20 @@ impl Agent {
         let items: Vec<ProfileItem> = profile
             .items
             .into_iter()
+            .filter_map(|item| {
+                if !self.history.is_empty()
+                    && item.source == clawseed_api::user_profile::ProfileSource::Inferred
+                    && item.evidence_session_id.is_some()
+                    && item.evidence_session_id.as_ref() == self.learning_session_id()
+                {
+                    self.user_profile_items
+                        .iter()
+                        .find(|prior| prior.key == item.key)
+                        .cloned()
+                } else {
+                    Some(item)
+                }
+            })
             .filter(|item| item.status == ProfileStatus::Active)
             .filter(|item| {
                 item.expires_at.as_deref().is_none_or(|expires_at| {
@@ -477,47 +498,107 @@ impl Agent {
         changed
     }
 
-    /// Schedule post-turn learning exactly once after a successful final reply.
-    pub(super) fn complete_turn(&self, user_message: &str, assistant_response: &str) {
-        let completed = super::CompletedTurn {
-            user_text: user_message,
-            assistant_text: assistant_response,
-            session_id: self.memory_session_id.as_deref(),
-            persona_id: self
-                .user_context
-                .as_ref()
-                .and_then(|context| context.persona_id.as_deref()),
-            memory_namespace: self.config.memory_namespace.as_deref().unwrap_or("default"),
-        };
+    fn learning_session_id(&self) -> Option<&String> {
+        self.memory_session_id
+            .as_ref()
+            .or_else(|| self.user_context.as_ref()?.session_id.as_ref())
+    }
+
+    pub(super) async fn begin_learning_turn(&mut self) -> u64 {
+        self.explicitly_stored.clear();
+        let context = self.user_context.as_ref();
+        if let Some(id) = self
+            .memory_session_id
+            .as_ref()
+            .or_else(|| context.and_then(|c| c.session_id.as_ref()))
+        {
+            self.knowledge_coordinator =
+                crate::knowledge_coordinator::KnowledgeCoordinator::shared((
+                    self.workspace_dir.clone(),
+                    context.map(|c| c.user_id.clone()).unwrap_or_default(),
+                    context.and_then(|c| c.persona_id.clone()),
+                    id.clone(),
+                ));
+        }
+        self.knowledge_coordinator.begin_turn().await
+    }
+
+    pub(super) async fn complete_turn(
+        &mut self,
+        generation: u64,
+        user: &str,
+        assistant: &str,
+        mut messages: Vec<ChatMessage>,
+        tools: Vec<clawseed_api::tool::ToolSpec>,
+    ) {
         let profile_inference = (self.user_model_config.enabled
             && self.user_model_config.auto_infer)
             .then_some(crate::user_model::InferenceOptions {
                 min_confidence: self.user_model_config.inference_min_confidence,
                 max_items: self.user_model_config.max_inferred_items_per_turn,
             });
-        if !self.auto_save && profile_inference.is_none() {
+        if (!self.auto_save && profile_inference.is_none())
+            || clawseed_memory::should_skip_autosave_content(user)
+        {
             return;
         }
+        let model = self.memory_model.as_ref().unwrap_or(&self.model_name);
+        let reuse = self.learning_provider.is_none()
+            && model == &self.model_name
+            && messages
+                .iter()
+                .all(|m| m.attachments.is_empty() && m.files.is_empty())
+            && messages.iter().map(|m| m.content.len()).sum::<usize>() + assistant.len()
+                <= crate::knowledge_coordinator::MAX_PREFIX_BYTES;
+        if reuse {
+            messages.push(ChatMessage::assistant(assistant));
+        } else {
+            messages.clear();
+        }
+        let context = self.user_context.clone();
+        let session_id = self
+            .memory_session_id
+            .clone()
+            .or_else(|| context.as_ref().and_then(|c| c.session_id.clone()));
+        let exchange = crate::knowledge_coordinator::Exchange {
+            user: user.to_owned(),
+            assistant: assistant.to_owned(),
+            explicitly_stored: std::mem::take(&mut self.explicitly_stored),
+        };
         self.knowledge_coordinator
-            .submit(crate::knowledge_coordinator::LearningJob {
-                provider: self.provider.clone(),
-                memory: self.memory.clone(),
-                profile_store: self.user_profile_store.clone(),
-                user_context: self.user_context.clone(),
-                model: self.model_name.clone(),
-                user_text: completed.user_text.to_string(),
-                assistant_text: completed.assistant_text.to_string(),
-                session_id: completed.session_id.map(str::to_string),
-                persona_id: completed.persona_id.map(str::to_string),
-                memory_namespace: completed.memory_namespace.to_string(),
-                auto_save: self.auto_save,
-                profile_inference,
-                conflict_mode: self.memory_conflict_mode.clone(),
-                conflict_threshold: self.memory_conflict_threshold,
-            });
+            .submit(
+                generation,
+                exchange,
+                crate::knowledge_coordinator::LearningJob {
+                    provider: self
+                        .learning_provider
+                        .as_ref()
+                        .unwrap_or(&self.provider)
+                        .clone(),
+                    memory: self.memory.clone(),
+                    profile_store: self.user_profile_store.clone(),
+                    user_context: context,
+                    model: model.clone(),
+                    session_id,
+                    auto_save: self.auto_save,
+                    profile_inference,
+                    prefix: messages,
+                    tools: (reuse && self.tool_dispatcher.should_send_tool_specs())
+                        .then_some(tools),
+                    extra: self
+                        .learning_provider
+                        .is_none()
+                        .then(|| self.provider_extra.clone())
+                        .flatten(),
+                    temperature: self.temperature,
+                    conflict_mode: self.memory_conflict_mode.clone(),
+                    conflict_threshold: self.memory_conflict_threshold,
+                },
+            )
+            .await;
     }
 
-    /// Close the background learning queue and wait for already accepted jobs.
+    /// Wait for the scheduled idle learning task to finish.
     pub async fn shutdown_learning(&self) {
         self.knowledge_coordinator.shutdown_and_drain().await;
     }

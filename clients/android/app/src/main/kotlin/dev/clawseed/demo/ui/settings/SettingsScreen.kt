@@ -109,7 +109,6 @@ private fun SettingSaveError(state: SettingsUiState, section: Int) {
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onManageUserProfile: () -> Unit = {},
     onManageSkills: () -> Unit = {},
     onManageTools: () -> Unit = {},
     localStore: LocalStore? = null,
@@ -245,25 +244,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    R.string.settings_user_model -> {
-                        UserModelCard(
-                            enabled = uiState.userModelAutoInfer,
-                            controlsEnabled = !uiState.isSaving && uiState.configToml.isNotBlank(),
-                            onToggle = viewModel::toggleUserModelAutoInfer,
-                        )
-                        SettingSaveError(uiState, R.string.settings_user_model)
-                        ClawSeedOutlinedButton(
-                            onClick = onManageUserProfile,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.settings_manage_user_profile))
-                            Spacer(modifier = Modifier.weight(1f))
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                            )
-                        }
-                    }
                     R.string.settings_developer_options -> if (localStore != null) {
                         DeveloperOptionsCard(localStore)
                         ProotRuntimeCard()
@@ -353,18 +333,6 @@ fun SettingsScreen(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
-    }
-}
-
-@Composable
-private fun UserModelCard(enabled: Boolean, controlsEnabled: Boolean, onToggle: (Boolean) -> Unit) {
-    SettingsGroup(Modifier.fillMaxWidth()) {
-        SettingsSwitchRow(
-            title = stringResource(R.string.settings_user_model_auto_infer),
-            subtitle = stringResource(R.string.settings_user_model_auto_infer_desc),
-            checked = enabled, onCheckedChange = onToggle, enabled = controlsEnabled,
-            modifier = Modifier.padding(16.dp),
-        )
     }
 }
 

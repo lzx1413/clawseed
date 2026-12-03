@@ -233,6 +233,13 @@ pub struct MemoryConfig {
     /// Backend type: "sqlite", "none", etc.
     #[serde(default = "default_memory_backend")]
     pub backend: String,
+    /// Configured provider for post-turn learning. None follows the chat provider.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Model used for post-turn learning.
+    /// None uses the active chat model.
+    #[serde(default)]
+    pub model: Option<String>,
     /// Auto-save user messages to memory.
     #[serde(default)]
     pub auto_save: bool,
@@ -448,6 +455,8 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             backend: default_memory_backend(),
+            provider: None,
+            model: None,
             auto_save: false,
             min_relevance_score: default_min_relevance(),
             response_cache_enabled: false,

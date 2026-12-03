@@ -102,6 +102,8 @@ pub struct Agent {
     tool_dispatcher: Box<dyn ToolDispatcher>,
     config: clawseed_config::schema::AgentConfig,
     model_name: String,
+    learning_provider: Option<Arc<dyn Provider>>,
+    memory_model: Option<String>,
     provider_extra: Option<serde_json::Value>,
     temperature: f64,
     workspace_dir: std::path::PathBuf,
@@ -123,6 +125,7 @@ pub struct Agent {
     user_profile_items: Vec<ProfileItem>,
     max_profile_prompt_items: usize,
     user_model_config: clawseed_config::schema::UserModelConfig,
+    explicitly_stored: Vec<String>,
     knowledge_coordinator: Arc<crate::knowledge_coordinator::KnowledgeCoordinator>,
     history: Vec<ConversationMessage>,
     hook_runner: Option<Arc<HookRunner>>,
@@ -533,6 +536,8 @@ impl AgentBuilder {
                 .ok_or_else(|| anyhow::anyhow!("tool_dispatcher is required"))?,
             config: self.config.unwrap_or_default(),
             model_name: self.model_name.unwrap_or_else(|| "<unconfigured>".into()),
+            learning_provider: None,
+            memory_model: None,
             provider_extra: self.provider_extra,
             temperature: self.temperature.unwrap_or(0.7),
             workspace_dir: self
@@ -556,8 +561,9 @@ impl AgentBuilder {
             user_profile_items: Vec::new(),
             max_profile_prompt_items: self.max_profile_prompt_items.unwrap_or(20),
             user_model_config,
+            explicitly_stored: Vec::new(),
             knowledge_coordinator: Arc::new(
-                crate::knowledge_coordinator::KnowledgeCoordinator::new(),
+                crate::knowledge_coordinator::KnowledgeCoordinator::default(),
             ),
             history: Vec::new(),
             hook_runner: self.hook_runner,
@@ -581,26 +587,12 @@ impl Agent {
         AgentBuilder::new()
     }
 
-    /// Build an agent from the full config.
-    pub async fn from_config(config: &clawseed_config::schema::Config) -> anyhow::Result<Self> {
-        Self::from_config_with_registry(config, None).await
-    }
-
-    /// Build an agent from the full config with an optional provider factory registry.
-    ///
-    /// When a custom registry is provided, it is used instead of the default
-    /// built-in registry for provider construction. Useful for Android/embedded
-    /// use cases with minimal provider sets.
-    pub async fn from_config_with_registry(
+    fn configured_provider(
         config: &clawseed_config::schema::Config,
-        provider_factory_registry: Option<
-            Arc<clawseed_providers::factory::ProviderFactoryRegistry>,
-        >,
-    ) -> anyhow::Result<Self> {
+        registry: Option<&clawseed_providers::factory::ProviderFactoryRegistry>,
+    ) -> anyhow::Result<Arc<dyn Provider>> {
         let fallback = config.providers.fallback_provider();
-
-        // Provider — use custom registry if available
-        let provider: Arc<dyn Provider> = if let Some(ref registry) = provider_factory_registry {
+        let provider: Arc<dyn Provider> = if let Some(registry) = registry {
             clawseed_providers::create_resilient_provider_with_registry(
                 registry,
                 config.providers.fallback.as_deref().unwrap_or("openrouter"),
@@ -620,6 +612,29 @@ impl Agent {
             )?
             .into()
         };
+        Ok(provider)
+    }
+
+    /// Build an agent from the full config.
+    pub async fn from_config(config: &clawseed_config::schema::Config) -> anyhow::Result<Self> {
+        Self::from_config_with_registry(config, None).await
+    }
+
+    /// Build an agent from the full config with an optional provider factory registry.
+    ///
+    /// When a custom registry is provided, it is used instead of the default
+    /// built-in registry for provider construction. Useful for Android/embedded
+    /// use cases with minimal provider sets.
+    pub async fn from_config_with_registry(
+        config: &clawseed_config::schema::Config,
+        provider_factory_registry: Option<
+            Arc<clawseed_providers::factory::ProviderFactoryRegistry>,
+        >,
+    ) -> anyhow::Result<Self> {
+        let fallback = config.providers.fallback_provider();
+
+        // Provider — use custom registry if available
+        let provider = Self::configured_provider(config, provider_factory_registry.as_deref())?;
 
         // Memory
         let mem = clawseed_memory::create_memory_with_storage_and_routes(
@@ -648,6 +663,7 @@ impl Agent {
             model_name,
             temperature,
             None,
+            provider_factory_registry.as_deref(),
         )
         .await?;
         if config.user_model.enabled {
@@ -696,6 +712,7 @@ impl Agent {
                 tools,
                 sources: std::collections::HashMap::new(),
             }),
+            None,
         )
         .await
     }
@@ -718,11 +735,13 @@ impl Agent {
             model_name,
             temperature,
             Some(shared_tools),
+            None,
         )
         .await
     }
 
     /// Private: shared assembly logic for both public constructors.
+    #[allow(clippy::too_many_arguments)]
     async fn build_from_config(
         config: &clawseed_config::schema::Config,
         provider: Arc<dyn Provider>,
@@ -731,6 +750,7 @@ impl Agent {
         model_name: String,
         temperature: f64,
         shared_tools: Option<SharedToolBundle>,
+        provider_registry: Option<&clawseed_providers::factory::ProviderFactoryRegistry>,
     ) -> anyhow::Result<Self> {
         // A global memory namespace is a storage isolation boundary, not a
         // session identifier. Persona paths already pass a namespaced wrapper.
@@ -893,7 +913,47 @@ impl Agent {
             .skills_enabled(config.skills.enabled)
             .skills_excluded(config.skills.excluded.clone());
 
-        builder.build()
+        let mut agent = builder.build()?;
+        agent.memory_model = config
+            .memory
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        if let Some(id) = config
+            .memory
+            .provider
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        {
+            let mut learning_config = config.clone();
+            learning_config.providers.fallback = Some(id.to_owned());
+            let learning_provider = learning_config
+                .providers
+                .models
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("Unknown memory provider: {id}"))
+                .and_then(|profile| {
+                    if agent.memory_model.is_none() {
+                        agent.memory_model = profile.model.clone();
+                    }
+                    Self::configured_provider(&learning_config, provider_registry)
+                });
+            match learning_provider {
+                Ok(provider) => {
+                    if config.providers.fallback.as_deref() != Some(id) {
+                        agent.learning_provider = Some(provider);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Profile inference disabled for unavailable memory provider");
+                    agent.user_model_config.auto_infer = false;
+                    agent.auto_save = false;
+                }
+            }
+        }
+        Ok(agent)
     }
 }
 

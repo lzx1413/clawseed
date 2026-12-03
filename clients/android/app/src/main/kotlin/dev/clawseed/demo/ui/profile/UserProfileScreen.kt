@@ -62,6 +62,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.clawseed.demo.ui.settings.MemorySettingsDialog
 import dev.clawseed.sdk.core.model.ProfileCategory
 import dev.clawseed.sdk.core.model.ProfileSource
 import dev.clawseed.sdk.core.model.ProfileStatus
@@ -71,11 +74,13 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UserProfileScreen(
+fun MemoryManagementScreen(
     onBack: () -> Unit,
     viewModel: UserProfileViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    if (settingsOpen) MemorySettingsDialog(onDismiss = { settingsOpen = false })
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingDelete by remember { mutableStateOf<(() -> Unit)?>(null) }
     var deleteDescription by remember { mutableStateOf("") }
@@ -180,7 +185,7 @@ fun UserProfileScreen(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.knowledge_title)) },
+                title = { Text(stringResource(R.string.memory_management_title)) },
                 navigationIcon = {
                     ClawSeedIconButton(onClick = onBack) {
                         Icon(
@@ -190,6 +195,9 @@ fun UserProfileScreen(
                     }
                 },
                 actions = {
+                    ClawSeedIconButton(onClick = { settingsOpen = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.memory_settings_title))
+                    }
                     ClawSeedIconButton(
                         onClick = {
                             when (uiState.tab) {

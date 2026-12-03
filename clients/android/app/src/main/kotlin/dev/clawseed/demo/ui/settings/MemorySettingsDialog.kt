@@ -1,0 +1,94 @@
+package dev.clawseed.demo.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.components.ClawSeedButton
+import dev.clawseed.demo.ui.components.ClawSeedFormDialog
+import dev.clawseed.demo.ui.components.ClawSeedTextButton
+import dev.clawseed.demo.ui.components.ProviderModelSelector
+import dev.clawseed.demo.ui.components.SettingsSwitchRow
+import dev.clawseed.sdk.android.ClawSeedAndroid
+import dev.clawseed.sdk.core.model.ProviderInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.tomlj.Toml
+
+@Composable
+internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsViewModel = viewModel()) {
+    val state by viewModel.uiState.collectAsState()
+    val config = remember(state.configToml) { Toml.parse(state.configToml) }
+    val ready = state.configToml.isNotBlank() && !config.hasErrors()
+    var autoSave by rememberSaveable(state.configToml) { mutableStateOf(config.getBoolean("memory.auto_save") == true) }
+    var infer by rememberSaveable(state.configToml) { mutableStateOf(state.userModelAutoInfer) }
+    var provider by rememberSaveable(state.configToml) { mutableStateOf(config.getString("memory.provider").orEmpty()) }
+    var model by rememberSaveable(state.configToml) { mutableStateOf(config.getString("memory.model").orEmpty()) }
+    val profiles = remember(config) {
+        val table = config.getTable("providers.models")
+        table?.keySet().orEmpty().map { id ->
+            val profile = table?.getTable(listOf(id))
+            ProviderInfo(id = id, name = profile?.getString("name").orEmpty(),
+                model = profile?.getString("model"), models = profile?.getArray("models")?.toList()?.filterIsInstance<String>().orEmpty())
+        }
+    }
+    val followChat = ProviderInfo(name = stringResource(R.string.memory_follow_chat))
+    var catalogs by remember { mutableStateOf(emptyMap<String, List<String>>()) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    ClawSeedFormDialog(
+        title = { Text(stringResource(R.string.memory_settings_title)) },
+        onDismissRequest = { if (!state.isSaving) onDismiss() },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (state.isLoading) CircularProgressIndicator()
+                if (ready) {
+                    SettingsSwitchRow(stringResource(R.string.settings_user_model_auto_infer), infer, { infer = it },
+                        subtitle = stringResource(R.string.settings_user_model_auto_infer_desc))
+                    SettingsSwitchRow(stringResource(R.string.memory_auto_save), autoSave, { autoSave = it },
+                        subtitle = stringResource(R.string.memory_auto_save_desc))
+                    ProviderModelSelector(
+                        providerId = provider, modelName = model,
+                        availableProviders = listOf(followChat) + profiles.map { it.copy(models = catalogs[it.id] ?: it.models) },
+                        availableModels = emptyList(), isFetchingModels = fetching,
+                        onProvider = { provider = it.id; model = it.model.orEmpty(); fetchError = null },
+                        onModelEdit = { model = it }, onModelSelect = { model = it },
+                        onFetchModels = {
+                            val id = provider
+                            fetching = true
+                            scope.launch {
+                                try {
+                                    val models = ClawSeedAndroid.gatewayClient().models(id).getOrThrow()
+                                    catalogs = catalogs + (id to models)
+                                    fetchError = null
+                                } catch (error: Exception) {
+                                    if (error is CancellationException) throw error
+                                    fetchError = error.message
+                                } finally {
+                                    fetching = false
+                                }
+                            }
+                        },
+                    )
+                }
+                (state.saveErrorMessage ?: fetchError ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            ClawSeedButton(enabled = ready && !state.isSaving, onClick = {
+                viewModel.saveMemorySettings(infer, autoSave, provider, model, onDismiss)
+            }) { Text(stringResource(R.string.common_save)) }
+        },
+        dismissButton = {
+            ClawSeedTextButton(enabled = !state.isSaving, onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
+}

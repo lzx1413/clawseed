@@ -96,22 +96,37 @@ impl Provider for VisionMockProvider {
 
 #[async_trait]
 impl Provider for ProfileInferenceProvider {
+    async fn background_chat(
+        &self,
+        _request: ChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        _limits: clawseed_api::provider::BackgroundLimits,
+    ) -> Result<ChatResponse> {
+        Ok(response(
+            &self.chat_with_system(None, "", model, temperature).await?,
+            Default::default(),
+        ))
+    }
+
     async fn chat_with_system(
         &self,
         _system_prompt: Option<&str>,
         _message: &str,
-        _model: &str,
+        model: &str,
         _temperature: Option<f64>,
     ) -> Result<String> {
+        assert_eq!(model, "learning-model");
         Ok(r#"{"items":[{"key":"preference.response_style","value":"concise","category":"preference","confidence":0.95,"expires_in_days":null}]}"#.into())
     }
 
     async fn chat(
         &self,
         _request: ChatRequest<'_>,
-        _model: &str,
+        model: &str,
         _temperature: Option<f64>,
     ) -> Result<ChatResponse> {
+        assert_eq!(model, "chat-model");
         Ok(ChatResponse {
             text: Some("Understood.".into()),
             tool_calls: vec![],
@@ -124,6 +139,19 @@ impl Provider for ProfileInferenceProvider {
 
 #[async_trait]
 impl Provider for CountingInferenceProvider {
+    async fn background_chat(
+        &self,
+        _request: ChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        _limits: clawseed_api::provider::BackgroundLimits,
+    ) -> Result<ChatResponse> {
+        Ok(response(
+            &self.chat_with_system(None, "", model, temperature).await?,
+            Default::default(),
+        ))
+    }
+
     async fn chat_with_system(
         &self,
         _system_prompt: Option<&str>,
@@ -241,7 +269,7 @@ async fn turn_without_tools_returns_text() {
     assert_eq!(response, "hello");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completed_turn_schedules_profile_inference() {
     let dir = tempfile::tempdir().unwrap();
     let store =
@@ -253,6 +281,7 @@ async fn completed_turn_schedules_profile_inference() {
     };
     let mut agent = Agent::builder()
         .provider(Box::new(ProfileInferenceProvider))
+        .model_name("chat-model".into())
         .tools(vec![Box::new(MockTool)])
         .memory(make_memory())
         .observer(observer)
@@ -268,19 +297,19 @@ async fn completed_turn_schedules_profile_inference() {
         .build()
         .expect("agent builder should succeed");
 
+    agent.memory_model = Some("learning-model".into());
     assert_eq!(
         agent.turn("Please keep responses concise.").await.unwrap(),
         "Understood."
     );
 
-    let mut profile = store.load("owner").await.unwrap();
-    for _ in 0..50 {
-        if !profile.items.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        profile = store.load("owner").await.unwrap();
-    }
+    tokio::time::advance(std::time::Duration::from_secs(179)).await;
+    assert!(store.load("owner").await.unwrap().items.is_empty());
+    agent.turn("Thanks.").await.unwrap();
+    tokio::time::advance(std::time::Duration::from_secs(179)).await;
+    assert!(store.load("owner").await.unwrap().items.is_empty());
+    agent.shutdown_learning().await;
+    let profile = store.load("owner").await.unwrap();
     assert_eq!(profile.items.len(), 1);
     assert_eq!(profile.items[0].key, "preference.response_style");
 }
@@ -328,7 +357,7 @@ fn learning_test_agent(
     (agent, calls, dir)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn standard_and_streamed_turn_each_schedule_learning_once() {
     for streamed in [false, true] {
         let (mut agent, calls, _dir) =
@@ -380,7 +409,7 @@ async fn failed_and_cancelled_turns_do_not_schedule_learning() {
     assert_eq!(cancelled_calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn truncated_turn_returns_without_automatic_continuation() {
     use clawseed_api::provider::StopReason;
 

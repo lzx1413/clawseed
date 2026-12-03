@@ -14,7 +14,7 @@ import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.ui.chat.ChatScreen
 import dev.clawseed.demo.ui.persona.PersonaManagerScreen
-import dev.clawseed.demo.ui.profile.UserProfileScreen
+import dev.clawseed.demo.ui.profile.MemoryManagementScreen
 import dev.clawseed.demo.ui.scheduled.ScheduledTasksScreen
 import dev.clawseed.demo.ui.settings.AboutScreen
 import dev.clawseed.demo.ui.settings.SettingsScreen
@@ -27,7 +27,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val SCHEDULED_TASKS = "scheduled_tasks"
     const val PERSONAS = "personas"
-    const val USER_PROFILE = "user_profile"
+    const val MEMORY_MANAGEMENT = "user_profile" // Preserve saved navigation stacks across upgrades.
     const val SKILL_MANAGEMENT = "skill_management"
     const val TOOL_MANAGEMENT = "tool_management"
     const val PERSONA_NAME_ARG = "name"
@@ -79,7 +79,6 @@ fun ClawseedNavHost(
         composable(Routes.SETTINGS) {
             AppPageBackdrop { SettingsScreen(
                 onBack = { navController.popBackStack() },
-                onManageUserProfile = { navController.navigate(Routes.USER_PROFILE) },
                 onManageSkills = { navController.navigate(Routes.SKILL_MANAGEMENT) },
                 onManageTools = { navController.navigate(Routes.TOOL_MANAGEMENT) },
                 localStore = localStore,
@@ -91,8 +90,8 @@ fun ClawseedNavHost(
         composable(Routes.TOOL_MANAGEMENT) {
             AppPageBackdrop { ToolManagementScreen(onBack = { navController.popBackStack() }) }
         }
-        composable(Routes.USER_PROFILE) {
-            AppPageBackdrop { UserProfileScreen(onBack = { navController.popBackStack() }) }
+        composable(Routes.MEMORY_MANAGEMENT) {
+            AppPageBackdrop { MemoryManagementScreen(onBack = { navController.popBackStack() }) }
         }
         composable(Routes.SCHEDULED_TASKS) {
             AppPageBackdrop { ScheduledTasksScreen(

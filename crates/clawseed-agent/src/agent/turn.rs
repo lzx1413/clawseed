@@ -177,9 +177,25 @@ impl Agent {
         }
     }
 
+    fn record_explicit_writes(
+        &mut self,
+        calls: &[ParsedToolCall],
+        results: &[ToolExecutionResult],
+    ) {
+        for (call, result) in calls.iter().zip(results) {
+            if result.success
+                && call.name == "memory_store"
+                && let Some(content) = call.arguments.get("content").and_then(|s| s.as_str())
+            {
+                self.explicitly_stored.push(content.to_owned());
+            }
+        }
+    }
+
     /// Execute tool calls, handle skill activations, format results, and append to history.
     async fn process_tool_calls(&mut self, calls: &[ParsedToolCall]) -> Vec<ToolExecutionResult> {
         let mut results = self.execute_tools(calls).await;
+        self.record_explicit_writes(calls, &results);
         self.handle_skill_tool_results(calls, &mut results);
         self.handle_skill_create_results(calls, &mut results);
         let formatted = self.tool_dispatcher.format_results(&results);
@@ -190,6 +206,7 @@ impl Agent {
 
     /// Execute a single agent turn: send message, dispatch tools, return final text.
     pub async fn turn(&mut self, user_message: &str) -> Result<String> {
+        let generation = self.begin_learning_turn().await;
         self.current_turn_attachments.clear();
         if self.refresh_user_profile().await && !self.history.is_empty() {
             self.rebuild_system_prompt()?;
@@ -264,7 +281,8 @@ impl Agent {
                     )));
                 self.trim_history();
 
-                self.complete_turn(user_message, &final_text);
+                self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
+                    .await;
                 return Ok(final_text);
             }
 
@@ -329,6 +347,7 @@ impl Agent {
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
     ) -> Result<String> {
+        let generation = self.begin_learning_turn().await;
         clawseed_api::file_attachment::validate_files(&files)?;
         let turn_started = std::time::Instant::now();
         let mut metrics = super::metrics::TurnMetrics::default();
@@ -563,7 +582,6 @@ impl Agent {
                 }
             } else {
                 // Fall back to non-streaming
-                let tool_specs = self.tool_registry.tool_specs();
                 let chat_result = self.provider.chat(
                     ChatRequest {
                         messages: &messages,
@@ -637,7 +655,8 @@ impl Agent {
                         .send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
                         .await;
                 }
-                self.complete_turn(user_message, &final_text);
+                self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
+                    .await;
                 return Ok(final_text);
             }
 
@@ -666,6 +685,7 @@ impl Agent {
             }
 
             let mut results = self.execute_tools(&calls).await;
+            self.record_explicit_writes(&calls, &results);
 
             // Handle skill activations BEFORE emitting events or formatting to history.
             self.handle_skill_tool_results(&calls, &mut results);

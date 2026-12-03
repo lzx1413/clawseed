@@ -102,9 +102,6 @@ internal fun ModelAndChatGroup(state: SettingsUiState, onOpen: (Int) -> Unit) {
         Entry(R.string.settings_context_compaction_title, Icons.Default.List, tint,
             if (state.contextCompactionEnabled) formatTokenCount(trigger) else stringResource(R.string.settings_context_compaction_disabled)
         ) { onOpen(R.string.settings_context_compaction_title) }
-        Entry(R.string.settings_user_model, Icons.Default.Person, tint, stringResource(
-            if (state.userModelAutoInfer) R.string.settings_user_model_enabled else R.string.settings_user_model_disabled
-        )) { onOpen(R.string.settings_user_model) }
     }
 }
 

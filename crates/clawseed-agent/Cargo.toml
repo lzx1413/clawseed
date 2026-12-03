@@ -47,5 +47,5 @@ toml = { workspace = true }
 async-trait = { workspace = true }
 parking_lot = { workspace = true }
 uuid = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 clawseed-memory = { workspace = true }

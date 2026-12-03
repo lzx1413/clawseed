@@ -103,6 +103,10 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.PERSONAS)
                 },
+                onMemoryManagement = {
+                    scope.launch { drawerState.close() }
+                    navController.navigate(Routes.MEMORY_MANAGEMENT)
+                },
                 isDrawerOpen = drawerState.isOpen,
                 refreshKey = refreshKey,
             )

@@ -7,7 +7,7 @@
 当前闭环如下：
 
 ```text
-Android Profile
+Android 抽屉 → 记忆管理 → 知识图谱
   → Gateway /api/users/me/knowledge
   → Evidence + Entity + completed Outbox row
   → search / evidence / relate / relations / stats
@@ -39,9 +39,19 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 
 所有写操作使用 `operation_id` 幂等。关系写入检查两个端点和 Evidence 是否在同一可写范围内。实体和关系删除继续使用现有版本校验和 tombstone 记录。
 
+### 手机验证对话学习
+
+1. 打开抽屉中与“分身”并列的“记忆管理”，点击右上角齿轮，开启“从对话中学习”和“保存对话记忆”。
+2. 选择已配置的服务商与模型，保存后重新打开齿轮检查回显。选择“跟随对话”并留空模型可恢复默认。
+3. 发送“请记住 Atlas 使用 SQLite”，检查工具执行成功后“记忆”中已出现该事实。
+4. 再发送“以后叫我小林。我们决定 Atlas 发布代号为杉木七号”。回复完成后保持 Gateway 运行，静默 3 分钟，等模型返回后刷新“关于我”和“记忆”，分别检查称呼和完整代号。
+5. 在同一分身新开对话询问 Atlas 发布代号。回到原会话继续聊天，检查消息列表里只有正常对话。
+
+两个开关分别控制写入内容，共用一次后台模型请求。缓存策略与本地实测见[记忆生成流程](../zh/modules/memory-flow.md)。
+
 ### 手机验收路径
 
-1. 启动本机 Gateway 并打开 Android Profile 页的知识图谱区域。
+1. 启动本机 Gateway 并从抽屉进入“记忆管理 → 知识图谱”。
 2. 输入项目标题和正文，点击保存。
 3. 确认实体列表和统计中的实体、关系数量变化。
 4. 使用搜索框检索标题，打开实体查看 Evidence 摘录。
@@ -55,7 +65,7 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 - Profile 继续保存用户属性、偏好和约束。
 - Memory 继续保存跨会话事实、决策、任务结果以及现有 `auto_save` 产生的记忆。
 - Knowledge 只保存需要实体和关系检索的手动项目知识。
-- 会话自动保存仍走 `KnowledgeCoordinator`、Profile 推断和 Memory consolidation，不复制一份知识 Evidence。
+- 会话自动保存仍走 `KnowledgeCoordinator`、画像校验和 Core 记忆写入，不复制一份知识 Evidence。
 - `NoneMemory`、namespace 隔离、现有 SQLite 导出和清理逻辑保持原有入口。
 
 ## 明确暂缓的内容

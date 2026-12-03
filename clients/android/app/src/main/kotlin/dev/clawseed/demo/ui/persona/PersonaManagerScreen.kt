@@ -1,5 +1,6 @@
 package dev.clawseed.demo.ui.persona
 
+import dev.clawseed.demo.ui.components.ProviderModelSelector
 import dev.clawseed.demo.ui.settings.groupBySource
 import dev.clawseed.demo.ui.components.ClawSeedSectionHeader
 import androidx.compose.ui.semantics.contentDescription
@@ -683,8 +684,6 @@ private fun PersonaEditor(
     onSave: () -> Unit,
     onChoice: ((PersonaDraft) -> PersonaDraft) -> Unit,
 ) {
-    var modelExpanded by remember { mutableStateOf(false) }
-    var providerExpanded by remember { mutableStateOf(false) }
     var soulExpanded by remember { mutableStateOf(false) }
     var toolsExpanded by remember { mutableStateOf(false) }
     var skillsExpanded by remember { mutableStateOf(false) }
@@ -739,86 +738,15 @@ private fun PersonaEditor(
         }
         item {
             PersonaSection(title = stringResource(R.string.persona_llm_section)) {
-                ExposedDropdownMenuBox(
-                    expanded = providerExpanded,
-                    onExpandedChange = { providerExpanded = it },
-                ) {
-                    ClawSeedTextField(
-                        value = availableProviders.firstOrNull { it.id == draft.provider }?.name
-                            ?.ifBlank { draft.provider } ?: draft.provider,
-                        onValueChange = {},
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                        readOnly = true,
-                        singleLine = true,
-                        label = { Text("Provider") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerExpanded) },
-                    )
-                    ClawSeedGlassExposedDropdownMenu(
-                        expanded = providerExpanded,
-                        onDismissRequest = { providerExpanded = false },
-                    ) {
-                        availableProviders.forEach { provider ->
-                            DropdownMenuItem(
-                                text = { Text(provider.name.ifBlank { provider.id }) },
-                                onClick = {
-                                    onChoice { it.copy(
-                                        provider = provider.id,
-                                        model = provider.models.firstOrNull() ?: provider.model.orEmpty(),
-                                        vision = "auto",
-                                    ) }
-                                    providerExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ExposedDropdownMenuBox(
-                        expanded = modelExpanded,
-                        onExpandedChange = { modelExpanded = it },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        ClawSeedTextField(
-                            value = draft.model,
-                            onValueChange = { onDraftChange(draft.copy(model = it, vision = "auto")) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
-                            singleLine = true,
-                            label = { Text(stringResource(R.string.persona_model_label)) },
-                            placeholder = { Text(stringResource(R.string.persona_model_placeholder)) },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelExpanded) },
-                        )
-                        ClawSeedGlassExposedDropdownMenu(
-                            expanded = modelExpanded,
-                            onDismissRequest = { modelExpanded = false },
-                        ) {
-                            val providerModels = availableProviders
-                                .firstOrNull { it.id == draft.provider }
-                                ?.models
-                                ?.ifEmpty { listOfNotNull(availableProviders.firstOrNull { it.id == draft.provider }?.model) }
-                                ?: availableModels
-                            providerModels.forEach { model ->
-                                DropdownMenuItem(
-                                    text = { Text(model, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    onClick = {
-                                        onChoice { it.copy(model = model, vision = "auto") }
-                                        modelExpanded = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    ClawSeedIconButton(onClick = onFetchModels, enabled = draft.provider.isNotBlank() && !isFetchingModels) {
-                        if (isFetchingModels) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
-                        }
-                    }
-                }
+                ProviderModelSelector(
+                    providerId = draft.provider, modelName = draft.model,
+                    availableProviders = availableProviders, availableModels = availableModels,
+                    isFetchingModels = isFetchingModels, onFetchModels = onFetchModels,
+                    onProvider = { provider -> onChoice { it.copy(provider = provider.id,
+                        model = provider.models.firstOrNull() ?: provider.model.orEmpty(), vision = "auto") } },
+                    onModelEdit = { onDraftChange(draft.copy(model = it, vision = "auto")) },
+                    onModelSelect = { model -> onChoice { it.copy(model = model, vision = "auto") } },
+                )
                 dev.clawseed.demo.ui.components.VisionModeSelector(
                     value = draft.vision,
                     onChange = { value -> onChoice { it.copy(vision = value) } },

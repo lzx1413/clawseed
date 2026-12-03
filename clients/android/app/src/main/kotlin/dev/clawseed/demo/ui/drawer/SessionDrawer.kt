@@ -89,6 +89,7 @@ fun SessionDrawer(
     onAbout: () -> Unit,
     onScheduledTasks: () -> Unit = {},
     onPersonas: () -> Unit = {},
+    onMemoryManagement: () -> Unit = {},
     isDrawerOpen: Boolean = false,
     refreshKey: Int = 0,
     viewModel: SessionsViewModel = viewModel(),
@@ -382,6 +383,13 @@ fun SessionDrawer(
                 selected = false,
                 onClick = onPersonas,
                 icon = { Icon(Icons.Default.Person, contentDescription = null) },
+            )
+
+            ClawSeedNavigationRow(
+                label = { Text(stringResource(R.string.memory_management_title)) },
+                selected = false,
+                onClick = onMemoryManagement,
+                icon = { Icon(Icons.Default.Star, contentDescription = null) },
             )
 
             ClawSeedNavigationRow(

@@ -435,7 +435,7 @@ The settings UI includes a dedicated Soul editor that reads and writes workspace
 
 ## Profile and Memory Management
 
-Settings opens a unified "What the assistant remembers" screen with About me and Memory tabs. About me supports category, inferred-source, and rejected-status filters; multi-select delete/reject; delete-all-inferred; expiring change previews; conflict refresh; and one-tap undo after apply. Pending plan identity is retained across activity recreation, but a plan is never applied automatically. Memory entries show category and namespace so persona scope remains visible.
+Open Memory Management next to Personas in the drawer to view About Me, Memory, and Knowledge Graph. The settings button opens the learning controls and the same provider and model selector used by Personas. Leaving the overrides empty follows the current chat. About me supports category, inferred-source, and rejected-status filters; multi-select delete/reject; delete-all-inferred; expiring change previews; conflict refresh; and one-tap undo after apply. Pending plan identity is retained across activity recreation, but a plan is never applied automatically. Memory entries show category and namespace so persona scope remains visible.
 
 Profile tool results in chat use the same structured preview and action controls instead of parsing model text. Destructive operations require confirmation.
 

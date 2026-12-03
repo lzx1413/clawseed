@@ -184,6 +184,13 @@ impl ChatResponse {
     }
 }
 
+/// Hard limits for a single background completion, enforced on the final wire payload.
+#[derive(Debug, Clone, Copy)]
+pub struct BackgroundLimits {
+    pub request_bytes: usize,
+    pub output_tokens: u32,
+}
+
 /// Request payload for provider chat calls.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatRequest<'a> {
@@ -469,6 +476,16 @@ pub trait Provider: Send + Sync {
             .await
     }
 
+    async fn background_chat(
+        &self,
+        _request: ChatRequest<'_>,
+        _model: &str,
+        _temperature: Option<f64>,
+        _limits: BackgroundLimits,
+    ) -> anyhow::Result<ChatResponse> {
+        anyhow::bail!("Provider does not support bounded single-attempt background requests")
+    }
+
     async fn chat(
         &self,
         request: ChatRequest<'_>,
@@ -685,6 +702,18 @@ impl<T: Provider + ?Sized> Provider for Arc<T> {
     ) -> anyhow::Result<String> {
         self.as_ref()
             .chat_with_history(messages, model, temperature)
+            .await
+    }
+
+    async fn background_chat(
+        &self,
+        request: ChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: BackgroundLimits,
+    ) -> anyhow::Result<ChatResponse> {
+        self.as_ref()
+            .background_chat(request, model, temperature, limits)
             .await
     }
 

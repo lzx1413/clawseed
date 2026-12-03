@@ -12,11 +12,11 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 `memory.namespace` selects the global agent's memory namespace. A persona's `agents.<name>.memory_namespace` overrides it for that persona. Neither setting is a session ID.
 
-`memory.auto_save` continues to consolidate turns selected by the knowledge router. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
+`memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
 
 ## Knowledge Graph Boundary
 
-The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation flow. The graph does not duplicate conversational Evidence or run an independent lease worker.
+The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the session idle coordinator, profile validation, and Core memory store. The graph does not duplicate conversational Evidence or run an independent lease worker.
 
 Knowledge backup and cross-device transfer reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool`. Do not add a second backup protocol for Knowledge.
 
@@ -171,7 +171,7 @@ Priority order:
 
 ### consolidation.rs — Memory Consolidation
 
-Heuristic two-phase extraction that runs after each agent turn (no LLM call):
+The legacy consolidation helpers implement two heuristic stages. Active chat sessions use the idle summary flow described above.
 
 1. **Daily history** — Creates timestamped Daily entries from conversation context. Key format: `daily_{date}_{uuid}`. Content truncated to 50 chars at word boundaries.
 2. **Core promotion** — Promotes high-importance content to Core memory when importance ≥ **0.8** (`CORE_PROMOTION_THRESHOLD`) and content length ≥ 10 characters. Calls conflict detection before storing — conflicts are resolved via supersession marking.

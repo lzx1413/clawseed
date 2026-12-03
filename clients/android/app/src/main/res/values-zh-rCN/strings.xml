@@ -347,14 +347,13 @@
     <string name="settings_save_memory_config">保存记忆配置</string>
     <string name="settings_embedding_local_hint">首次使用将下载约 80MB 模型文件，之后缓存到本地</string>
 
-    <string name="settings_user_model">用户建模</string>
-    <string name="settings_user_model_enabled">已启用</string>
-    <string name="settings_user_model_disabled">已关闭</string>
     <string name="settings_user_model_auto_infer">从对话中学习</string>
-    <string name="settings_user_model_auto_infer_desc">在成功回复后保存稳定偏好；系统会过滤敏感数据，并保留用户手动设置的画像。</string>
-    <string name="settings_save_user_model">保存用户建模设置</string>
-    <string name="settings_user_model_config_unavailable">Gateway 配置成功加载后才能修改用户建模设置。</string>
-    <string name="settings_manage_user_profile">助手记得什么</string>
+    <string name="settings_user_model_auto_infer_desc">回复后静默 3 分钟，提取称呼和长期偏好，优先保留手动设置的画像。</string>
+    <string name="memory_management_title">记忆管理</string>
+    <string name="memory_settings_title">记忆设置</string>
+    <string name="memory_auto_save">保存对话记忆</string>
+    <string name="memory_auto_save_desc">回复后静默 3 分钟，总结项目决策和长期事实，供后续对话召回。</string>
+    <string name="memory_follow_chat">跟随对话</string>
 
     <!-- ========== User Profile ========== -->
     <string name="profile_title">我的用户画像</string>
@@ -388,9 +387,8 @@
     <string name="profile_status_active">生效中</string>
     <string name="profile_status_superseded">已替代</string>
     <string name="profile_status_rejected">已拒绝</string>
-    <string name="knowledge_title">助手记得什么</string>
     <string name="knowledge_about_me">关于我</string>
-    <string name="knowledge_memory">经历与知识</string>
+    <string name="knowledge_memory">记忆</string>
     <string name="knowledge_graph">知识图谱</string>
     <string name="knowledge_capture">记录知识</string>
     <string name="knowledge_entity_title">实体名称</string>

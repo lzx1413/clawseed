@@ -11,6 +11,130 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream};
 
 impl OpenAiCompatibleProvider {
+    async fn chat_once(
+        &self,
+        request: ProviderChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: Option<clawseed_api::provider::BackgroundLimits>,
+    ) -> anyhow::Result<ProviderChatResponse> {
+        let temperature = temperature.unwrap_or(self.default_temperature());
+        let credential = self.credential.as_deref();
+
+        let prepared = multimodal::prepare_image_attachments(
+            request.messages,
+            self.supports_image_attachments(model),
+        )?;
+        let merge = self.effective_merge_system(model);
+        let tools = Self::convert_tool_specs(request.tools);
+        let effective_messages = Self::flatten_system_messages(&prepared, merge);
+        let effective_messages = self.strip_native_tool_messages(&effective_messages);
+        let native_request = NativeChatRequest {
+            model: model.to_string(),
+            messages: Self::convert_messages_for_native(&effective_messages, !merge),
+            temperature,
+            stream: Some(false),
+            reasoning_effort: self.reasoning_effort_for_model(model),
+            tool_stream: self
+                .tool_stream_for_tools(tools.as_ref().is_some_and(|tools| !tools.is_empty())),
+            tool_choice: tools.as_ref().map(|_| "auto".to_string()),
+            tools,
+            max_tokens: self.max_tokens,
+        };
+
+        let mut payload = self.checked_payload(&native_request, request.provider_extra)?;
+        if let Some(limits) = limits {
+            payload["max_tokens"] = limits.output_tokens.into();
+            anyhow::ensure!(
+                payload.get("n").is_none_or(|n| n.as_u64() == Some(1))
+                    && payload.get("max_completion_tokens").is_none(),
+                "Conflicting background output limits"
+            );
+            anyhow::ensure!(
+                serde_json::to_vec(&payload)?.len() <= limits.request_bytes,
+                "Background request exceeds cold-input budget"
+            );
+        }
+        let url = self.chat_completions_url();
+        let response = match self
+            .apply_auth_header(self.http_client().post(&url).json(&payload), credential)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(chat_error) => {
+                if limits.is_none() && self.supports_responses_fallback {
+                    let sanitized = crate::sanitize_api_error(&chat_error.to_string());
+                    return self
+                        .chat_response_via_responses(credential, &effective_messages, model)
+                        .await
+                        .map_err(|responses_err| {
+                            anyhow::anyhow!(
+                                "{} native chat transport error: {sanitized} (responses fallback failed: {responses_err})",
+                                self.name
+                            )
+                        });
+                }
+
+                return Err(chat_error.into());
+            }
+        };
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let error = response.text().await?;
+            let sanitized = crate::sanitize_api_error(&error);
+
+            if limits.is_none() && Self::is_native_tool_schema_unsupported(status, &sanitized) {
+                let fallback_messages =
+                    Self::with_prompt_guided_tool_instructions(request.messages, request.tools);
+                let text = self
+                    .chat_with_history(&fallback_messages, model, Some(temperature))
+                    .await?;
+                return Ok(ProviderChatResponse {
+                    text: Some(text),
+                    tool_calls: vec![],
+                    usage: None,
+                    reasoning_content: None,
+                    stop_reason: clawseed_api::provider::StopReason::EndTurn,
+                });
+            }
+
+            if limits.is_none()
+                && status == reqwest::StatusCode::NOT_FOUND
+                && self.supports_responses_fallback
+            {
+                return self
+                    .chat_response_via_responses(credential, &effective_messages, model)
+                    .await
+                    .map_err(|responses_err| {
+                        anyhow::anyhow!(
+                            "{} API error ({status}): {sanitized} (chat completions unavailable; responses fallback failed: {responses_err})",
+                            self.name
+                        )
+                    });
+            }
+
+            anyhow::bail!("{} API error ({status}): {sanitized}", self.name);
+        }
+
+        let native_response: ApiChatResponse = response.json().await?;
+        let usage = native_response.usage.map(|u| TokenUsage {
+            input_tokens: u.prompt_tokens,
+            output_tokens: u.completion_tokens,
+            cached_input_tokens: u.extract_cached_tokens(),
+        });
+        let choice = native_response
+            .choices
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("No response from {}", self.name))?;
+        let finish_reason = choice.finish_reason.clone();
+        let mut result = Self::parse_native_response(choice.message, finish_reason);
+        result.usage = usage;
+        Ok(result)
+    }
+
     fn checked_payload<T: serde::Serialize>(
         &self,
         request: &T,
@@ -801,110 +925,18 @@ impl Provider for OpenAiCompatibleProvider {
         model: &str,
         temperature: Option<f64>,
     ) -> anyhow::Result<ProviderChatResponse> {
-        let temperature = temperature.unwrap_or(self.default_temperature());
-        let credential = self.credential.as_deref();
+        self.chat_once(request, model, temperature, None).await
+    }
 
-        let prepared = multimodal::prepare_image_attachments(
-            request.messages,
-            self.supports_image_attachments(model),
-        )?;
-        let merge = self.effective_merge_system(model);
-        let tools = Self::convert_tool_specs(request.tools);
-        let effective_messages = Self::flatten_system_messages(&prepared, merge);
-        let effective_messages = self.strip_native_tool_messages(&effective_messages);
-        let native_request = NativeChatRequest {
-            model: model.to_string(),
-            messages: Self::convert_messages_for_native(&effective_messages, !merge),
-            temperature,
-            stream: Some(false),
-            reasoning_effort: self.reasoning_effort_for_model(model),
-            tool_stream: self
-                .tool_stream_for_tools(tools.as_ref().is_some_and(|tools| !tools.is_empty())),
-            tool_choice: tools.as_ref().map(|_| "auto".to_string()),
-            tools,
-            max_tokens: self.max_tokens,
-        };
-
-        let url = self.chat_completions_url();
-        let response = match self
-            .apply_auth_header(
-                self.http_client()
-                    .post(&url)
-                    .json(&self.checked_payload(&native_request, request.provider_extra)?),
-                credential,
-            )
-            .send()
+    async fn background_chat(
+        &self,
+        request: ProviderChatRequest<'_>,
+        model: &str,
+        temperature: Option<f64>,
+        limits: clawseed_api::provider::BackgroundLimits,
+    ) -> anyhow::Result<ProviderChatResponse> {
+        self.chat_once(request, model, temperature, Some(limits))
             .await
-        {
-            Ok(response) => response,
-            Err(chat_error) => {
-                if self.supports_responses_fallback {
-                    let sanitized = crate::sanitize_api_error(&chat_error.to_string());
-                    return self
-                        .chat_response_via_responses(credential, &effective_messages, model)
-                        .await
-                        .map_err(|responses_err| {
-                            anyhow::anyhow!(
-                                "{} native chat transport error: {sanitized} (responses fallback failed: {responses_err})",
-                                self.name
-                            )
-                        });
-                }
-
-                return Err(chat_error.into());
-            }
-        };
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let error = response.text().await?;
-            let sanitized = crate::sanitize_api_error(&error);
-
-            if Self::is_native_tool_schema_unsupported(status, &sanitized) {
-                let fallback_messages =
-                    Self::with_prompt_guided_tool_instructions(request.messages, request.tools);
-                let text = self
-                    .chat_with_history(&fallback_messages, model, Some(temperature))
-                    .await?;
-                return Ok(ProviderChatResponse {
-                    text: Some(text),
-                    tool_calls: vec![],
-                    usage: None,
-                    reasoning_content: None,
-                    stop_reason: clawseed_api::provider::StopReason::EndTurn,
-                });
-            }
-
-            if status == reqwest::StatusCode::NOT_FOUND && self.supports_responses_fallback {
-                return self
-                    .chat_response_via_responses(credential, &effective_messages, model)
-                    .await
-                    .map_err(|responses_err| {
-                        anyhow::anyhow!(
-                            "{} API error ({status}): {sanitized} (chat completions unavailable; responses fallback failed: {responses_err})",
-                            self.name
-                        )
-                    });
-            }
-
-            anyhow::bail!("{} API error ({status}): {sanitized}", self.name);
-        }
-
-        let native_response: ApiChatResponse = response.json().await?;
-        let usage = native_response.usage.map(|u| TokenUsage {
-            input_tokens: u.prompt_tokens,
-            output_tokens: u.completion_tokens,
-            cached_input_tokens: u.extract_cached_tokens(),
-        });
-        let choice = native_response
-            .choices
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("No response from {}", self.name))?;
-        let finish_reason = choice.finish_reason.clone();
-        let mut result = Self::parse_native_response(choice.message, finish_reason);
-        result.usage = usage;
-        Ok(result)
     }
 
     fn supports_native_tools(&self) -> bool {
@@ -1282,5 +1314,41 @@ impl Provider for OpenAiCompatibleProvider {
             .send()
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oversized_background_request_fails_before_transport() {
+        let provider = OpenAiCompatibleProvider::new(
+            "test",
+            "http://127.0.0.1:1",
+            None,
+            super::super::AuthStyle::Bearer,
+        );
+        let messages = [ChatMessage::user("synthetic ".repeat(3000))];
+        let error = provider
+            .background_chat(
+                ProviderChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                },
+                "test-model",
+                None,
+                clawseed_api::provider::BackgroundLimits {
+                    request_bytes: 16384,
+                    output_tokens: 512,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("exceeds cold-input budget"),
+            "{error}"
+        );
     }
 }
