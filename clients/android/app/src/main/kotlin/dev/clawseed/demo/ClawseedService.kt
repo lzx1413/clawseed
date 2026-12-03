@@ -43,6 +43,7 @@ import dev.clawseed.demo.datatransfer.webDavRemoteBackupPath
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.embedded.EmbeddedGateway
 import dev.clawseed.sdk.embedded.EmbeddedGatewayConfig
+import dev.clawseed.sdk.embedded.EmbeddingModelDownloader
 import dev.clawseed.sdk.embedded.GatewayState
 import dev.clawseed.sdk.embedded.ProotRuntimeConfig
 import kotlinx.serialization.json.JsonObject
@@ -86,6 +87,7 @@ class ClawseedService : Service() {
             ),
         ),
     )
+    val embeddingModelDownloader = EmbeddingModelDownloader(this)
     val state: StateFlow<GatewayState> = gateway.state
 
     private val readyCallbacks = mutableListOf<() -> Unit>()
@@ -123,6 +125,16 @@ class ClawseedService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Model downloads are owned by Android so they can run before the gateway
+        // has a valid local embedding model to start with.
+        ClawSeedAndroid.setDownloadProgress(embeddingModelDownloader.progress)
+        ClawSeedAndroid.setEmbeddingModelDownloadHandler {
+            embeddingModelDownloader.downloadDefaultModel()
+        }
+        ClawSeedAndroid.setEmbeddingModelAvailabilityChecker {
+            embeddingModelDownloader.isDefaultModelAvailable()
+        }
+        ClawSeedAndroid.setGatewayRestarter { restartGatewayForApp() }
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.svc_notification_starting)))
     }
@@ -162,7 +174,6 @@ class ClawseedService : Service() {
                 try {
                     ScheduledTaskStore(this@ClawseedService).resetInterruptedRuns()
                     // Register flows before starting so they're available during Starting state
-                    ClawSeedAndroid.setDownloadProgress(gateway.downloadProgress)
                     gateway.start()
                     val gwState = gateway.state.value
                     if (gwState is GatewayState.Running) {
@@ -170,7 +181,6 @@ class ClawseedService : Service() {
                             this@ClawseedService,
                             gateway.localConfig(),
                         )
-                        ClawSeedAndroid.setGatewayRestarter { gateway.restart() }
                         startGenerationKeepAlive()
                         isReady = true
                         withContext(Dispatchers.Main) {
@@ -195,6 +205,31 @@ class ClawseedService : Service() {
         }
 
         return if (everStartedInteractively) START_STICKY else START_NOT_STICKY
+    }
+
+    private suspend fun restartGatewayForApp() {
+        gatewayFailed = false
+        gateway.restart()
+        val gwState = gateway.state.value
+        if (gwState !is GatewayState.Running || isReady) return
+
+        ClawSeedAndroid.init(this, gateway.localConfig())
+        isReady = true
+        startGenerationKeepAlive()
+        withContext(Dispatchers.Main) {
+            readyCallbacks.forEach { it() }
+            readyCallbacks.clear()
+        }
+        updateNotification(getString(R.string.svc_notification_running, gwState.port))
+        if (serviceJob?.isActive != true) {
+            serviceJob = scope.launch {
+                try {
+                    taskConsumerLoop()
+                } finally {
+                    serviceJob = null
+                }
+            }
+        }
     }
 
     override fun onDestroy() {

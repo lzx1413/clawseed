@@ -1,35 +1,58 @@
 //! Model download and cache for local ONNX embedding models.
 //!
 //! Models are stored in `{workspace_dir}/models/{model_name}/`.
-//! If missing, they are downloaded from HuggingFace.
+//! If missing, the default INT8 model is downloaded from ModelScope.
 //! ONNX Runtime shared library (`libonnxruntime.so`) is also cached here on desktop,
 //! downloaded from the ort-sys CDN. On Android, the .so is bundled in jniLibs.
 
 use anyhow::Context;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Known model configurations: download URLs and file names.
 struct ModelSpec {
-    /// HuggingFace model repo ID (e.g. "clawseed/gte-multilingual-base-onnx-int8")
-    repo_id: &'static str,
+    /// Remote URL for the ONNX model file.
+    onnx_url: &'static str,
+    /// Remote URL for the tokenizer file.
+    tokenizer_url: &'static str,
     /// ONNX model file name in the repo
     onnx_file: &'static str,
     /// Tokenizer file name in the repo
     tokenizer_file: &'static str,
+    /// Expected ONNX file size, when the source publishes a pinned artifact.
+    onnx_size: Option<u64>,
+    /// Expected ONNX SHA-256, when the source publishes a pinned artifact.
+    onnx_sha256: Option<&'static str>,
+    /// Expected tokenizer file size, when the source publishes a pinned artifact.
+    tokenizer_size: Option<u64>,
+    /// Expected tokenizer SHA-256, when the source publishes a pinned artifact.
+    tokenizer_sha256: Option<&'static str>,
 }
 
 /// Registry of supported local embedding models.
 fn model_spec(model_name: &str) -> Option<ModelSpec> {
     match model_name {
         "gte-multilingual-base" => Some(ModelSpec {
-            repo_id: "clawseed/gte-multilingual-base-onnx-int8",
+            onnx_url: "https://www.modelscope.cn/api/v1/models/onnx-community/gte-multilingual-base/repo?Revision=master&FilePath=onnx%2Fmodel_int8.onnx",
+            tokenizer_url: "https://www.modelscope.cn/api/v1/models/onnx-community/gte-multilingual-base/repo?Revision=master&FilePath=tokenizer.json",
             onnx_file: "model_int8.onnx",
             tokenizer_file: "tokenizer.json",
+            onnx_size: Some(340_318_797),
+            onnx_sha256: Some("ab2bd164ebd8ca9003dc49a981b611e849b5d326f504c8873ba76e07fa6c0082"),
+            tokenizer_size: Some(17_082_734),
+            tokenizer_sha256: Some(
+                "3a56def25aa40facc030ea8b0b87f3688e4b3c39eb8b45d5702b3a1300fe2a20",
+            ),
         }),
         "gte-multilingual-base-full" => Some(ModelSpec {
-            repo_id: "clawseed/gte-multilingual-base-onnx",
+            onnx_url: "https://huggingface.co/clawseed/gte-multilingual-base-onnx/resolve/main/model.onnx",
+            tokenizer_url: "https://huggingface.co/clawseed/gte-multilingual-base-onnx/resolve/main/tokenizer.json",
             onnx_file: "model.onnx",
             tokenizer_file: "tokenizer.json",
+            onnx_size: None,
+            onnx_sha256: None,
+            tokenizer_size: None,
+            tokenizer_sha256: None,
         }),
         _ => None,
     }
@@ -38,7 +61,7 @@ fn model_spec(model_name: &str) -> Option<ModelSpec> {
 /// Ensure model files are available in `model_dir`.
 ///
 /// If the model directory doesn't exist or is missing files, downloads them
-/// from HuggingFace. Returns the model directory path on success.
+/// from the model's configured source. Returns the model directory path on success.
 pub async fn ensure_model_available(model_name: &str, model_dir: &Path) -> anyhow::Result<PathBuf> {
     let spec = model_spec(model_name).with_context(|| {
         format!("Unknown local embedding model '{model_name}'. Supported: gte-multilingual-base, gte-multilingual-base-full")
@@ -47,7 +70,12 @@ pub async fn ensure_model_available(model_name: &str, model_dir: &Path) -> anyho
     let onnx_path = model_dir.join(spec.onnx_file);
     let tokenizer_path = model_dir.join(spec.tokenizer_file);
 
-    if onnx_path.exists() && tokenizer_path.exists() {
+    let onnx_ready = verify_file(&onnx_path, spec.onnx_size, spec.onnx_sha256)
+        .with_context(|| format!("Failed to verify {}", onnx_path.display()))?;
+    let tokenizer_ready = verify_file(&tokenizer_path, spec.tokenizer_size, spec.tokenizer_sha256)
+        .with_context(|| format!("Failed to verify {}", tokenizer_path.display()))?;
+
+    if onnx_ready && tokenizer_ready {
         tracing::info!(
             "Local embedding model already available at {}",
             model_dir.display()
@@ -55,45 +83,56 @@ pub async fn ensure_model_available(model_name: &str, model_dir: &Path) -> anyho
         return Ok(model_dir.to_path_buf());
     }
 
-    // Create model directory
-    std::fs::create_dir_all(model_dir)?;
-
-    tracing::info!(
-        "Downloading local embedding model '{}' to {}",
-        model_name,
+    #[cfg(target_os = "android")]
+    anyhow::bail!(
+        "Local embedding model is missing or invalid at {}. Download it from the Android app's memory settings.",
         model_dir.display()
     );
 
-    let client = clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
-        "model-download",
-        300, // 5 min timeout for large model downloads
-        30,
-    );
+    #[cfg(not(target_os = "android"))]
+    {
+        // Create model directory
+        std::fs::create_dir_all(model_dir)?;
 
-    let base_url = format!("https://huggingface.co/{}/resolve/main", spec.repo_id);
+        tracing::info!(
+            "Downloading local embedding model '{}' to {}",
+            model_name,
+            model_dir.display()
+        );
 
-    // Download ONNX model
-    download_file(
-        &client,
-        &format!("{}/{}", base_url, spec.onnx_file),
-        &onnx_path,
-    )
-    .await?;
+        let client = clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
+            "model-download",
+            300, // 5 min timeout for large model downloads
+            30,
+        );
 
-    // Download tokenizer
-    download_file(
-        &client,
-        &format!("{}/{}", base_url, spec.tokenizer_file),
-        &tokenizer_path,
-    )
-    .await?;
+        // Download ONNX model
+        download_file(
+            &client,
+            spec.onnx_url,
+            &onnx_path,
+            spec.onnx_size,
+            spec.onnx_sha256,
+        )
+        .await?;
 
-    tracing::info!(
-        "Local embedding model downloaded successfully ({} bytes)",
-        onnx_path.metadata().map(|m| m.len()).unwrap_or(0)
-    );
+        // Download tokenizer
+        download_file(
+            &client,
+            spec.tokenizer_url,
+            &tokenizer_path,
+            spec.tokenizer_size,
+            spec.tokenizer_sha256,
+        )
+        .await?;
 
-    Ok(model_dir.to_path_buf())
+        tracing::info!(
+            "Local embedding model downloaded successfully ({} bytes)",
+            onnx_path.metadata().map(|m| m.len()).unwrap_or(0)
+        );
+
+        Ok(model_dir.to_path_buf())
+    }
 }
 
 /// Platform-specific ONNX Runtime download URL from ort-sys CDN.
@@ -201,7 +240,63 @@ fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
     None
 }
 
-async fn download_file(client: &reqwest::Client, url: &str, dest: &Path) -> anyhow::Result<()> {
+fn verify_file(
+    path: &Path,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+) -> anyhow::Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+
+    let size = path.metadata()?.len();
+    if expected_size.is_some_and(|expected| expected != size) {
+        tracing::warn!(
+            "Invalid cached model file {}: expected {} bytes, found {}",
+            path.display(),
+            expected_size.unwrap_or_default(),
+            size
+        );
+        return Ok(false);
+    }
+
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_file(path)?;
+        if actual != expected {
+            tracing::warn!(
+                "Invalid cached model file {}: SHA-256 mismatch",
+                path.display()
+            );
+            return Ok(false);
+        }
+    }
+
+    Ok(size > 0)
+}
+
+fn sha256_file(path: &Path) -> anyhow::Result<String> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+async fn download_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+) -> anyhow::Result<()> {
     use futures_util::StreamExt;
     use std::io::Write;
 
@@ -231,7 +326,11 @@ async fn download_file(client: &reqwest::Client, url: &str, dest: &Path) -> anyh
             .unwrap_or_else(|| "-1".to_string())
     );
 
-    let mut file = std::fs::File::create(dest)?;
+    let partial = dest.with_file_name(format!(
+        ".{}.part",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let mut file = std::fs::File::create(&partial)?;
     let mut downloaded: u64 = 0;
     let mut last_reported_percent: u32 = 0;
     let mut stream = resp.bytes_stream();
@@ -282,6 +381,27 @@ async fn download_file(client: &reqwest::Client, url: &str, dest: &Path) -> anyh
         }
     }
 
+    file.sync_all()?;
+
+    let downloaded_size = partial.metadata()?.len();
+    if expected_size.is_some_and(|expected| expected != downloaded_size) {
+        let _ = std::fs::remove_file(&partial);
+        anyhow::bail!(
+            "Downloaded {} has unexpected size: expected {} bytes, found {}",
+            filename,
+            expected_size.unwrap_or_default(),
+            downloaded_size
+        );
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_file(&partial)?;
+        if actual != expected {
+            let _ = std::fs::remove_file(&partial);
+            anyhow::bail!("Downloaded {} failed SHA-256 verification", filename);
+        }
+    }
+
+    std::fs::rename(&partial, dest)?;
     tracing::info!("EMBEDDING_DOWNLOAD_COMPLETE:{}:{}", filename, downloaded);
 
     Ok(())

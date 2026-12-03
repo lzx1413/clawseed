@@ -7,7 +7,7 @@ data class EmbeddedGatewayConfig(
     /** Executable file name expected inside `nativeLibraryDir`. */
     val binaryName: String = "libclawseed.so",
     /** Maximum time to wait for the health endpoint to come up.
-     *  300s allows for model download on first startup with local embedding (~80MB). */
+     *  300s allows for model download on first startup with local embedding (~340MB). */
     val healthCheckTimeoutMs: Long = 300_000,
     /** Delay between health checks while starting the process. */
     val healthCheckIntervalMs: Long = 500,

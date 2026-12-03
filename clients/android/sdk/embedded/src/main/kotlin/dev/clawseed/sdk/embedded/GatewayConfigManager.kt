@@ -23,6 +23,18 @@ class GatewayConfigManager(private val context: Context) {
             var content = configFile.readText()
             var changed = false
 
+            // Older exports could serialize the array-typed api_keys field as a
+            // masked string, which prevents the gateway from parsing the config.
+            val repairedApiKeys = content.replace(
+                Regex("(?m)^(\\s*api_keys\\s*=)\\s*\\\"\\*\\*\\*\\\"\\s*$"),
+                "$1 []",
+            )
+            if (repairedApiKeys != content) {
+                content = repairedApiKeys
+                changed = true
+                Log.i(TAG, "Repaired masked api_keys configuration")
+            }
+
             if (!content.contains("workspace_dir")) {
                 content = "workspace_dir = \"${workspaceDir.absolutePath}\"\n$content"
                 changed = true
@@ -130,6 +142,9 @@ class GatewayConfigManager(private val context: Context) {
 
     /** Returns the workspace directory exposed to file tools. */
     fun workspaceDir(): File = File(configDir(), "workspace")
+
+    /** Returns the model directory shared by the Android downloader and gateway. */
+    fun modelDir(modelName: String): File = File(workspaceDir(), "models/$modelName")
 
     /** Returns the skills directory. */
     fun skillsDir(): File = File(workspaceDir(), ".clawseed/skills")

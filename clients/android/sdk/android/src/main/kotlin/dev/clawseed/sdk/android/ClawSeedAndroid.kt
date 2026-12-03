@@ -72,6 +72,27 @@ object ClawSeedAndroid {
     /** Returns the current embedding download progress, or null if no download is active. */
     fun downloadProgress(): StateFlow<EmbeddingDownloadProgress?> = _downloadProgressFlow
 
+    private var _embeddingModelAvailabilityChecker: (() -> Boolean)? = null
+
+    fun setEmbeddingModelAvailabilityChecker(checker: () -> Boolean) {
+        _embeddingModelAvailabilityChecker = checker
+    }
+
+    fun isEmbeddingModelDownloaded(): Boolean = _embeddingModelAvailabilityChecker?.invoke() == true
+
+    private var _embeddingModelDownloader: (suspend () -> Unit)? = null
+
+    /** Registers the Android-owned embedding model download action. */
+    fun setEmbeddingModelDownloadHandler(handler: suspend () -> Unit) {
+        _embeddingModelDownloader = handler
+    }
+
+    /** Downloads the embedding model without involving the Rust gateway. */
+    suspend fun downloadEmbeddingModel() {
+        _embeddingModelDownloader?.invoke()
+            ?: error("Embedding model downloader not registered")
+    }
+
     private var _gatewayRestarter: (suspend () -> Unit)? = null
 
     /** Registers a callback that restarts the embedded gateway process. Called by the hosting service. */

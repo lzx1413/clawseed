@@ -91,6 +91,7 @@ data class SettingsUiState(
     val embeddingDims: String = "",
     val embeddingApiKey: String = "",
     val embeddingApiKeyVisible: Boolean = false,
+    val embeddingModelDownloaded: Boolean = false,
     val downloadProgress: dev.clawseed.sdk.core.model.EmbeddingDownloadProgress? = null,
     val soulContent: String? = null,
     val isRefreshingSkills: Boolean = false,
@@ -277,6 +278,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 embeddingProvider = embeddingProv,
                 embeddingModel = embeddingMod,
                 embeddingDims = embeddingDim,
+                embeddingModelDownloaded = ClawSeedAndroid.isEmbeddingModelDownloaded(),
                 sessionTtlHours = sessionTtl,
                 soulContent = personalityResult.getOrElse { null }?.get("SOUL.md"),
             )
@@ -447,6 +449,50 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 else setValue(config, "[memory]", key, tomlString(value.trim()))
             optional(optional(memory, "provider", provider), "model", model)
         }, applied = { it.copy(userModelAutoInfer = autoInfer) }, onSaved = onSaved)
+    }
+
+    fun downloadEmbeddingModel() {
+        viewModelScope.launch {
+            settingsWrites.withLock {
+                _uiState.value = _uiState.value.copy(
+                    isSaving = true,
+                    error = null,
+                    saveErrorSection = null,
+                    saveErrorMessage = null,
+                )
+                try {
+                    ClawSeedAndroid.downloadEmbeddingModel()
+                    val online = ClawSeedAndroid.isInitialized
+                    val current = if (online) client().config().getOrThrow() else
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            GatewayConfigManager(getApplication()).ensureConfig().readText()
+                        }
+                    val withProvider = setValue(current, "[memory]", "embedding_provider", tomlString("local"))
+                    val updated = setValue(withProvider, "[memory]", "embedding_model", tomlString("gte-multilingual-base"))
+                    if (online) saveThroughGateway(updated).getOrThrow() else saveToLocalConfig(updated)
+                    _uiState.value = _uiState.value.copy(
+                        configToml = updated,
+                        embeddingProvider = "local",
+                        embeddingModel = "gte-multilingual-base",
+                        embeddingDims = "768",
+                        embeddingModelDownloaded = true,
+                        successMessage = getApplication<Application>().getString(R.string.settings_memory_model_downloaded),
+                    )
+                    runCatching { ClawSeedAndroid.restartGateway() }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    _uiState.value = _uiState.value.copy(
+                        saveErrorSection = R.string.settings_memory_download_model,
+                        saveErrorMessage = getApplication<Application>().getString(
+                            R.string.settings_save_failed,
+                            error.message.orEmpty(),
+                        ),
+                    )
+                } finally {
+                    _uiState.value = _uiState.value.copy(isSaving = false)
+                }
+            }
+        }
     }
 
     fun updateSearchEngine(engine: String) {
@@ -669,6 +715,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             embeddingProvider = embeddingProv,
             embeddingModel = embeddingMod,
             embeddingDims = embeddingDim,
+            embeddingModelDownloaded = ClawSeedAndroid.isEmbeddingModelDownloaded(),
             sessionTtlHours = sessionTtl,
         )
     }

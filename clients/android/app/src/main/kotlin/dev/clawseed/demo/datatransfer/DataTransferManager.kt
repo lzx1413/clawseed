@@ -508,8 +508,21 @@ class DataTransferManager(private val context: Context) {
                 }
             }
 
+            // The model is intentionally excluded from backups. Prepare it in the
+            // Android layer before restarting a restored local-embedding gateway.
+            var embeddingModelReady = true
+            if (importedConfig && usesLocalEmbedding()) {
+                try {
+                    ClawSeedAndroid.downloadEmbeddingModel()
+                } catch (e: Exception) {
+                    embeddingModelReady = false
+                    errors.add(context.getString(R.string.data_category_import_failed, "embedding model", e.message ?: ""))
+                    Log.e(TAG, "Embedding model preparation failed during import", e)
+                }
+            }
+
             // Restart gateway if config or personality was imported
-            if (importedConfig || importedPersonalityFiles > 0 || plugins.written > 0) {
+            if (embeddingModelReady && (importedConfig || importedPersonalityFiles > 0 || plugins.written > 0)) {
                 try {
                     ClawSeedAndroid.restartGateway()
                 } catch (e: Exception) {
@@ -538,6 +551,13 @@ class DataTransferManager(private val context: Context) {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    private fun usesLocalEmbedding(): Boolean {
+        val config = configManager.configFile()
+        if (!config.isFile) return false
+        val content = config.readText()
+        return Regex("embedding_provider\\s*=\\s*\"local\"").containsMatchIn(content)
     }
 
     private suspend fun importConfig(tempDir: File): Boolean {
@@ -881,7 +901,7 @@ class DataTransferManager(private val context: Context) {
             val trimmed = line.trimStart()
             if (trimmed.startsWith("api_key") || trimmed.startsWith("tavily_api_key")) {
                 val key = line.substringBefore("=").trim()
-                "$key = \"***\""
+                if (key == "api_keys") "$key = []" else "$key = \"***\""
             } else line
         }.joinToString("\n")
     }

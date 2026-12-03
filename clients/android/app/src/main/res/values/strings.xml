@@ -352,7 +352,9 @@
     <string name="settings_memory_embedding">Vector Search / Embedding</string>
     <string name="settings_memory_model_downloaded">Model download complete, Gateway is starting…</string>
     <string name="settings_save_memory_config">Save Memory Config</string>
-    <string name="settings_embedding_local_hint">First use will download ~80MB model file, then cached locally</string>
+    <string name="settings_embedding_local_hint">The first use downloads about 340MB from ModelScope, then caches it locally</string>
+    <string name="settings_memory_download_model">Download local model</string>
+    <string name="settings_memory_downloading_model">Downloading local model…</string>
 
     <string name="settings_user_model_auto_infer">Automatic user profile</string>
     <string name="settings_user_model_auto_infer_desc">After 3 minutes of inactivity, learn durable preferences and how to address you. Manual profile choices take priority.</string>

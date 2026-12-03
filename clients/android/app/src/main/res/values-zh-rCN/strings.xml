@@ -352,7 +352,9 @@
     <string name="settings_memory_embedding">向量搜索 / Embedding</string>
     <string name="settings_memory_model_downloaded">模型下载完成，Gateway 正在启动…</string>
     <string name="settings_save_memory_config">保存记忆配置</string>
-    <string name="settings_embedding_local_hint">首次使用将下载约 80MB 模型文件，之后缓存到本地</string>
+    <string name="settings_embedding_local_hint">首次使用将从 ModelScope 下载约 340MB 模型文件，之后缓存到本地</string>
+    <string name="settings_memory_download_model">下载本地模型</string>
+    <string name="settings_memory_downloading_model">正在下载本地模型…</string>
 
     <string name="settings_user_model_auto_infer">自动用户画像</string>
     <string name="settings_user_model_auto_infer_desc">回复后静默 3 分钟，提取称呼和长期偏好，优先保留手动设置的画像。</string>

@@ -2,17 +2,21 @@ package dev.clawseed.demo.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedFormDialog
+import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ProviderModelSelector
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
@@ -78,6 +82,39 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                             }
                         },
                     )
+                }
+                if (state.embeddingProvider == "local") {
+                    val progress = state.downloadProgress
+                    if (progress != null && !progress.isComplete) {
+                        Text(
+                            stringResource(R.string.settings_memory_downloading_model),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LinearProgressIndicator(
+                            progress = { (progress.percent ?: 0) / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            (progress.percent ?: 0).toString() + "%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (state.embeddingModelDownloaded) {
+                        Text(
+                            stringResource(R.string.settings_memory_model_downloaded),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        ClawSeedOutlinedButton(
+                            onClick = viewModel::downloadEmbeddingModel,
+                            enabled = ready && !state.isSaving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.settings_memory_download_model))
+                        }
+                    }
                 }
                 (state.saveErrorMessage ?: fetchError ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
