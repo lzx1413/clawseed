@@ -868,4 +868,12 @@
     <string name="memory_category_daily">Daily</string>
     <string name="memory_category_conversation">Conversation</string>
     <string name="memory_entry_count">%1$d entries</string>
+    <string name="channel_add">Add custom channel</string>
+    <string name="channel_name">Channel name</string>
+    <string name="channel_protocol">Protocol</string>
+    <string name="channel_native">Provider default</string>
+    <string name="channel_subscription">ChatGPT subscription</string>
+    <string name="channel_signin">Continue with ChatGPT</string>
+    <string name="channel_signout">Sign out</string>
+    <string name="channel_models">Select models</string>
 </resources>

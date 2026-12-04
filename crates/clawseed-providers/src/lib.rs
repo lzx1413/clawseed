@@ -19,6 +19,7 @@ pub mod multimodal;
 pub mod options;
 pub mod registry;
 pub mod reliable;
+mod responses;
 pub mod traits;
 
 // Re-export utility functions so that submodules can reference them as
@@ -47,9 +48,33 @@ pub fn create_resilient_provider_with_registry(
     let resolved_key = resolve_provider_credential(provider_name, api_key);
     let key_ref = resolved_key.as_deref();
 
-    let provider: Box<dyn clawseed_api::provider::Provider> = if let Some(f) =
-        registry.get(provider_name)
+    let explicit_protocol = options.wire_api.as_deref();
+    let provider: Box<dyn clawseed_api::provider::Provider> = if provider_name
+        == auth::chatgpt_plan::PROFILE
     {
+        Box::new(responses::ResponsesProvider::subscription(options)?)
+    } else if explicit_protocol == Some("responses") {
+        Box::new(responses::ResponsesProvider::new(
+            base_url, api_key, options,
+        )?)
+    } else if explicit_protocol == Some("anthropic") {
+        let url = base_url.map(|url| url.trim_end_matches('/').trim_end_matches("/v1"));
+        let provider = anthropic::AnthropicProvider::with_base_url(api_key, url);
+        Box::new(
+            provider.with_max_tokens(
+                options
+                    .provider_max_tokens
+                    .unwrap_or(clawseed_api::provider::BASELINE_MAX_TOKENS),
+            ),
+        )
+    } else if explicit_protocol == Some("chat_completions") {
+        let url =
+            base_url.ok_or_else(|| anyhow::anyhow!("Chat Completions requires a base URL"))?;
+        Box::new(
+            OpenAiCompatibleProvider::new(provider_name, url, api_key, AuthStyle::Bearer)
+                .with_runtime_options(options),
+        )
+    } else if let Some(f) = registry.get(provider_name) {
         f.create(provider_name, key_ref, base_url, options)?
     } else {
         // Fallback: treat as OpenAI-compatible

@@ -40,6 +40,8 @@ interface ClawSeedSession : Closeable {
     /** Gracefully disconnects the session from the gateway. */
     suspend fun disconnect()
     /** Sends a user message to the agent. */
+    fun selectChatModel(provider: String, model: String) { throw UnsupportedOperationException("Model selection is unavailable") }
+
     fun sendMessage(content: String, debug: Boolean = false)
     /** Sends a message and associates it with a caller-owned execution ID. */
     fun sendMessageWithRunId(content: String, runId: String, debug: Boolean = false) {

@@ -108,6 +108,7 @@ internal class ChatClient(
         if (this.sessionId != null && this.sessionId != targetSessionId && currentState != ConnectionState.DISCONNECTED) {
             disconnect()
         }
+        if (this.sessionId != targetSessionId) modelRoute = null
         this.sessionId = targetSessionId
         // Persona only takes effect on a fresh connect (the gateway binds it
         // write-once); on resume the server ignores ?persona= and uses the
@@ -146,6 +147,8 @@ internal class ChatClient(
         httpClient.dispatcher.executorService.shutdown()
     }
 
+    @Volatile var modelRoute: Pair<String, String>? = null
+
     fun sendMessage(content: String, debug: Boolean = false, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(), runId: String? = null) {
         require(attachments.size <= 4) { "At most 4 images may be attached" }
         require(files.size <= dev.clawseed.sdk.core.model.FileAttachmentLimits.MAX_FILES) { "At most 4 files may be attached" }
@@ -156,6 +159,7 @@ internal class ChatClient(
         }
         val msg = buildJsonObject {
             put("type", "message")
+            modelRoute?.let { (provider, model) -> put("model_route", buildJsonObject { put("provider", provider); put("model", model) }) }
             put("content", content)
             if (files.isNotEmpty()) put("files", json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(dev.clawseed.sdk.core.model.FileAttachment.serializer()), files))
             if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.buildJsonArray {
@@ -205,6 +209,7 @@ internal class ChatClient(
         }
         val msg = buildJsonObject {
             put("type", "regenerate")
+            modelRoute?.let { (provider, model) -> put("model_route", buildJsonObject { put("provider", provider); put("model", model) }) }
             if (debug) put("debug", true)
         }.toString()
         if (state == ConnectionState.CONNECTED) {

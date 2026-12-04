@@ -615,6 +615,40 @@ impl Agent {
         Ok(provider)
     }
 
+    /// Select a configured profile for this connection while preserving its conversation and tools.
+    pub fn select_chat_model(
+        &mut self,
+        config: &clawseed_config::schema::Config,
+        id: &str,
+        model: &str,
+    ) -> anyhow::Result<()> {
+        let mut selected = config.clone();
+        let profile = selected
+            .providers
+            .models
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown model channel"))?;
+        anyhow::ensure!(
+            profile.model.as_deref() == Some(model) || profile.models.iter().any(|m| m == model),
+            "Model is not configured for this channel"
+        );
+        let temperature = profile.temperature;
+        let extra = profile.provider_extra.clone();
+        profile.model = Some(model.to_owned());
+        selected.providers.fallback = Some(id.to_owned());
+        let provider = Self::configured_provider(&selected, None)?;
+        self.tool_dispatcher = if provider.supports_native_tools() {
+            Box::new(crate::dispatcher::NativeToolDispatcher)
+        } else {
+            Box::new(crate::dispatcher::XmlToolDispatcher)
+        };
+        self.temperature = temperature.unwrap_or(provider.default_temperature());
+        self.provider_extra = extra;
+        self.provider = provider;
+        self.model_name = model.to_owned();
+        Ok(())
+    }
+
     /// Build an agent from the full config.
     pub async fn from_config(config: &clawseed_config::schema::Config) -> anyhow::Result<Self> {
         Self::from_config_with_registry(config, None).await

@@ -46,6 +46,7 @@ sealed class ChatEvent {
         val persona: String? = null,
         val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
+    val modelRoutingSupported: Boolean = false,
     ) : ChatEvent()
 
     /** WebSocket connection acknowledged by the gateway. */
@@ -156,6 +157,7 @@ sealed class ChatEvent {
             return when (type) {
                 "session_start" -> SessionStarted(
                     imageAttachmentsSupported = obj["image_attachments_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    modelRoutingSupported = obj["model_routing_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     fileAttachmentsSupported = obj["file_attachments_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
                     name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() },

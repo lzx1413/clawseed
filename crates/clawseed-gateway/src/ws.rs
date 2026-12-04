@@ -110,6 +110,23 @@ const WS_PROTOCOL: &str = "clawseed.v1";
 /// Server includes it in session_start and connected responses.
 pub const MSG_PROTOCOL_VERSION: u32 = 1;
 
+fn apply_model_selection(
+    state: &AppState,
+    agent: &mut clawseed_agent::agent::Agent,
+    frame: &serde_json::Value,
+) -> anyhow::Result<()> {
+    if let Some(route) = frame.get("model_route") {
+        let provider = route["provider"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing channel"))?;
+        let model = route["model"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing model"))?;
+        agent.select_chat_model(&state.config.lock(), provider, model)?;
+    }
+    Ok(())
+}
+
 /// Prefix used in `Sec-WebSocket-Protocol` to carry a bearer token.
 const BEARER_SUBPROTO_PREFIX: &str = "bearer.";
 
@@ -448,6 +465,7 @@ async fn handle_socket(
     // Send session_start message to client
     let mut session_start = serde_json::json!({
         "type": "session_start",
+        "model_routing_supported": true,
         "file_attachments_supported": state.session_backend.is_some(),
         "image_attachments_supported": state.session_backend.is_some() && image_support == Some(true),
         "image_model_support": match image_support { Some(true) => "supported", Some(false) => "unsupported", None => "unknown" },
@@ -542,6 +560,11 @@ async fn handle_socket(
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
             let msg_type = parsed["type"].as_str().unwrap_or("unknown");
             if msg_type == "message" {
+                if let Err(error) = apply_model_selection(&state, &mut agent, &parsed) {
+                    let event = serde_json::json!({"type":"error","message":error.to_string(),"code":"INVALID_MODEL_ROUTE"});
+                    let _ = sender.send(Message::Text(event.to_string().into())).await;
+                    return;
+                }
                 let user_message = match resolve_image_message(
                     &state,
                     &agent,
@@ -769,6 +792,13 @@ async fn handle_socket(
                         let ack = serde_json::json!({ "type": "abort_ack", "status": "no_active_response" });
                         let _ = sender.send(Message::Text(ack.to_string().into())).await;
                     }
+                    continue;
+                }
+
+                if matches!(msg_type, "message" | "regenerate")
+                    && let Err(error) = apply_model_selection(&state, &mut agent, &parsed) {
+                    let event = serde_json::json!({"type":"error","message":error.to_string(),"code":"INVALID_MODEL_ROUTE"});
+                    let _ = sender.send(Message::Text(event.to_string().into())).await;
                     continue;
                 }
 

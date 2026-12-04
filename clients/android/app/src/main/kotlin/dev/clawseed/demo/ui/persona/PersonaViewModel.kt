@@ -368,7 +368,11 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
         provider = if (before.provider != after.provider) changed.provider else provider,
         model = if (before.model != after.model || before.provider != after.provider) changed.model else model,
         vision = if (before.vision != after.vision) changed.vision else vision,
-        thinkingEnabled = if (before.reasoningEffort != after.reasoningEffort || before.thinkingEnabled != after.thinkingEnabled) changed.thinkingEnabled else thinkingEnabled,
+        thinkingEnabled = when {
+            before.reasoningEffort != after.reasoningEffort -> changed.thinkingEnabled
+            before.thinkingEnabled != after.thinkingEnabled -> after.thinkingEnabled
+            else -> thinkingEnabled
+        },
         reasoningEffort = if (before.reasoningEffort != after.reasoningEffort) changed.reasoningEffort else reasoningEffort,
         avatar = if (before.avatar != after.avatar) changed.avatar else avatar,
         color = if (before.color != after.color) changed.color else color,

@@ -725,12 +725,16 @@ class GatewayClient(
     suspend fun fetchProviderModels(
         providerBaseUrl: String,
         apiKey: String,
+        anthropic: Boolean = false,
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = providerBaseUrl.trimEnd('/') + "/models"
+            val base = providerBaseUrl.trimEnd('/')
+            val url = if (anthropic) base.removeSuffix("/v1") + "/v1/models" else "$base/models"
             val reqBuilder = Request.Builder().url(url)
+            if (anthropic) reqBuilder.header("anthropic-version", "2023-06-01")
             if (apiKey.isNotBlank()) {
-                reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+                if (anthropic) reqBuilder.header("x-api-key", apiKey)
+                else reqBuilder.header("Authorization", "Bearer $apiKey")
             }
             val longClient = client.newBuilder()
                 .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -810,8 +814,14 @@ class GatewayClient(
 
     private fun parseModelsResponse(body: String): List<String> {
         val element = json.parseToJsonElement(body).jsonObject
-        val data = element["data"]?.jsonArray ?: throw Exception("Missing data field")
-        return data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content }
+        val data = (element["data"] ?: element["models"])?.jsonArray ?: throw Exception("Missing model catalog")
+        return data.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.content
+                is kotlinx.serialization.json.JsonObject -> (item["id"] ?: item["name"])?.jsonPrimitive?.content
+                else -> null
+            }
+        }.distinct()
             .filter { it.isNotBlank() }
             .sorted()
     }

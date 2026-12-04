@@ -2,11 +2,9 @@ package dev.clawseed.demo.ui.settings
 
 import android.app.Application
 import android.content.Intent
-import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
-import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.updater.ApkDownloader
 import dev.clawseed.demo.updater.ApkInstaller
 import dev.clawseed.demo.updater.AppUpdateChecker
@@ -22,27 +20,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 
-data class ProviderPreset(@StringRes val displayNameRes: Int, val id: String, val baseUrl: String)
+data class ModelChannel(val id: String, val name: String, val url: String, val protocol: String)
 
-val PROVIDER_PRESETS = listOf(
-    ProviderPreset(R.string.provider_deepseek, "deepseek", "https://api.deepseek.com/v1"),
-    ProviderPreset(R.string.provider_qwen, "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-    ProviderPreset(R.string.provider_moonshot, "moonshot", "https://api.moonshot.cn/v1"),
-    ProviderPreset(R.string.provider_glm, "glm-cn", "https://open.bigmodel.cn/api/paas/v4"),
-    ProviderPreset(R.string.provider_doubao, "doubao", "https://ark.cn-beijing.volces.com/api/v3"),
-    ProviderPreset(R.string.provider_qianfan, "qianfan", "https://qianfan.baidubce.com/v2"),
-    ProviderPreset(R.string.provider_mimo, "mimo", "https://api.xiaomimimo.com/v1"),
-    ProviderPreset(R.string.provider_openai, "openai", "https://api.openai.com/v1"),
-    ProviderPreset(R.string.provider_anthropic, "anthropic", "https://api.anthropic.com/v1"),
-    ProviderPreset(R.string.provider_openrouter, "openrouter", "https://openrouter.ai/api/v1"),
-    ProviderPreset(R.string.provider_ollama, "ollama", "http://localhost:11434/v1"),
-    ProviderPreset(R.string.provider_custom, "custom", ""),
-)
+internal fun modelChannels(toml: String): List<ModelChannel> {
+    val models = org.tomlj.Toml.parse(toml).getTable("providers.models") ?: return emptyList()
+    return models.keySet().sorted().mapNotNull { id ->
+        val entry = models.getTable(listOf(id)) ?: return@mapNotNull null
+        ModelChannel(id, entry.getString("name") ?: id, entry.getString("base_url").orEmpty(),
+            entry.getString("wire_api").orEmpty())
+    }
+}
 
 data class SettingsUiState(
     val providerBalance: dev.clawseed.sdk.core.model.ProviderBalance? = null,
@@ -62,12 +53,17 @@ data class SettingsUiState(
     val isSaving: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
-    val selectedPresetIndex: Int = PROVIDER_PRESETS.size - 1,
+    val signingIn: Boolean = false,
+    val chatGptConnected: Boolean = false,
+    val channelId: String = "",
+    val channelName: String = "",
+    val wireApi: String = "",
     val baseUrl: String = "",
     val apiKey: String = "",
     val hasServerApiKey: Boolean = false,
     val selectedModel: String = "",
     val availableModels: List<String> = emptyList(),
+    val discoveredModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
     val connectionOk: Boolean? = null,
     val thinkingEnabled: Boolean = false,
@@ -120,16 +116,6 @@ sealed class UpdateCheckResult {
     data class Error(val message: String) : UpdateCheckResult()
 }
 
-private data class ProviderDraft(
-    val apiKey: String,
-    val selectedModel: String,
-    val availableModels: List<String>,
-    val thinkingEnabled: Boolean,
-    val reasoningEffort: String,
-    val vision: String,
-    val maxTokens: String,
-)
-
 data class CouncilReviewerDraft(
     val role: String = "",
     val focusPrompt: String = "",
@@ -144,24 +130,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
-    private val providerDrafts = mutableMapOf<String, ProviderDraft>()
-
-    private fun saveCurrentDraft() {
-        val state = _uiState.value
-        if (state.baseUrl.isBlank()) return
-        providerDrafts[state.baseUrl.trimEnd('/')] = ProviderDraft(
-            apiKey = state.apiKey,
-            selectedModel = state.selectedModel,
-            availableModels = state.availableModels,
-            thinkingEnabled = state.thinkingEnabled,
-            reasoningEffort = state.reasoningEffort,
-            vision = state.vision,
-            maxTokens = state.maxTokens,
-        )
-    }
-
-    private val localStore = LocalStore(getApplication())
-    private val storedApiKeys = mutableMapOf<String, String>()
 
     init {
         loadAll()
@@ -179,10 +147,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun loadAll() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-
-            // Read persisted API keys from local storage
-            storedApiKeys.clear()
-            storedApiKeys.putAll(localStore.providerApiKeys.first())
 
             if (!ClawSeedAndroid.isInitialized) {
                 loadFromLocalConfig()
@@ -203,13 +167,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val currentBaseUrl = extractProviderBaseUrl(toml)
             val rawApiKey = extractProviderApiKey(toml)
             val serverHasKey = rawApiKey.contains("***") || rawApiKey.isNotBlank()
-            val currentDraft = providerDrafts[currentBaseUrl]
-            val currentApiKey = when {
-                rawApiKey.contains("***") && currentDraft != null && currentDraft.apiKey != MASKED_KEY_PLACEHOLDER && !currentDraft.apiKey.contains("***") -> currentDraft.apiKey
-                rawApiKey.contains("***") && storedApiKeys.containsKey(currentBaseUrl) -> storedApiKeys[currentBaseUrl]!!
-                rawApiKey.contains("***") -> MASKED_KEY_PLACEHOLDER
-                else -> rawApiKey
-            }
+            val currentApiKey = if (rawApiKey.contains("***")) MASKED_KEY_PLACEHOLDER else rawApiKey
             val currentModel = extractProviderModel(toml, status)
             val thinking = extractProviderThinking(toml)
             val reasoningEffort = extractProviderReasoningEffort(toml)
@@ -218,16 +176,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val contextCompactionEnabled = extractContextCompactionEnabled(toml)
             val contextCompactionKeepRecentTurns = extractContextCompactionKeepRecentTurns(toml)
             val contextCompactionThresholdPercent = extractContextCompactionThresholdPercent(toml)
-            // Update draft with resolved data (preserving real key over masked)
-            providerDrafts[currentBaseUrl] = ProviderDraft(
-                apiKey = currentApiKey,
-                selectedModel = currentModel,
-                availableModels = extractProviderModels(toml),
-                thinkingEnabled = thinking,
-                reasoningEffort = reasoningEffort,
-                vision = extractProviderVision(toml),
-                maxTokens = maxTokens,
-            )
+
             val userModelAutoInfer = UserModelConfigToml.extractAutoInfer(toml)
             val searchEngine = extractSearchEngine(toml)
             val tavilyKey = extractTavilyApiKey(toml)
@@ -236,16 +185,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val embeddingDim = extractEmbeddingDims(toml)
             val sessionTtl = extractSessionTtlHours(toml)
 
-            // Provider identity is authoritative. A provider may use a custom
-            // base URL (notably Mimo), so never infer it from the URL alone.
-            val activeProviderId = activeProviderKey(toml).orEmpty()
-            val presetIdx = PROVIDER_PRESETS.indexOfFirst { it.id == activeProviderId }
-                .let { found ->
-                    if (found >= 0) found else PROVIDER_PRESETS.indexOfFirst {
-                        it.baseUrl.isNotBlank() && currentBaseUrl.trimEnd('/') == it.baseUrl.trimEnd('/')
-                    }.let { byUrl -> if (byUrl >= 0) byUrl else PROVIDER_PRESETS.size - 1 }
-                }
-
+            val channel = modelChannels(toml).find { it.id == activeProviderKey(toml) }
             _uiState.value = _uiState.value.copy(
                 status = status,
                 tools = toolsResult.getOrElse { emptyList() },
@@ -258,7 +198,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 isLoading = false,
                 error = statusResult.exceptionOrNull()?.message
                     ?: configResult.exceptionOrNull()?.message,
-                selectedPresetIndex = presetIdx,
+                channelId = channel?.id.orEmpty(),
+                channelName = channel?.name.orEmpty(),
+                wireApi = channel?.protocol.orEmpty(),
                 baseUrl = currentBaseUrl,
                 apiKey = currentApiKey,
                 hasServerApiKey = serverHasKey,
@@ -289,123 +231,81 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(configDraft = toml, successMessage = null)
     }
 
-    fun selectProvider(index: Int) {
-        // Save current provider's form state to drafts before switching
-        saveCurrentDraft()
+    fun editChannel(channel: ModelChannel?) {
+        val id = channel?.id ?: "channel-" + java.util.UUID.randomUUID()
+        val state = _uiState.value
+        val saved = findSavedProviderSettings(state.configToml, id)
+        val key = saved?.apiKey.orEmpty()
+        _uiState.value = state.copy(channelId = id, channelName = channel?.name.orEmpty(),
+            wireApi = channel?.protocol ?: "chat_completions", baseUrl = channel?.url.orEmpty(),
+            apiKey = if (key.contains("***")) MASKED_KEY_PLACEHOLDER else key,
+            hasServerApiKey = key.isNotEmpty(), selectedModel = saved?.model.orEmpty(),
+            discoveredModels = emptyList(), availableModels = saved?.models.orEmpty(), thinkingEnabled = saved?.thinking ?: false,
+            reasoningEffort = saved?.reasoningEffort ?: "none", vision = saved?.vision ?: "auto",
+            maxTokens = saved?.maxTokens ?: "262144", connectionOk = null, isFetchingModels = false)
+    }
 
-        val preset = PROVIDER_PRESETS[index]
-        val toml = _uiState.value.configToml
-        val providerKey = if (preset.id == "custom") {
-            "custom:${preset.baseUrl.trimEnd('/')}"
-        } else {
-            preset.id
+    fun openSubscription() {
+        editChannel(ModelChannel(ChatGptSignIn.PROFILE, "ChatGPT", ChatGptSignIn.API, "responses"))
+        _uiState.value = _uiState.value.copy(chatGptConnected = ChatGptSignIn.signedIn(getApplication()))
+    }
+
+    fun signIn() {
+        if (_uiState.value.signingIn) return
+        _uiState.value = _uiState.value.copy(signingIn = true)
+        viewModelScope.launch {
+            try {
+                ChatGptSignIn.login(getApplication())
+                _uiState.value = _uiState.value.copy(chatGptConnected = true)
+                if (_uiState.value.channelId == ChatGptSignIn.PROFILE) fetchModels()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _uiState.value = _uiState.value.copy(error = e.message)
+            } finally { _uiState.value = _uiState.value.copy(signingIn = false) }
         }
-        val saved = findSavedProviderSettings(toml, providerKey)
-        val draft = providerDrafts[preset.baseUrl.trimEnd('/')]
-        val storedKey = storedApiKeys[preset.baseUrl.trimEnd('/')]
+    }
 
-        // Determine displayed API key: prefer draft > stored > masked TOML > draft masked > TOML > empty
-        val displayApiKey = when {
-            draft != null && draft.apiKey != MASKED_KEY_PLACEHOLDER && !draft.apiKey.contains("***") -> draft.apiKey
-            storedKey != null -> storedKey
-            saved != null && saved.apiKey.contains("***") -> MASKED_KEY_PLACEHOLDER
-            draft != null -> draft.apiKey
-            saved != null -> saved.apiKey
-            else -> ""
-        }
+    fun signOut() {
+        ChatGptSignIn.signOut(getApplication())
+        _uiState.value = _uiState.value.copy(chatGptConnected = false, availableModels = emptyList(), selectedModel = "")
+    }
 
-        val hasServerKey = saved != null && saved.apiKey.isNotBlank()
-
-        val form = _uiState.value.copy(
-            selectedPresetIndex = index,
-            baseUrl = preset.baseUrl,
-            apiKey = displayApiKey,
-            providerBalance = null,
-            isFetchingBalance = true,
-            hasServerApiKey = hasServerKey,
-            selectedModel = draft?.selectedModel ?: saved?.model ?: "",
-            availableModels = draft?.availableModels ?: saved?.models.orEmpty(),
-            thinkingEnabled = draft?.thinkingEnabled ?: saved?.thinking ?: false,
-            reasoningEffort = draft?.reasoningEffort ?: saved?.reasoningEffort ?: "none",
-            vision = draft?.vision ?: saved?.vision ?: "auto",
-            maxTokens = draft?.maxTokens ?: saved?.maxTokens ?: "262144",
-            contextWindowTokens = extractContextWindowTokens(toml),
-            contextCompactionEnabled = extractContextCompactionEnabled(toml),
-            contextCompactionKeepRecentTurns = extractContextCompactionKeepRecentTurns(toml),
-            contextCompactionThresholdPercent = extractContextCompactionThresholdPercent(toml),
-            connectionOk = null,
-            successMessage = null,
-        )
-        if (saved != null && saved.model.isNotBlank() && activeProviderKey(toml) != providerKey) {
-            saveSetting(R.string.settings_llm_config,
-                change = { setValue(it, "[providers]", "fallback", tomlString(providerKey)) },
-                applied = { current -> current.copy(
-                    selectedPresetIndex = index, baseUrl = form.baseUrl, apiKey = displayApiKey,
-                    hasServerApiKey = hasServerKey, selectedModel = form.selectedModel,
-                    availableModels = form.availableModels, thinkingEnabled = form.thinkingEnabled,
-                    reasoningEffort = form.reasoningEffort, vision = form.vision,
-                    maxTokens = form.maxTokens, providerBalance = null, connectionOk = null,
-                ) },
-            )
-        } else {
-            _uiState.value = form
-        }
+    fun updateChannelName(value: String) { _uiState.value = _uiState.value.copy(channelName = value) }
+    fun updateWireApi(value: String) {
+        _uiState.value = _uiState.value.copy(wireApi = value, connectionOk = null, discoveredModels = emptyList(), isFetchingModels = false)
     }
 
     fun updateBaseUrl(url: String) {
-        _uiState.value = _uiState.value.copy(
-            baseUrl = url,
-            providerBalance = null,
-            isFetchingBalance = true,
-            vision = if (url.trimEnd('/') == _uiState.value.baseUrl.trimEnd('/')) _uiState.value.vision else "auto",
-            availableModels = emptyList(),
-            connectionOk = null,
-            successMessage = null,
-        )
+        val state = _uiState.value
+        val changed = url.trimEnd('/') != state.baseUrl.trimEnd('/')
+        _uiState.value = state.copy(baseUrl = url, providerBalance = null, isFetchingBalance = true,
+            apiKey = if (changed) "" else state.apiKey, hasServerApiKey = if (changed) false else state.hasServerApiKey,
+            discoveredModels = emptyList(), connectionOk = null, isFetchingModels = false)
+    }
+
+    fun toggleCatalogModel(model: String) {
+        val state = _uiState.value
+        val selected = if (model in state.availableModels) state.availableModels - model else state.availableModels + model
+        val active = when {
+            state.selectedModel.isEmpty() || (state.selectedModel == model && model !in selected) -> selected.firstOrNull().orEmpty()
+            else -> state.selectedModel
+        }
+        _uiState.value = state.copy(availableModels = selected, selectedModel = active)
     }
 
     fun updateApiKey(key: String) {
-        _uiState.value = _uiState.value.copy(apiKey = key, successMessage = null, providerBalance = null, isFetchingBalance = true)
+        _uiState.value = _uiState.value.copy(apiKey = key, isFetchingModels = false, successMessage = null, providerBalance = null, isFetchingBalance = true)
     }
 
     fun selectModel(model: String) {
         _uiState.value = _uiState.value.copy(selectedModel = model, vision = if (model == _uiState.value.selectedModel) _uiState.value.vision else "auto", successMessage = null)
     }
 
-    private fun changeProviderOption(
-        change: (String, String) -> String,
-        apply: (SettingsUiState) -> SettingsUiState,
-    ) {
-        val state = _uiState.value
-        val preset = PROVIDER_PRESETS[state.selectedPresetIndex]
-        val key = if (preset.id == "custom") "custom:${state.baseUrl.trimEnd('/')}" else preset.id
-        val header = providerSectionHeader(state.configToml, key)
-        if (findSection(state.configToml, header).isEmpty()) {
-            _uiState.value = apply(state)
-            return
-        }
-        saveSetting(R.string.settings_llm_config, change = { change(it, header) }, applied = {
-            if (it.selectedPresetIndex == state.selectedPresetIndex && it.baseUrl == state.baseUrl) apply(it) else it
-        })
+    fun chooseModel(model: String) { _uiState.value = _uiState.value.copy(selectedModel = model, vision = "auto") }
+    fun updateVision(value: String) { _uiState.value = _uiState.value.copy(vision = value) }
+    fun updateReasoningEffort(value: String) {
+        _uiState.value = _uiState.value.copy(reasoningEffort = value, thinkingEnabled = value != "none")
     }
-
-    fun chooseModel(model: String) = changeProviderOption(
-        change = { toml, header -> replaceInSection(replaceInSection(toml, header, "model", model), header, "vision", "auto") },
-        apply = { it.copy(selectedModel = model, vision = "auto") },
-    )
-
-    fun updateVision(value: String) = changeProviderOption(
-        change = { toml, header -> replaceInSection(toml, header, "vision", value) },
-        apply = { it.copy(vision = value) },
-    )
-
-    fun updateReasoningEffort(value: String) = changeProviderOption(
-        change = { toml, header ->
-            val withEffort = replaceInSection(toml, header, "reasoning_effort", value)
-            setProviderExtraInSection(withEffort, header, value != "none")
-        },
-        apply = { it.copy(reasoningEffort = value, thinkingEnabled = value != "none") },
-    )
 
     fun updateSessionTtlHours(value: String) {
         _uiState.value = _uiState.value.copy(sessionTtlHours = value, successMessage = null)
@@ -595,26 +495,26 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isFetchingModels = true, connectionOk = null, error = null)
             val useProxy = state.apiKey == MASKED_KEY_PLACEHOLDER || state.apiKey.contains("***")
-            val preset = PROVIDER_PRESETS.getOrNull(state.selectedPresetIndex)
-            val providerId = if (preset != null && preset.id != "custom") {
-                preset.id
-            } else {
-                "custom:${state.baseUrl.trimEnd('/')}"
+            val providerId = state.channelId
+            val result = runCatching {
+                if (useProxy || providerId == ChatGptSignIn.PROFILE) {
+                    client().models(providerId).getOrThrow()
+                } else {
+                    val anthropic = state.wireApi == "anthropic" || (state.wireApi.isEmpty() && providerId == "anthropic")
+                    client().fetchProviderModels(state.baseUrl, state.apiKey, anthropic).getOrThrow()
+                }
             }
-            val result = if (useProxy) {
-                client().models(providerId)
-            } else {
-                client().fetchProviderModels(state.baseUrl, state.apiKey)
-            }
+            if (_uiState.value.channelId != state.channelId || _uiState.value.baseUrl != state.baseUrl ||
+                _uiState.value.wireApi != state.wireApi || _uiState.value.apiKey != state.apiKey) return@launch
             result
                 .onSuccess { models ->
                     val normalized = models.map(String::trim).filter(String::isNotBlank).distinct()
                     _uiState.value = _uiState.value.copy(
                         isFetchingModels = false,
-                        availableModels = normalized,
+                        discoveredModels = normalized,
                         connectionOk = true,
                     )
-                    saveFetchedModels(normalized)
+
                 }
                 .onFailure { e ->
                     _uiState.value = _uiState.value.copy(
@@ -626,21 +526,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Persist a discovered model catalog immediately so persona editors can
-     * use it after the settings screen is closed. */
-    private fun saveFetchedModels(models: List<String>) {
-        if (models.isEmpty()) return
-        val state = _uiState.value
-        val preset = PROVIDER_PRESETS.getOrNull(state.selectedPresetIndex)
-        val providerKey = if (preset != null && preset.id != "custom") {
-            preset.id
-        } else {
-            "custom:${state.baseUrl.trimEnd('/')}"
-        }
-        val header = "[providers.models.${tomlKey(providerKey)}]"
-        saveSetting(R.string.settings_llm_config, change = { updateTomlArray(it, header, "models", models) }, restart = false)
-    }
-
     private fun loadFromLocalConfig() {
         val configManager = GatewayConfigManager(getApplication())
         val file = configManager.ensureConfig()
@@ -649,27 +534,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val currentBaseUrl = extractProviderBaseUrl(toml)
         val rawApiKey = extractProviderApiKey(toml)
         val serverHasKey = rawApiKey.contains("***") || rawApiKey.isNotBlank()
-        val currentDraft = providerDrafts[currentBaseUrl]
-        val currentApiKey = when {
-            rawApiKey.contains("***") && currentDraft != null && currentDraft.apiKey != MASKED_KEY_PLACEHOLDER && !currentDraft.apiKey.contains("***") -> currentDraft.apiKey
-            rawApiKey.contains("***") && storedApiKeys.containsKey(currentBaseUrl) -> storedApiKeys[currentBaseUrl]!!
-            rawApiKey.contains("***") -> MASKED_KEY_PLACEHOLDER
-            else -> rawApiKey
-        }
+        val currentApiKey = if (rawApiKey.contains("***")) MASKED_KEY_PLACEHOLDER else rawApiKey
         val currentModel = extractProviderModel(toml, null)
         val thinking = extractProviderThinking(toml)
         val reasoningEffort = extractProviderReasoningEffort(toml)
         val maxTokens = extractProviderMaxTokens(toml)
-        // Update draft with resolved data
-        providerDrafts[currentBaseUrl] = ProviderDraft(
-            apiKey = currentApiKey,
-            selectedModel = currentModel,
-            availableModels = extractProviderModels(toml),
-            thinkingEnabled = thinking,
-            reasoningEffort = reasoningEffort,
-            vision = extractProviderVision(toml),
-            maxTokens = maxTokens,
-        )
+
         val userModelAutoInfer = UserModelConfigToml.extractAutoInfer(toml)
         val searchEngine = extractSearchEngine(toml)
         val tavilyKey = extractTavilyApiKey(toml)
@@ -682,9 +552,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val contextCompactionKeepRecentTurns = extractContextCompactionKeepRecentTurns(toml)
         val contextCompactionThresholdPercent = extractContextCompactionThresholdPercent(toml)
 
-        val presetIdx = PROVIDER_PRESETS.indexOfFirst { it.baseUrl.isNotBlank() && currentBaseUrl.contains(it.baseUrl.removeSuffix("/v1").removeSuffix("/")) }
-            .let { if (it == -1) PROVIDER_PRESETS.size - 1 else it }
-
+        val channel = modelChannels(toml).find { it.id == activeProviderKey(toml) }
         _uiState.value = _uiState.value.copy(
             status = null,
             tools = emptyList(),
@@ -695,7 +563,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             skills = emptyList(),
             configToml = toml,
             isLoading = false,
-            selectedPresetIndex = presetIdx,
+            channelId = channel?.id.orEmpty(),
+            channelName = channel?.name.orEmpty(),
+            wireApi = channel?.protocol.orEmpty(),
             baseUrl = currentBaseUrl,
             apiKey = currentApiKey,
             hasServerApiKey = serverHasKey,
@@ -760,19 +630,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun saveConfig() {
+    fun saveConfig(onSaved: () -> Unit = {}) {
         val form = _uiState.value
         saveSetting(R.string.settings_llm_config, change = { buildProviderConfig(form.copy(configToml = it)) }, applied = { state ->
-            val key = form.apiKey
-            if (key.isNotBlank() && !key.contains("***") && key != MASKED_KEY_PLACEHOLDER) {
-                val url = form.baseUrl.trimEnd('/')
-                storedApiKeys[url] = key
-                viewModelScope.launch { localStore.setProviderApiKey(url, key) }
-            }
             state.copy(successMessage = getApplication<Application>().getString(
                 if (ClawSeedAndroid.isInitialized) R.string.settings_save_config_gateway else R.string.settings_save_config_local
             ))
-        })
+        }, onSaved = onSaved)
     }
 
     fun saveSessionTtl() {
@@ -845,39 +709,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private fun buildProviderConfig(state: SettingsUiState): String {
         val baseUrl = state.baseUrl.trimEnd('/')
-        val selectedPreset = PROVIDER_PRESETS.getOrNull(state.selectedPresetIndex)
-        val newProviderId = if (selectedPreset != null && selectedPreset.id != "custom") {
-            selectedPreset.id
-        } else {
-            "custom:$baseUrl"
-        }
-
-        var toml = state.configToml
-        val oldFallback = extractTomlValue(toml, "fallback") ?: ""
-
-        if (oldFallback.isNotBlank() && oldFallback != newProviderId) {
-            // Change only the active fallback assignment. Renaming every
-            // occurrence can turn an existing provider table (e.g. deepseek)
-            // into a duplicate table when the target provider already exists.
-            toml = toml.replaceFirst(
-                Regex("(?m)^\\s*fallback\\s*=\\s*\\\"[^\\\"]*\\\""),
-                "fallback = ${tomlString(newProviderId)}",
-            )
-        } else if (oldFallback.isBlank()) {
-            toml = replaceOrAppendTomlValue(toml, "fallback", newProviderId)
-        }
+        val newProviderId = state.channelId
+        val url = java.net.URI(baseUrl)
+        require(url.scheme in setOf("https", "http") && !url.host.isNullOrEmpty() && url.userInfo == null &&
+            url.fragment == null && url.query == null || (baseUrl.isEmpty() && state.wireApi.isEmpty())) { "Invalid channel URL" }
+        var toml = setValue(state.configToml, "[providers]", "fallback", tomlString(newProviderId))
 
         val sectionHeader = providerSectionHeader(toml, newProviderId)
         if (toml.contains(sectionHeader)) {
             toml = replaceInSection(toml, sectionHeader, "base_url", baseUrl)
             toml = replaceInSection(toml, sectionHeader, "model", state.selectedModel)
-            toml = updateTomlArray(toml, sectionHeader, "models", state.availableModels)
+            toml = updateTomlArray(toml, sectionHeader, "models", (state.availableModels + state.selectedModel).distinct())
             toml = replaceInSection(toml, sectionHeader, "vision", state.vision)
             val isRealKey = state.apiKey.isNotBlank()
                     && state.apiKey != MASKED_KEY_PLACEHOLDER
                     && !state.apiKey.contains("***")
             if (isRealKey) {
                 toml = replaceInSection(toml, sectionHeader, "api_key", state.apiKey)
+            } else if (state.apiKey.isBlank() && !state.hasServerApiKey) {
+                toml = replaceInSection(toml, sectionHeader, "api_key", "")
             }
             toml = replaceInIntSection(toml, sectionHeader, "max_tokens", state.maxTokens)
             toml = replaceInSection(toml, sectionHeader, "reasoning_effort", state.reasoningEffort)
@@ -889,7 +739,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 appendLine("base_url = ${tomlString(baseUrl)}")
                 appendLine("model = ${tomlString(state.selectedModel)}")
                 if (state.availableModels.isNotEmpty()) {
-                    appendLine("models = ${state.availableModels.joinToString(", ", "[", "]") { tomlString(it) }}")
+                    appendLine("models = ${(state.availableModels + state.selectedModel).distinct().joinToString(", ", "[", "]") { tomlString(it) }}")
                 }
                 val isRealKey = state.apiKey.isNotBlank()
                         && state.apiKey != MASKED_KEY_PLACEHOLDER
@@ -914,6 +764,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        toml = replaceInSection(toml, sectionHeader, "name", state.channelName.ifBlank { java.net.URI(baseUrl).host ?: newProviderId })
+        if (state.wireApi.isNotBlank()) toml = replaceInSection(toml, sectionHeader, "wire_api", state.wireApi)
         val window = state.contextWindowTokens.toLongOrNull()?.coerceIn(1_000L, 10_000_000L) ?: 512_000L
         toml = setValue(toml, "[agent]", "context_window_tokens", window.toString())
         return toml
@@ -1390,7 +1242,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
         private fun findSavedProviderSettings(toml: String, providerKey: String): SavedProviderSettings? {
             if (providerKey.isBlank()) return null
-            val sectionHeader = "[providers.models.${tomlKey(providerKey)}]"
+            val sectionHeader = providerSectionHeader(toml, providerKey)
             val section = findSection(toml, sectionHeader)
             if (section.isEmpty()) return null
             val apiKey = extractTomlValueInBlock(section, "api_key") ?: ""

@@ -135,8 +135,10 @@ fun SettingsScreen(
     }
 
     val detail = page
-    BackHandler(enabled = detail != null) { page = null }
-    if (detail == R.string.settings_llm_config) {
+    var editingChannel by remember(detail) { mutableStateOf(false) }
+    fun goBack() { if (editingChannel) editingChannel = false else page = null }
+    BackHandler(enabled = detail != null) { goBack() }
+    if (detail == R.string.settings_llm_config && editingChannel && uiState.channelId != ChatGptSignIn.PROFILE) {
         LaunchedEffect(uiState.baseUrl, uiState.apiKey, uiState.isLoading) {
             viewModel.clearBalance()
             if (!uiState.isLoading) {
@@ -155,19 +157,19 @@ fun SettingsScreen(
                 ClawSeedTopAppBar(
                     title = { Text(stringResource(detail)) },
                     navigationIcon = {
-                        ClawSeedIconButton(onClick = { page = null }) {
+                        ClawSeedIconButton(onClick = { goBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                         }
                     },
                 )
             },
             bottomBar = {
-                if (detail == R.string.settings_llm_config) Column(Modifier.navigationBarsPadding().imePadding()) {
+                if (detail == R.string.settings_llm_config && editingChannel) Column(Modifier.navigationBarsPadding().imePadding()) {
                     HorizontalDivider()
                     ClawSeedButton(
-                        onClick = viewModel::saveConfig,
+                        onClick = { viewModel.saveConfig { editingChannel = false } },
                         loading = uiState.isSaving,
-                        enabled = !uiState.isSaving && !uiState.isLoading && uiState.selectedModel.isNotBlank(),
+                        enabled = !uiState.isSaving && !uiState.isLoading && uiState.selectedModel.isNotBlank() && (uiState.channelId != ChatGptSignIn.PROFILE || uiState.chatGptConnected),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null)
@@ -184,12 +186,34 @@ fun SettingsScreen(
             ) {
                 when (detail) {
                     R.string.settings_llm_config -> {
-                        ProviderFormEditor(
+                        if (!editingChannel) {
+                            val channels = remember(uiState.configToml) { modelChannels(uiState.configToml) }
+                            SettingsGroup(modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(horizontal = 16.dp)) {
+                                    dev.clawseed.demo.ui.components.SettingsRow(title = stringResource(R.string.channel_subscription),
+                                        onClick = { viewModel.openSubscription(); editingChannel = true })
+                                    HorizontalDivider()
+                                    channels.filterNot { it.id == ChatGptSignIn.PROFILE }.forEach { channel ->
+                                        dev.clawseed.demo.ui.components.SettingsRow(title = channel.name,
+                                            subtitle = channel.url, onClick = {
+                                                viewModel.editChannel(channel)
+                                                editingChannel = true
+                                            })
+                                    }
+                                    dev.clawseed.demo.ui.components.SettingsRow(title = stringResource(R.string.channel_add),
+                                        onClick = { viewModel.editChannel(null); editingChannel = true })
+                                }
+                            }
+                        } else ProviderFormEditor(
                             state = uiState,
-                            onSelectProvider = viewModel::selectProvider,
+                            onSignIn = viewModel::signIn,
+                            onSignOut = viewModel::signOut,
+                            onName = viewModel::updateChannelName,
+                            onProtocol = viewModel::updateWireApi,
                             onBaseUrlChange = viewModel::updateBaseUrl,
                             onApiKeyChange = viewModel::updateApiKey,
                             onFetchModels = viewModel::fetchModels,
+                            onToggleModel = viewModel::toggleCatalogModel,
                             onSelectModel = viewModel::chooseModel,
                             onModelTextChange = viewModel::selectModel,
                             onReasoningEffortChange = viewModel::updateReasoningEffort,
@@ -878,10 +902,14 @@ private fun StatusRow(label: String, value: String) {
 @Composable
 private fun ProviderFormEditor(
     state: SettingsUiState,
-    onSelectProvider: (Int) -> Unit,
+    onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onName: (String) -> Unit,
+    onProtocol: (String) -> Unit,
     onBaseUrlChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
     onFetchModels: () -> Unit,
+    onToggleModel: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onModelTextChange: (String) -> Unit,
     onReasoningEffortChange: (String) -> Unit,
@@ -898,94 +926,92 @@ private fun ProviderFormEditor(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Provider dropdown
-            ExposedDropdownMenuBox(
-                expanded = providerExpanded,
-                onExpandedChange = { providerExpanded = it },
-            ) {
-                ClawSeedTextField(
-                    value = stringResource(PROVIDER_PRESETS[state.selectedPresetIndex].displayNameRes),
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Provider") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                )
-                ClawSeedGlassExposedDropdownMenu(
-                    expanded = providerExpanded,
-                    onDismissRequest = { providerExpanded = false },
-                ) {
-                    PROVIDER_PRESETS.forEachIndexed { index, preset ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(preset.displayNameRes)) },
-                            onClick = {
-                                onSelectProvider(index)
-                                providerExpanded = false
-                            },
-                        )
-                    }
+            if (state.channelId == ChatGptSignIn.PROFILE) {
+                Text(stringResource(R.string.channel_subscription), style = MaterialTheme.typography.titleMedium)
+                ClawSeedOutlinedButton(onClick = if (state.chatGptConnected) onSignOut else onSignIn,
+                    enabled = !state.signingIn) {
+                    Text(stringResource(if (state.chatGptConnected) R.string.channel_signout else R.string.channel_signin))
                 }
-            }
-
-            // Base URL
-            ClawSeedTextField(
-                value = state.baseUrl,
-                onValueChange = onBaseUrlChange,
-                label = { Text("Base URL") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("https://api.example.com/v1") },
-            )
-
-            // API Key
-            val isPlaceholderKey = state.apiKey == SettingsViewModel.MASKED_KEY_PLACEHOLDER
-            ClawSeedTextField(
-                value = state.apiKey,
-                onValueChange = { newValue ->
-                    if (isPlaceholderKey && newValue != state.apiKey) {
-                        onApiKeyChange(newValue.removePrefix(SettingsViewModel.MASKED_KEY_PLACEHOLDER))
-                    } else {
-                        onApiKeyChange(newValue)
-                    }
-                },
-                label = { Text("API Key") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                visualTransformation = if (!isPlaceholderKey && state.apiKey.isNotEmpty() && !showApiKey)
-                    PasswordVisualTransformation() else VisualTransformation.None,
-                trailingIcon = if (state.apiKey.isNotEmpty() && !isPlaceholderKey) {
-                    {
-                        ClawSeedIconButton(onClick = { showApiKey = !showApiKey }) {
-                            Text(
-                                if (showApiKey) stringResource(R.string.common_hide) else stringResource(R.string.common_show),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
+                if (!state.chatGptConnected) return@Column
+            } else {
+                ClawSeedTextField(value = state.channelName, onValueChange = onName,
+                    label = { Text(stringResource(R.string.channel_name)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                val protocols = mapOf("chat_completions" to "OpenAI Chat Completions",
+                    "anthropic" to "Anthropic Messages", "responses" to "OpenAI Responses")
+                ExposedDropdownMenuBox(expanded = providerExpanded, onExpandedChange = { providerExpanded = it }) {
+                    ClawSeedTextField(value = protocols[state.wireApi] ?: stringResource(R.string.channel_native),
+                        onValueChange = {}, readOnly = true, label = { Text(stringResource(R.string.channel_protocol)) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerExpanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable))
+                    ClawSeedGlassExposedDropdownMenu(expanded = providerExpanded, onDismissRequest = { providerExpanded = false }) {
+                        protocols.forEach { (id, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { onProtocol(id); providerExpanded = false })
                         }
                     }
-                } else null,
-                supportingText = if (isPlaceholderKey && state.hasServerApiKey) {
-                    { Text(stringResource(R.string.settings_server_has_key), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                } else null,
-            )
-
-            val balanceText = when {
-                state.isFetchingBalance -> stringResource(R.string.balance_loading)
-                state.providerBalance?.status == "available" -> state.providerBalance.balances.joinToString(" · ") {
-                    "${it.currency} ${it.available.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: it.available}"
                 }
-                else -> stringResource(when (state.providerBalance?.status) {
-                    "unsupported" -> R.string.balance_unsupported
-                    "missing_key" -> R.string.balance_missing_key
-                    "authentication_failed" -> R.string.balance_auth_failed
-                    "permission_denied" -> R.string.balance_permission_denied
-                    else -> R.string.balance_unavailable
-                })
+
+                // Base URL
+                ClawSeedTextField(
+                    value = state.baseUrl,
+                    onValueChange = onBaseUrlChange,
+                    label = { Text("Base URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("https://api.example.com/v1") },
+                )
+
+                // API Key
+                val isPlaceholderKey = state.apiKey == SettingsViewModel.MASKED_KEY_PLACEHOLDER
+                ClawSeedTextField(
+                    value = state.apiKey,
+                    onValueChange = { newValue ->
+                        if (isPlaceholderKey && newValue != state.apiKey) {
+                            onApiKeyChange(newValue.removePrefix(SettingsViewModel.MASKED_KEY_PLACEHOLDER))
+                        } else {
+                            onApiKeyChange(newValue)
+                        }
+                    },
+                    label = { Text("API Key") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = if (!isPlaceholderKey && state.apiKey.isNotEmpty() && !showApiKey)
+                        PasswordVisualTransformation() else VisualTransformation.None,
+                    trailingIcon = if (state.apiKey.isNotEmpty() && !isPlaceholderKey) {
+                        {
+                            ClawSeedIconButton(onClick = { showApiKey = !showApiKey }) {
+                                Text(
+                                    if (showApiKey) stringResource(R.string.common_hide) else stringResource(R.string.common_show),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    } else null,
+                    supportingText = if (isPlaceholderKey && state.hasServerApiKey) {
+                        { Text(stringResource(R.string.settings_server_has_key), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    } else null,
+                )
+
+                val balanceText = when {
+                    state.isFetchingBalance -> stringResource(R.string.balance_loading)
+                    state.providerBalance?.status == "available" -> state.providerBalance.balances.joinToString(" · ") {
+                        "${it.currency} ${it.available.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: it.available}"
+                    }
+                    else -> stringResource(when (state.providerBalance?.status) {
+                        "unsupported" -> R.string.balance_unsupported
+                        "missing_key" -> R.string.balance_missing_key
+                        "authentication_failed" -> R.string.balance_auth_failed
+                        "permission_denied" -> R.string.balance_permission_denied
+                        else -> R.string.balance_unavailable
+                    })
+                }
+                Text(
+                    text = stringResource(R.string.settings_provider_balance, balanceText),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
             }
-            Text(
-                text = stringResource(R.string.settings_provider_balance, balanceText),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             // Fetch models button + status
             androidx.compose.foundation.layout.FlowRow(
@@ -1012,7 +1038,7 @@ private fun ProviderFormEditor(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            stringResource(R.string.settings_model_count, state.availableModels.size),
+                            stringResource(R.string.settings_model_count, state.discoveredModels.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.success,
                         )
@@ -1032,6 +1058,19 @@ private fun ProviderFormEditor(
                     }
                     null -> {}
                 }
+            }
+
+            if (state.discoveredModels.isNotEmpty()) {
+                var pickModels by remember(state.channelId, state.discoveredModels) { mutableStateOf(true) }
+                ClawSeedOutlinedButton(onClick = { pickModels = true }) { Text(stringResource(R.string.channel_models)) }
+                if (pickModels) AlertDialog(onDismissRequest = { pickModels = false }, title = { Text(stringResource(R.string.channel_models)) },
+                    text = { androidx.compose.foundation.lazy.LazyColumn {
+                        items(state.discoveredModels.size) { index ->
+                            val model = state.discoveredModels[index]
+                            dev.clawseed.demo.ui.components.SettingsCheckboxRow(title = model, checked = model in state.availableModels,
+                                onCheckedChange = { onToggleModel(model) })
+                        }
+                    } }, confirmButton = { TextButton(onClick = { pickModels = false }) { Text(stringResource(R.string.common_confirm)) } })
             }
 
             // Model dropdown
@@ -1082,7 +1121,7 @@ private fun ProviderFormEditor(
             if (state.vision == "auto") {
                 val status = state.status
                 val support = if (status?.model == state.selectedModel &&
-                    status.provider == "custom:${state.baseUrl.trimEnd('/')}"
+                    status.provider == state.channelId
                 ) status.imageAttachments.modelSupport else "unknown"
                 Text(
                     stringResource(when (support) {

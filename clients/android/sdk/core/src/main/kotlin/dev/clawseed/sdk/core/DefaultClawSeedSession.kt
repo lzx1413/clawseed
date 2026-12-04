@@ -56,6 +56,7 @@ internal class DefaultClawSeedSession(
                         messageCount = event.messageCount,
                         persona = event.persona,
                         imageAttachmentsSupported = event.imageAttachmentsSupported,
+                        modelRoutingSupported = event.modelRoutingSupported,
                         fileAttachmentsSupported = event.fileAttachmentsSupported,
                     )
                 }
@@ -87,6 +88,11 @@ internal class DefaultClawSeedSession(
     override fun sendMessage(content: String, debug: Boolean, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>, files: List<dev.clawseed.sdk.core.model.FileAttachment>) {
         check(files.isEmpty() || sessionInfo.value?.fileAttachmentsSupported == true) { "当前 Gateway 不支持文件附件，请升级 Gateway" }
         chatClient.sendMessage(content, debug, attachments, files)
+    }
+
+    override fun selectChatModel(provider: String, model: String) {
+        check(sessionInfo.value?.modelRoutingSupported == true) { "Gateway does not support model selection" }
+        chatClient.modelRoute = provider to model
     }
 
     override fun sendMessage(content: String, debug: Boolean) {

@@ -17,6 +17,7 @@ data class SessionInfo(
     val persona: String? = null,
     val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
+    val modelRoutingSupported: Boolean = false,
 )
 
 /** Summary information returned by the gateway session list API. */

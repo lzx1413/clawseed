@@ -93,6 +93,7 @@ data class ChatUiState(
     val showDebugInfo: Boolean = false,
     val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
+    val modelRoutingSupported: Boolean = false,
     val messages: List<ChatEntry> = emptyList(),
     val streamingContent: String = "",
     val thinkingContent: String = "",
@@ -1054,6 +1055,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             isRenamingSession = false,
             renameError = null,
             imageAttachmentsSupported = false,
+            modelRoutingSupported = false,
             fileAttachmentsSupported = false,
             pendingQuestion = null,
             questionSubmitting = false,
@@ -1105,6 +1107,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             renameError = null,
             currentPersona = slot.session.sessionInfo.value?.persona,
             imageAttachmentsSupported = slot.session.sessionInfo.value?.imageAttachmentsSupported == true,
+            modelRoutingSupported = slot.session.sessionInfo.value?.modelRoutingSupported == true,
             fileAttachmentsSupported = slot.session.sessionInfo.value?.fileAttachmentsSupported == true,
             pendingQuestion = slot.pendingQuestion,
             questionSubmitting = slot.questionSubmitting,
@@ -1534,6 +1537,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         // when we actually have session info so the chip clears on disconnect.
                         currentPersona = info?.persona,
                         imageAttachmentsSupported = info?.imageAttachmentsSupported == true,
+                        modelRoutingSupported = info?.modelRoutingSupported == true,
                         fileAttachmentsSupported = info?.fileAttachmentsSupported == true,
                     )
                     // Update pool slot sessionId if the gateway assigned a new one
@@ -1556,6 +1560,12 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
 
     fun sendMessage(content: String, expectedSessionId: String? = null): Boolean =
         currentSlot?.sendMessage(content, debugEnabled, expectedSessionId) ?: false
+
+    fun selectChatModel(sessionId: String, provider: String, model: String) {
+        val session = currentSlot?.session ?: return
+        val info = session.sessionInfo.value ?: return
+        if (info.sessionId == sessionId && info.modelRoutingSupported) session.selectChatModel(provider, model)
+    }
 
     fun renameCurrentSession(name: String, onSuccess: () -> Unit = {}) {
         val trimmed = normalizeSessionTitle(name)

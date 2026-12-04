@@ -1,4 +1,5 @@
 pub mod anthropic_token;
+pub mod chatgpt_plan;
 pub mod gemini_oauth;
 pub mod oauth_common;
 pub mod openai_oauth;

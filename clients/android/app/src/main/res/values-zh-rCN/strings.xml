@@ -868,4 +868,12 @@
     <string name="memory_category_daily">日常记忆</string>
     <string name="memory_category_conversation">会话记忆</string>
     <string name="memory_entry_count">%1$d 条</string>
+    <string name="channel_add">添加自定义渠道</string>
+    <string name="channel_name">渠道名称</string>
+    <string name="channel_protocol">接口协议</string>
+    <string name="channel_native">渠道默认协议</string>
+    <string name="channel_subscription">ChatGPT 订阅</string>
+    <string name="channel_signin">使用 ChatGPT 继续</string>
+    <string name="channel_signout">退出登录</string>
+    <string name="channel_models">选择模型</string>
 </resources>

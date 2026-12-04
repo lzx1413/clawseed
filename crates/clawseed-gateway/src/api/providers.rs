@@ -70,6 +70,17 @@ pub async fn handle_api_provider_models_query(
         .as_ref()
         .and_then(|key| config.providers.models.get(key));
 
+    if provider_key.as_deref() == Some(clawseed_providers::auth::chatgpt_plan::PROFILE) {
+        let dir = config
+            .config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
+        return match clawseed_providers::auth::chatgpt_plan::models(dir).await {
+            Ok(models) => Json(serde_json::json!({"data":models.iter().map(|id| serde_json::json!({"id":id})).collect::<Vec<_>>()})).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":e.to_string()}))).into_response(),
+        };
+    }
+
     let Some(entry) = entry else {
         return (
             StatusCode::BAD_REQUEST,
@@ -89,15 +100,28 @@ pub async fn handle_api_provider_models_query(
         }
     };
 
-    let url = format!("{base_url}/models");
+    let anthropic = entry.wire_api.as_deref() == Some("anthropic")
+        || (entry.wire_api.is_none() && provider_key.as_deref() == Some("anthropic"));
+    let url = if anthropic {
+        format!("{}/v1/models", base_url.trim_end_matches("/v1"))
+    } else {
+        format!("{base_url}/models")
+    };
     let client = clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
         "provider.models",
         15,
         10,
     );
     let mut req = client.get(&url);
+    if anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
     if let Some(ref key) = entry.api_key {
-        req = req.header("Authorization", format!("Bearer {key}"));
+        req = if anthropic {
+            req.header("x-api-key", key)
+        } else {
+            req.bearer_auth(key)
+        };
     }
 
     match req.send().await {

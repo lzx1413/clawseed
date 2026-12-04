@@ -72,7 +72,7 @@ internal fun SettingsModelSummary(state: SettingsUiState, onOpen: (Int) -> Unit)
                 title = status?.model?.takeIf { it.isNotBlank() } ?: state.selectedModel.ifBlank {
                     stringResource(R.string.settings_not_configured)
                 },
-                subtitle = status?.provider ?: stringResource(PROVIDER_PRESETS[state.selectedPresetIndex].displayNameRes),
+                subtitle = status?.provider ?: state.channelName,
                 icon = { GroupIcon(Icons.Default.Star, tint) },
                 onClick = { onOpen(R.string.settings_llm_config) },
             )
