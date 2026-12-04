@@ -89,7 +89,11 @@ fun MemoryManagementScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    if (settingsOpen) MemorySettingsDialog(onDismiss = { settingsOpen = false })
+    val activity = checkNotNull(androidx.activity.compose.LocalActivity.current as? androidx.activity.ComponentActivity)
+    val settings: dev.clawseed.demo.ui.settings.SettingsViewModel = viewModel(viewModelStoreOwner = activity, key = "memory-settings")
+    val memorySettings by settings.uiState.collectAsState()
+    LaunchedEffect(Unit) { if (!memorySettings.isLoading && !memorySettings.preparingEmbedding) settings.loadAll() }
+    if (settingsOpen) MemorySettingsDialog(onDismiss = { settingsOpen = false }, viewModel = settings)
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingDelete by remember { mutableStateOf<(() -> Unit)?>(null) }
     var deleteDescription by remember { mutableStateOf("") }
@@ -304,6 +308,7 @@ fun MemoryManagementScreen(
                 .padding(padding)
                 .memoryTabSwipe(uiState.tab) { tab -> viewModel.selectTab(tab) },
         ) {
+            dev.clawseed.demo.ui.settings.MemorySearchControls(memorySettings, settings, inSettings = false)
             ClawSeedTabRow(selectedTabIndex = uiState.tab.ordinal) {
                 ClawSeedTab(
                     selected = uiState.tab == KnowledgeTab.ABOUT_ME,

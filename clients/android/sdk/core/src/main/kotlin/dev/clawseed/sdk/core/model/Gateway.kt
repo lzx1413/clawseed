@@ -29,6 +29,7 @@ data class MemoryStatus(
     @SerialName("embedding_dims") val embeddingDims: Int = 0,
     @SerialName("search_mode") val searchMode: String = "hybrid",
     val count: Int = 0,
+    @SerialName("semantic_search_status") val semanticSearchStatus: String? = null,
 )
 
 /** One configured LLM provider profile available to persona selection. */

@@ -301,8 +301,11 @@ pub fn all_tools_with_runtime(
             config.web_search.tavily_api_key.clone(),
             5,  // max_results
             15, // timeout_secs
-        )
-        .with_deepseek_api_key(resolve_deepseek_search_key(config));
+        );
+        let search_tool = match &config.web_search.deepseek_provider {
+            Some(id) => search_tool.with_deepseek_channel(config.providers.channel_credentials(id)),
+            None => search_tool.with_deepseek_api_key(resolve_deepseek_search_key(config)),
+        };
         tools.push(Box::new(search_tool));
     }
 

@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -56,6 +56,8 @@ pub struct SqliteMemory {
     merge_strategy: MergeStrategy,
     defer_embedding: bool,
     pending_embeds: Arc<AtomicUsize>,
+    indexing: AtomicBool,
+    index_failed: AtomicBool,
 }
 
 impl SqliteMemory {
@@ -198,6 +200,8 @@ impl SqliteMemory {
             search_mode,
             merge_strategy,
             defer_embedding,
+            indexing: AtomicBool::new(false),
+            index_failed: AtomicBool::new(false),
             pending_embeds: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -717,6 +721,18 @@ impl SqliteMemory {
         Ok(count)
     }
 
+    pub(crate) fn start_backfill(self: &Arc<Self>) {
+        self.indexing.store(true, Ordering::Release);
+        let memory = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = memory.backfill_embeddings(100).await {
+                tracing::warn!(%error, "Memory index preparation failed");
+                memory.index_failed.store(true, Ordering::Release);
+            }
+            memory.indexing.store(false, Ordering::Release);
+        });
+    }
+
     /// Backfill embeddings for memories that lack them.
     ///
     /// Processes `batch_size` memories at a time to avoid API rate limits
@@ -754,11 +770,12 @@ impl SqliteMemory {
                     let bytes = vector::vec_to_bytes(&emb);
                     let conn = self.conn.clone();
                     let id = id.clone();
+                    let content = content.clone();
                     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                         let conn = conn.lock();
                         conn.execute(
-                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2",
-                            params![bytes, id],
+                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2 AND content = ?3 AND embedding IS NULL",
+                            params![bytes, id, content],
                         )?;
                         Ok(())
                     })
@@ -767,6 +784,10 @@ impl SqliteMemory {
                 }
             }
 
+            anyhow::ensure!(
+                batch_count == batch_len,
+                "Unable to embed all memories in batch"
+            );
             total_count += batch_count;
             tracing::info!(
                 "Backfill batch: embedded {batch_count}/{batch_len} memories (total: {total_count})"
@@ -784,6 +805,18 @@ impl SqliteMemory {
 
 #[async_trait]
 impl Memory for SqliteMemory {
+    fn semantic_search_status(&self) -> &'static str {
+        if self.dimensions() == 0 || self.search_mode == SearchMode::Bm25 {
+            "keyword"
+        } else if self.indexing.load(Ordering::Acquire) {
+            "indexing"
+        } else if self.index_failed.load(Ordering::Acquire) {
+            "failed"
+        } else {
+            "ready"
+        }
+    }
+
     fn name(&self) -> &str {
         "sqlite"
     }
@@ -1264,7 +1297,10 @@ impl Memory for SqliteMemory {
             return Ok(Vec::new());
         }
 
-        let effective_mode = query.search_mode.unwrap_or(self.search_mode);
+        let mut effective_mode = query.search_mode.unwrap_or(self.search_mode);
+        if effective_mode == SearchMode::Hybrid && self.indexing.load(Ordering::Acquire) {
+            effective_mode = SearchMode::Bm25;
+        }
         let query_embedding = if query.query.trim().is_empty() || effective_mode == SearchMode::Bm25
         {
             None

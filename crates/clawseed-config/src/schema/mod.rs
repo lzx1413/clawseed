@@ -190,6 +190,9 @@ pub struct Config {
     #[serde(default)]
     pub transcription: TranscriptionConfig,
 
+    #[serde(default)]
+    pub tts: TtsConfig,
+
     /// Web search configuration.
     #[serde(default)]
     pub web_search: WebSearchConfig,
@@ -907,6 +910,7 @@ impl Default for Config {
             http_request: HttpRequestConfig::default(),
             web_fetch: WebFetchConfig::default(),
             transcription: TranscriptionConfig::default(),
+            tts: TtsConfig::default(),
             web_search: WebSearchConfig::default(),
             agents: std::collections::HashMap::new(),
             locale: None,
@@ -1647,6 +1651,12 @@ pub struct TranscriptionConfig {
     pub api_key: Option<String>,
 }
 
+/// Text-to-speech provider selection.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TtsConfig {
+    pub mimo_provider: Option<String>,
+}
+
 /// Web search configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WebSearchConfig {
@@ -1661,7 +1671,9 @@ pub struct WebSearchConfig {
     pub searxng_instance_url: Option<String>,
     #[serde(default)]
     pub tavily_api_key: Option<String>,
-    /// Optional DeepSeek Search API key override. When omitted, the active
+    /// Named provider used for DeepSeek Search.
+    pub deepseek_provider: Option<String>,
+    /// Legacy DeepSeek Search API key override. When omitted, the active
     /// DeepSeek provider credential or `DEEPSEEK_API_KEY` is reused.
     #[serde(default)]
     pub deepseek_api_key: Option<String>,

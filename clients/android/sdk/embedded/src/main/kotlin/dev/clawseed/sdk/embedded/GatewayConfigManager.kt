@@ -328,9 +328,7 @@ class GatewayConfigManager(private val context: Context) {
             "[web_fetch]" to "enabled = true\nallowed_domains = [\"*\"]",
             "[http_request]" to "enabled = true\nallowed_domains = [\"*\"]",
             "[web_search]" to "enabled = true\nprovider = \"bing\"",
-            "[memory]" to """embedding_provider = "local"
-embedding_model = "gte-multilingual-base"
-merge_strategy = "rrf"
+            "[memory]" to """merge_strategy = "rrf"
 defer_embedding = true
 stable_memory_in_system_prompt = true
 conflict_mode = "combined"
@@ -347,8 +345,6 @@ session_ttl_hours = 0
 require_pairing = false
 
 [memory]
-embedding_provider = "local"
-embedding_model = "gte-multilingual-base"
 merge_strategy = "rrf"
 defer_embedding = true
 stable_memory_in_system_prompt = true

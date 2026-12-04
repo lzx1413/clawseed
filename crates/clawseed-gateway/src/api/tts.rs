@@ -49,11 +49,9 @@ pub async fn handle_api_tts(
     }
 
     let config = state.config.lock().clone();
-    let Some(api_key) = mimo_api_key(&config) else {
-        return error_response(
-            StatusCode::PRECONDITION_FAILED,
-            "MiMo API key is not configured; save a key for the mimo provider first",
-        );
+    let (api_key, base_url) = match mimo_credentials(&config) {
+        Ok(credentials) => credentials,
+        Err(error) => return error_response(StatusCode::PRECONDITION_FAILED, &error),
     };
 
     let model = request
@@ -81,10 +79,7 @@ pub async fn handle_api_tts(
         );
     }
 
-    let endpoint = format!(
-        "{}/chat/completions",
-        mimo_base_url(&config).trim_end_matches('/')
-    );
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let style = request.instructions.as_deref().unwrap_or(
         "Speak naturally and clearly. Preserve the language, punctuation, and intent of the text.",
     );
@@ -171,6 +166,16 @@ pub async fn handle_api_tts(
         .into_response()
 }
 
+fn mimo_credentials(config: &Config) -> Result<(String, String), String> {
+    if let Some(id) = &config.tts.mimo_provider {
+        let (key, url) = config.providers.channel_credentials(id)?;
+        return Ok((key.to_owned(), url.unwrap_or(DEFAULT_BASE_URL).to_owned()));
+    }
+    let key =
+        mimo_api_key(config).ok_or("MiMo API key missing. Select a provider in voice settings.")?;
+    Ok((key, mimo_base_url(config)))
+}
+
 fn mimo_api_key(config: &Config) -> Option<String> {
     config
         .providers
@@ -211,7 +216,38 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(mimo_api_key(&config).as_deref(), Some("mimo-key"));
+        assert_eq!(mimo_credentials(&config).unwrap().0, "mimo-key");
+    }
+
+    #[test]
+    fn selected_mimo_channel_survives_restore_and_never_borrows_a_key() {
+        let mut config: Config = toml::from_str(
+            r#"
+            [providers]
+            default_api_key = "other"
+            [providers.models.account]
+            base_url = "https://voice.example/v1"
+            api_key = "selected"
+            [tts]
+            mimo_provider = "account"
+            [web_search]
+            deepseek_provider = "search-account"
+        "#,
+        )
+        .unwrap();
+        config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            config.web_search.deepseek_provider.as_deref(),
+            Some("search-account")
+        );
+        assert_eq!(
+            mimo_credentials(&config).unwrap(),
+            ("selected".into(), "https://voice.example/v1".into())
+        );
+        config.providers.models.get_mut("account").unwrap().api_key = None;
+        assert!(mimo_credentials(&config).is_err());
+        config.providers.models.remove("account");
+        assert!(mimo_credentials(&config).is_err());
     }
 
     #[test]

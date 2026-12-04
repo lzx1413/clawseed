@@ -216,6 +216,8 @@ class EmbeddingModelDownloader(context: Context) {
         private const val READ_TIMEOUT_MS = 60_000
         private const val BUFFER_SIZE = 1024 * 1024
 
+        val defaultModelBytes: Long get() = MODEL_SPECS.getValue(DEFAULT_MODEL).let { it.onnxSize + it.tokenizerSize }
+
         private val MODEL_SPECS = mapOf(
             DEFAULT_MODEL to ModelSpec(
                 onnxUrl = "https://www.modelscope.cn/api/v1/models/onnx-community/gte-multilingual-base/repo?Revision=master&FilePath=onnx%2Fmodel_int8.onnx",

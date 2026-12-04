@@ -46,6 +46,7 @@ pub async fn handle_api_status(
 
     let memory_info = serde_json::json!({
         "backend": state.mem.name(),
+        "semantic_search_status": state.mem.semantic_search_status(),
         "embedding_provider": config.memory.embedding_provider.as_deref().unwrap_or("none"),
         "embedding_model": config.memory.embedding_model.as_deref().unwrap_or(""),
         "embedding_dims": match state.mem.name() {

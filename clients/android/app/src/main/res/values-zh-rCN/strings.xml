@@ -266,7 +266,12 @@
     <string name="settings_voice_backend">语音后端</string>
     <string name="settings_voice_backend_system">系统 TTS</string>
     <string name="settings_voice_backend_mimo">MiMo 云端</string>
-    <string name="settings_voice_backend_mimo_desc">使用当前 mimo Provider 的 API Key，按句生成语音；失败时自动回退到系统 TTS。</string>
+    <string name="service_provider">模型渠道</string>
+    <string name="service_provider_automatic">自动（沿用现有配置）</string>
+    <string name="service_provider_missing">所选渠道已不可用，请添加或重新选择渠道。</string>
+    <string name="service_provider_key_missing">请在模型设置中为此渠道填写 API Key。</string>
+    <string name="service_provider_empty">请先在模型设置中添加 API Key 渠道。</string>
+    <string name="settings_voice_backend_mimo_desc">按句生成语音，失败时自动使用系统语音。</string>
     <string name="settings_voice_model">MiMo TTS 模型</string>
     <string name="settings_voice_name">音色名称</string>
     <string name="settings_voice_instructions">语气指令（可选）</string>
@@ -888,4 +893,13 @@
     <string name="settings_reasoning_max">最高</string>
     <string name="settings_reasoning_compatibility">可用档位取决于模型和接口。</string>
     <string name="persona_reset_model_setting">恢复模型设置</string>
+    <string name="memory_download_size">下载模型（%1$s）</string>
+    <string name="memory_semantic_offer">要按意思查找记忆吗？</string>
+    <string name="memory_semantic_explanation">使用本地模型，搜索「通勤方式」也能找到「我每天骑车上班」。跳过后仍可保存记忆，并按关键词查找。</string>
+    <string name="memory_skip_embedding">跳过，仅用关键词</string>
+    <string name="memory_activating_model">正在启动本地语义查找…</string>
+    <string name="memory_building_index">正在为已有记忆建立索引，关键词查找可用</string>
+    <string name="memory_index_failed">记忆索引建立失败</string>
+    <string name="memory_search_hybrid">关键词 + 语义查找</string>
+    <string name="memory_search_keyword">关键词查找</string>
 </resources>

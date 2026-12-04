@@ -129,6 +129,28 @@ pub struct EmbeddingRouteConfig {
 }
 
 impl ProvidersConfig {
+    /// Resolve an explicitly selected API-key channel without borrowing other credentials.
+    pub fn channel_credentials(&self, id: &str) -> Result<(&str, Option<&str>), String> {
+        let channel = self
+            .models
+            .get(id)
+            .ok_or_else(|| format!("Provider '{id}' is missing. Select another provider."))?;
+        let key = channel
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && *key != "***MASKED***")
+            .ok_or_else(|| format!("Configure an API key for provider '{id}'."))?;
+        Ok((
+            key,
+            channel
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty()),
+        ))
+    }
+
     /// Return the fallback provider configuration, if any is defined.
     ///
     /// If a `fallback` provider name is set and a matching entry exists in

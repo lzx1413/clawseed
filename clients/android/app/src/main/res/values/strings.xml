@@ -266,7 +266,12 @@
     <string name="settings_voice_backend">Speech backend</string>
     <string name="settings_voice_backend_system">System TTS</string>
     <string name="settings_voice_backend_mimo">MiMo cloud</string>
-    <string name="settings_voice_backend_mimo_desc">Uses the API key saved for the mimo provider, synthesizes sentence-sized segments, and falls back to system TTS on failure.</string>
+    <string name="service_provider">Model provider</string>
+    <string name="service_provider_automatic">Automatic (existing configuration)</string>
+    <string name="service_provider_missing">Selected provider is unavailable. Add or select another provider.</string>
+    <string name="service_provider_key_missing">Add an API key to this provider in model settings.</string>
+    <string name="service_provider_empty">Add an API-key provider in model settings to select it here.</string>
+    <string name="settings_voice_backend_mimo_desc">Synthesizes speech by sentence and falls back to system speech on failure.</string>
     <string name="settings_voice_model">MiMo TTS model</string>
     <string name="settings_voice_name">Voice name</string>
     <string name="settings_voice_instructions">Speech instructions (optional)</string>
@@ -888,4 +893,13 @@
     <string name="settings_reasoning_max">Max</string>
     <string name="settings_reasoning_compatibility">Available levels depend on the model and endpoint.</string>
     <string name="persona_reset_model_setting">Use model setting</string>
+    <string name="memory_download_size">Download model (%1$s)</string>
+    <string name="memory_semantic_offer">Find memories by meaning?</string>
+    <string name="memory_semantic_explanation">A local model can match “commute” with “I ride my bike to work.” You can also save memories and find them by keyword.</string>
+    <string name="memory_skip_embedding">Skip and use keywords</string>
+    <string name="memory_activating_model">Starting local semantic search…</string>
+    <string name="memory_building_index">Indexing saved memories · keyword search available</string>
+    <string name="memory_index_failed">Index preparation failed</string>
+    <string name="memory_search_hybrid">Keyword + semantic search</string>
+    <string name="memory_search_keyword">Keyword search</string>
 </resources>

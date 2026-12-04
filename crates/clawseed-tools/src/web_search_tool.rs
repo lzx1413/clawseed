@@ -22,6 +22,7 @@ pub struct WebSearchTool {
     tavily_api_key: Option<String>,
     /// DeepSeek API key. This may reuse the configured DeepSeek LLM key.
     deepseek_api_key: Option<String>,
+    deepseek_channel: Option<Result<(String, String), String>>,
     max_results: usize,
     timeout_secs: u64,
 }
@@ -108,6 +109,7 @@ impl WebSearchTool {
             searxng_instance_url: None,
             tavily_api_key: None,
             deepseek_api_key: None,
+            deepseek_channel: None,
             max_results: max_results.clamp(1, 10),
             timeout_secs: timeout_secs.max(1),
         }
@@ -128,6 +130,7 @@ impl WebSearchTool {
             searxng_instance_url,
             tavily_api_key,
             deepseek_api_key: None,
+            deepseek_channel: None,
             max_results: max_results.clamp(1, 10),
             timeout_secs: timeout_secs.max(1),
         }
@@ -136,6 +139,24 @@ impl WebSearchTool {
     /// Set the optional DeepSeek Search key override.
     pub fn with_deepseek_api_key(mut self, api_key: Option<String>) -> Self {
         self.deepseek_api_key = api_key;
+        self
+    }
+
+    pub(crate) fn with_deepseek_channel(
+        mut self,
+        credentials: Result<(&str, Option<&str>), String>,
+    ) -> Self {
+        self.deepseek_channel = Some(credentials.map(|(key, base)| {
+            let base = base
+                .unwrap_or("https://api.deepseek.com/v1")
+                .trim_end_matches('/');
+            let path = if reqwest::Url::parse(base).is_ok_and(|url| url.path() == "/") {
+                "/v1/tools/search"
+            } else {
+                "/tools/search"
+            };
+            (key.to_owned(), format!("{base}{path}"))
+        }));
         self
     }
 
@@ -183,7 +204,13 @@ impl WebSearchTool {
             (1..=128).contains(&query_len),
             "DeepSeek search query must contain between 1 and 128 characters"
         );
-        let api_key = self.resolve_deepseek_api_key()?;
+        let (api_key, url) = match &self.deepseek_channel {
+            Some(selected) => selected.clone().map_err(anyhow::Error::msg)?,
+            None => (
+                self.resolve_deepseek_api_key()?,
+                "https://api.deepseek.com/v1/tools/search".to_string(),
+            ),
+        };
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(self.timeout_secs))
             .build()?;
@@ -195,7 +222,7 @@ impl WebSearchTool {
 
         for attempt in 0..3 {
             let response = client
-                .post("https://api.deepseek.com/v1/tools/search")
+                .post(&url)
                 .header("Authorization", format!("Bearer {api_key}"))
                 .header("Content-Type", "application/json")
                 .json(&body)
@@ -1045,6 +1072,34 @@ mod tests {
         assert_eq!(
             result.items[0].description.as_deref(),
             Some("A model-readable summary")
+        );
+    }
+
+    #[tokio::test]
+    async fn deepseek_uses_selected_account_and_endpoint() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/tools/search"))
+            .and(header("Authorization", "Bearer selected"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":[]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tool = WebSearchTool::new("deepseek".into(), None, 5, 15)
+            .with_deepseek_api_key(Some("other".into()))
+            .with_deepseek_channel(Ok(("selected", Some(&server.uri()))));
+        tool.search_deepseek("test").await.unwrap();
+        let tool = tool.with_deepseek_channel(Err("Provider is missing".into()));
+        assert_eq!(
+            tool.search_deepseek("test")
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            "Provider is missing"
         );
     }
 

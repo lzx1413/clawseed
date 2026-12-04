@@ -3,6 +3,7 @@ package dev.clawseed.demo.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -113,44 +114,7 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                         },
                     )
                 }
-                if (state.embeddingProvider == "local") {
-                    val progress = state.downloadProgress
-                    if (progress != null && !progress.isComplete) {
-                        Text(
-                            stringResource(R.string.settings_memory_downloading_model),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        LinearProgressIndicator(
-                            progress = { (progress.percent ?: 0) / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            (progress.percent ?: 0).toString() + "%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (state.embeddingModelDownloaded) {
-                        Text(
-                            stringResource(R.string.settings_memory_model_downloaded),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        ClawSeedOutlinedButton(
-                            onClick = viewModel::deleteEmbeddingModel,
-                            enabled = !state.isSaving,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(stringResource(R.string.settings_memory_delete_model)) }
-                    } else {
-                        ClawSeedOutlinedButton(
-                            onClick = viewModel::downloadEmbeddingModel,
-                            enabled = ready && !state.isSaving,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.settings_memory_download_model))
-                        }
-                    }
-                }
+                if (ready) MemorySearchControls(state, viewModel, inSettings = true)
                 (state.saveErrorMessage ?: fetchError ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -163,4 +127,86 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
             ClawSeedTextButton(enabled = !state.isSaving, onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         },
     )
+}
+
+internal fun shouldOfferMemoryDownload(config: org.tomlj.TomlParseResult): Boolean =
+    !config.hasErrors() && config.getString("memory.backend") != "none" &&
+        config.getString("memory.embedding_provider").isNullOrBlank() &&
+        (config.getArray("providers.embedding_routes")?.size() ?: 0) == 0 &&
+        !config.getString("memory.search_mode").equals("bm25", ignoreCase = true)
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun MemorySearchControls(state: SettingsUiState, viewModel: SettingsViewModel, inSettings: Boolean) {
+    if (state.configToml.isBlank() || state.isLoading) return
+    val config = remember(state.configToml) { Toml.parse(state.configToml) }
+    if (config.hasErrors() || config.getString("memory.backend") == "none") return
+    val offer = remember(config) { shouldOfferMemoryDownload(config) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val size = android.text.format.Formatter.formatShortFileSize(context,
+        dev.clawseed.sdk.embedded.EmbeddingModelDownloader.defaultModelBytes)
+    val download = stringResource(R.string.memory_download_size, size)
+    val local = state.embeddingProvider == "local"
+    val remote = (!local && state.embeddingProvider.isNotBlank()) ||
+        (config.getArray("providers.embedding_routes")?.size() ?: 0) > 0
+    val runtime = state.status?.memory?.semanticSearchStatus
+    val failure = state.saveErrorMessage.takeIf { state.saveErrorSection == R.string.settings_memory_download_model }
+    var dismissed by rememberSaveable { mutableStateOf(false) }
+    if (!inSettings && offer && !dismissed && !state.preparingEmbedding && failure == null) {
+        dev.clawseed.demo.ui.components.ClawSeedBottomSheet(
+            onDismissRequest = { dismissed = true; viewModel.useKeywordSearch() },
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.memory_semantic_offer), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.memory_semantic_explanation))
+                ClawSeedButton(onClick = { dismissed = true; viewModel.downloadEmbeddingModel() },
+                    modifier = Modifier.fillMaxWidth()) { Text(download) }
+                ClawSeedTextButton(onClick = { dismissed = true; viewModel.useKeywordSearch() },
+                    modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.memory_skip_embedding)) }
+            }
+        }
+    }
+    if (!inSettings && local) {
+        LaunchedEffect(state.configToml, state.preparingEmbedding) {
+            do {
+                viewModel.refreshMemoryRuntime()
+                val status = viewModel.uiState.value.status?.memory?.semanticSearchStatus
+                if (status != "indexing") break
+                kotlinx.coroutines.delay(1500)
+            } while (true)
+        }
+    }
+    if (inSettings || state.preparingEmbedding || failure != null || local || runtime == "indexing" || runtime == "ready" || config.getString("memory.search_mode").equals("bm25", ignoreCase = true)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            val label = when {
+                state.preparingEmbedding && state.downloadProgress?.isComplete == true -> R.string.memory_activating_model
+                state.preparingEmbedding -> R.string.settings_memory_downloading_model
+                runtime == "indexing" -> R.string.memory_building_index
+                runtime == "failed" -> R.string.memory_index_failed
+                runtime == "ready" -> R.string.memory_search_hybrid
+                else -> R.string.memory_search_keyword
+            }
+            Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
+            if (state.preparingEmbedding) {
+                state.downloadProgress?.takeUnless { it.isComplete }?.let { progress ->
+                    LinearProgressIndicator(progress = { (progress.percent ?: 0) / 100f }, modifier = Modifier.fillMaxWidth())
+                    Text("${progress.filename} · ${progress.percent ?: 0}%")
+                }
+            } else {
+                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (!remote && (failure != null || (local && runtime == "failed") ||
+                        (inSettings && (!local || !state.embeddingModelDownloaded || runtime == "keyword")))) {
+                    ClawSeedTextButton(onClick = viewModel::downloadEmbeddingModel, enabled = !state.isSaving) {
+                        Text(if (failure != null || runtime == "failed") stringResource(R.string.common_retry) else download)
+                    }
+                }
+                if (inSettings && local && state.embeddingModelDownloaded) {
+                    ClawSeedTextButton(onClick = viewModel::deleteEmbeddingModel, enabled = !state.isSaving) {
+                        Text(stringResource(R.string.settings_memory_delete_model))
+                    }
+                }
+            }
+        }
+    }
 }

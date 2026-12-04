@@ -256,6 +256,7 @@ fun SettingsScreen(
                     R.string.settings_search_engine -> {
                         SearchEngineCard(
                             searchEngine = uiState.searchEngine,
+                            providerPicker = { ServiceProviderPicker(uiState, "web_search.deepseek_provider", viewModel::selectDeepSeekProvider) },
                             tavilyApiKey = uiState.tavilyApiKey,
                             tavilyApiKeyVisible = uiState.tavilyApiKeyVisible,
                             onSearchEngineChange = viewModel::updateSearchEngine,
@@ -304,7 +305,12 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    R.string.settings_voice -> if (localStore != null) VoiceSettingsCard(localStore)
+                    R.string.settings_voice -> if (localStore != null) {
+                        VoiceSettingsCard(localStore) {
+                            ServiceProviderPicker(uiState, "tts.mimo_provider", viewModel::selectMiMoProvider)
+                        }
+                        SettingSaveError(uiState, R.string.settings_voice)
+                    }
                     R.string.settings_data_management -> DataTransferSection()
                     R.string.settings_gateway_status -> GatewayDetails(uiState.status, uiState.downloadProgress)
                 }
@@ -361,8 +367,42 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceSettingsCard(localStore: LocalStore) {
+private fun ServiceProviderPicker(state: SettingsUiState, setting: String, onSelect: (String) -> Unit) {
+    val channels = remember(state.configToml) {
+        modelChannels(state.configToml).filterNot { it.id == ChatGptSignIn.PROFILE }
+    }
+    val id = remember(state.configToml, setting) { org.tomlj.Toml.parse(state.configToml).getString(setting) }
+    val selected = channels.find { it.id == id }
+    var expanded by remember { mutableStateOf(false) }
+    val enabled = channels.isNotEmpty() && !state.isSaving
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = enabled && it }) {
+        ClawSeedTextField(
+            value = selected?.name ?: id ?: stringResource(R.string.service_provider_automatic),
+            onValueChange = {}, readOnly = true, enabled = enabled,
+            label = { Text(stringResource(R.string.service_provider)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+        )
+        ClawSeedGlassExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            channels.forEach { channel ->
+                DropdownMenuItem(text = { Text(if (channel.id == channel.name) channel.name else "${channel.name} (${channel.id})") },
+                    onClick = { expanded = false; onSelect(channel.id) })
+            }
+        }
+    }
+    val hint = when {
+        id != null && selected == null -> R.string.service_provider_missing
+        selected?.hasApiKey == false -> R.string.service_provider_key_missing
+        channels.isEmpty() -> R.string.service_provider_empty
+        else -> null
+    }
+    if (hint != null) Text(stringResource(hint), style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composable () -> Unit) {
     val context = LocalContext.current
     val speechOutput by localStore.speechOutputEnabled.collectAsState(initial = false)
     val speechBackend by localStore.speechBackend.collectAsState(initial = "system")
@@ -404,6 +444,7 @@ private fun VoiceSettingsCard(localStore: LocalStore) {
                 modifier = Modifier.fillMaxWidth(),
             )
             if (speechBackend == "mimo") {
+                providerPicker()
                 Text(
                     stringResource(R.string.settings_voice_backend_mimo_desc),
                     style = MaterialTheme.typography.bodySmall,
@@ -1532,6 +1573,7 @@ private fun EmbeddingCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchEngineCard(
+    providerPicker: @Composable () -> Unit,
     searchEngine: String,
     tavilyApiKey: String,
     tavilyApiKeyVisible: Boolean,
@@ -1605,11 +1647,7 @@ private fun SearchEngineCard(
             }
 
             if (searchEngine == "deepseek") {
-                Text(
-                    "Uses the API key from your configured DeepSeek LLM provider.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                providerPicker()
             }
         }
     }

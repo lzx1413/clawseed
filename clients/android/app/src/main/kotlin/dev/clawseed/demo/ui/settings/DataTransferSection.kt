@@ -1,7 +1,6 @@
 package dev.clawseed.demo.ui.settings
 
 import kotlinx.coroutines.sync.withLock
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
@@ -30,6 +29,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import dev.clawseed.demo.ui.components.ClawSeedFormDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -893,33 +896,22 @@ fun DataTransferSection() {
                 )
 
                 if (importSource == TransferEndpoint.LocalFile) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(stringResource(R.string.data_local_backups_title), style = MaterialTheme.typography.labelLarge)
-                        ClawSeedButton(
-                            onClick = {
-                                scope.launch {
-                                    localBackupsLoading = true
-                                    val result = webDavAutoBackupLocalDirectoryUri?.let { uri ->
-                                        withContext(Dispatchers.IO) { manager.listLocalBackups(Uri.parse(uri)) }
-                                    }
-                                    localBackups = result?.getOrElse { emptyList() } ?: emptyList()
-                                    localSelectedFile = localSelectedFile?.takeIf { it in localBackups } ?: localBackups.firstOrNull()
-                                    localBackupsLoading = false
+                    BackupListHeader(
+                        title = stringResource(R.string.data_local_backups_title),
+                        loading = localBackupsLoading,
+                        enabled = !webDavBusy,
+                        onRefresh = {
+                            scope.launch {
+                                localBackupsLoading = true
+                                val result = webDavAutoBackupLocalDirectoryUri?.let { uri ->
+                                    withContext(Dispatchers.IO) { manager.listLocalBackups(Uri.parse(uri)) }
                                 }
-                            },
-                            enabled = !localBackupsLoading && !webDavBusy,
-                        ) {
-                            if (localBackupsLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
+                                localBackups = result?.getOrElse { emptyList() } ?: emptyList()
+                                localSelectedFile = localSelectedFile?.takeIf { it in localBackups } ?: localBackups.firstOrNull()
+                                localBackupsLoading = false
                             }
-                            Text(stringResource(R.string.data_webdav_refresh_backups))
-                        }
-                    }
+                        },
+                    )
                     if (!localBackupsLoading && localBackups.isEmpty()) {
                         Text(
                             stringResource(R.string.data_local_backups_empty),
@@ -954,26 +946,12 @@ fun DataTransferSection() {
                 }
 
                 if (importSource == TransferEndpoint.WebDav) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.data_webdav_backups_title),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        ClawSeedButton(
-                            onClick = { scope.launch { refreshWebDavBackups() } },
-                            enabled = webDavSettingsLoaded && !webDavBackupsLoading && !webDavBusy,
-                        ) {
-                            if (webDavBackupsLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(stringResource(R.string.data_webdav_refresh_backups))
-                        }
-                    }
+                    BackupListHeader(
+                        title = stringResource(R.string.data_webdav_backups_title),
+                        loading = webDavBackupsLoading,
+                        enabled = webDavSettingsLoaded && !webDavBusy,
+                        onRefresh = { scope.launch { refreshWebDavBackups() } },
+                    )
                     webDavListError?.let { error ->
                         Text(
                             stringResource(R.string.data_webdav_list_failed, error),
@@ -1236,6 +1214,24 @@ fun DataTransferSection() {
                 ) { Text(stringResource(R.string.data_webdav_delete_backup)) }
             },
         )
+    }
+}
+
+@Composable
+private fun BackupListHeader(title: String, loading: Boolean, enabled: Boolean, onRefresh: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        ClawSeedIconButton(
+            onClick = onRefresh,
+            enabled = enabled && !loading,
+            contentDescription = stringResource(R.string.data_webdav_refresh_backups),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+            }
+        }
     }
 }
 

@@ -156,17 +156,11 @@ pub async fn create_memory_with_storage_and_routes(
                 defer_embedding,
             ) {
                 Ok(mem) => {
-                    // Optional: backfill NULL embeddings at startup.
+                    let mem = Arc::new(mem);
                     if config.backfill_on_startup && mem.dimensions() > 0 {
-                        tracing::info!("Backfilling embeddings for existing memories...");
-                        match mem.backfill_embeddings(100).await {
-                            Ok(count) => {
-                                tracing::info!("Backfilled {count} memories with embeddings")
-                            }
-                            Err(e) => tracing::warn!("Embedding backfill failed: {e}"),
-                        }
+                        mem.start_backfill();
                     }
-                    Ok(Arc::new(mem))
+                    Ok(mem)
                 }
                 Err(e) => {
                     tracing::warn!(

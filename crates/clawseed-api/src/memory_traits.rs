@@ -369,6 +369,11 @@ pub struct MaintenanceStats {
 #[async_trait]
 #[allow(clippy::too_many_arguments)]
 pub trait Memory: Send + Sync {
+    /// Current semantic search availability, including background index preparation.
+    fn semantic_search_status(&self) -> &'static str {
+        "keyword"
+    }
+
     fn name(&self) -> &str;
 
     /// Organize changed Core records within this backend's user boundary.
