@@ -16,6 +16,7 @@ const TEMPERATURE_DEFAULT: f64 = 1.0;
 const BASE_URL: &str = "https://api.anthropic.com";
 
 pub struct AnthropicProvider {
+    reasoning_effort: Option<String>,
     credential: Option<String>,
     base_url: String,
     max_tokens: u32,
@@ -202,6 +203,33 @@ struct NativeContentIn {
     input: Option<serde_json::Value>,
 }
 
+pub(crate) fn thinking_fields(model: &str, effort: &str, max_tokens: u32) -> serde_json::Value {
+    if effort == "none" {
+        return serde_json::json!({"thinking":{"type":"disabled"}});
+    }
+    let level = match effort {
+        "minimal" => "low",
+        "xhigh" => "high",
+        other => other,
+    };
+    if model.contains("claude-3")
+        || model.contains("-4-5")
+        || model.contains("-4-1")
+        || model.ends_with("-4-0")
+    {
+        let budget: u32 = match level {
+            "low" => 1024,
+            "medium" => 4096,
+            _ => 8192,
+        };
+        if max_tokens <= 1024 {
+            return serde_json::json!({});
+        }
+        return serde_json::json!({"thinking":{"type":"enabled","budget_tokens": budget.min(max_tokens - 1)}});
+    }
+    serde_json::json!({"thinking":{"type":"adaptive"},"output_config":{"effort":level}})
+}
+
 impl AnthropicProvider {
     async fn chat_once(
         &self,
@@ -255,6 +283,7 @@ impl AnthropicProvider {
             stream: None,
         };
 
+        let native_request = self.reasoning_payload(serde_json::to_value(native_request)?);
         if let Some(limits) = limits {
             anyhow::ensure!(
                 serde_json::to_vec(&native_request)?.len() <= limits.request_bytes,
@@ -288,6 +317,7 @@ impl AnthropicProvider {
             .unwrap_or(BASE_URL)
             .to_string();
         Self {
+            reasoning_effort: None,
             credential: credential
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
@@ -295,6 +325,31 @@ impl AnthropicProvider {
             base_url,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         }
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort;
+        self
+    }
+
+    fn reasoning_payload(&self, mut body: serde_json::Value) -> serde_json::Value {
+        let Some(effort) = self.reasoning_effort.as_deref().filter(|v| *v != "auto") else {
+            return body;
+        };
+        let fields = thinking_fields(
+            body["model"].as_str().unwrap_or_default(),
+            effort,
+            body["max_tokens"].as_u64().unwrap_or_default() as u32,
+        );
+        if let Some(obj) = body.as_object_mut() {
+            if effort != "none" {
+                obj.remove("temperature");
+            }
+            if let Some(fields) = fields.as_object() {
+                obj.extend(fields.clone());
+            }
+        }
+        body
     }
 
     /// Override the maximum output tokens for API requests.
@@ -970,7 +1025,7 @@ impl Provider for AnthropicProvider {
             .post(format!("{}/v1/messages", self.base_url))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
-            .json(&request);
+            .json(&self.reasoning_payload(serde_json::to_value(&request)?));
 
         request = self.apply_auth(request, credential);
 
@@ -1158,7 +1213,7 @@ impl Provider for AnthropicProvider {
             stream: Some(true),
         };
 
-        let body = Self::build_streaming_request(&native_request);
+        let body = self.reasoning_payload(Self::build_streaming_request(&native_request));
         let client = self.http_client();
         let url = format!("{}/v1/messages", self.base_url);
         let is_oauth = Self::is_setup_token(&credential);

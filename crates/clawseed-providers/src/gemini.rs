@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 /// Gemini provider supporting multiple authentication methods.
 pub struct GeminiProvider {
+    pub(crate) reasoning_effort: Option<String>,
     auth: Option<GeminiAuth>,
     oauth_project: Arc<tokio::sync::Mutex<Option<String>>>,
     oauth_cred_paths: Vec<PathBuf>,
@@ -189,6 +190,8 @@ fn build_parts(content: &str) -> Vec<Part> {
 
 #[derive(Debug, Serialize, Clone)]
 struct GenerationConfig {
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<serde_json::Value>,
     temperature: f64,
     #[serde(rename = "maxOutputTokens")]
     max_output_tokens: u32,
@@ -503,6 +506,7 @@ impl GeminiProvider {
             oauth_cred_paths,
             oauth_index: Arc::new(tokio::sync::Mutex::new(0)),
             auth_service: None,
+            reasoning_effort: None,
             auth_profile_override: None,
             max_output_tokens: 8192,
         }
@@ -577,12 +581,33 @@ impl GeminiProvider {
             } else {
                 None
             },
+            reasoning_effort: None,
             auth_profile_override: profile_override,
             max_output_tokens: 8192,
         }
     }
 
     /// Override the maximum output tokens for API requests.
+    fn thinking_config(&self, model: &str) -> Option<serde_json::Value> {
+        let effort = self.reasoning_effort.as_deref().filter(|e| *e != "auto")?;
+        if model.contains("gemini-2.5") {
+            let budget = match effort {
+                "none" => 0,
+                "minimal" | "low" => 1024,
+                "medium" => 4096,
+                _ => 8192,
+            };
+            Some(serde_json::json!({"thinkingBudget":budget}))
+        } else {
+            let level = match effort {
+                "none" | "minimal" => "minimal",
+                "xhigh" | "max" => "high",
+                level => level,
+            };
+            Some(serde_json::json!({"thinkingLevel":level}))
+        }
+    }
+
     pub fn with_max_output_tokens(mut self, max_output_tokens: u32) -> Self {
         self.max_output_tokens = max_output_tokens;
         self
@@ -1057,6 +1082,7 @@ impl GeminiProvider {
             contents,
             system_instruction,
             generation_config: GenerationConfig {
+                thinking_config: self.thinking_config(model),
                 temperature,
                 max_output_tokens: 8192,
             },
@@ -1427,6 +1453,7 @@ mod tests {
             oauth_cred_paths: Vec::new(),
             oauth_index: Arc::new(tokio::sync::Mutex::new(0)),
             auth_service: None,
+            reasoning_effort: None,
             auth_profile_override: None,
             max_output_tokens: 8192,
         }
@@ -1627,6 +1654,7 @@ mod tests {
             }],
             system_instruction: None,
             generation_config: GenerationConfig {
+                thinking_config: None,
                 temperature: 0.7,
                 max_output_tokens: 8192,
             },
@@ -1666,6 +1694,7 @@ mod tests {
             }],
             system_instruction: None,
             generation_config: GenerationConfig {
+                thinking_config: None,
                 temperature: 0.7,
                 max_output_tokens: 8192,
             },
@@ -1708,6 +1737,7 @@ mod tests {
             }],
             system_instruction: None,
             generation_config: GenerationConfig {
+                thinking_config: None,
                 temperature: 0.7,
                 max_output_tokens: 8192,
             },
@@ -1741,6 +1771,7 @@ mod tests {
                 parts: vec![Part::text("You are helpful")],
             }),
             generation_config: GenerationConfig {
+                thinking_config: None,
                 temperature: 0.7,
                 max_output_tokens: 8192,
             },
@@ -1768,6 +1799,7 @@ mod tests {
                 }],
                 system_instruction: None,
                 generation_config: Some(GenerationConfig {
+                    thinking_config: None,
                     temperature: 0.7,
                     max_output_tokens: 8192,
                 }),
@@ -2185,6 +2217,7 @@ mod tests {
             oauth_cred_paths: Vec::new(),
             oauth_index: Arc::new(tokio::sync::Mutex::new(0)),
             auth_service: None, // Missing auth_service
+            reasoning_effort: None,
             auth_profile_override: None,
             max_output_tokens: 8192,
         };

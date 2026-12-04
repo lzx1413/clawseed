@@ -88,9 +88,13 @@ impl ResponsesProvider {
         if !instructions.is_empty() {
             body["instructions"] = instructions.join("\n\n").into();
         }
-        if let Some(effort) =
-            crate::normalize_reasoning_effort(self.options.reasoning_effort.as_deref())
-        {
+        if let Some(effort) = self.options.reasoning_effort.as_deref().and_then(|value| {
+            if value == "none" {
+                Some("none".into())
+            } else {
+                crate::normalize_reasoning_effort(Some(value))
+            }
+        }) {
             body["reasoning"] = json!({"effort":effort});
         }
         if let Some(tools) = request.tools.filter(|tools| !tools.is_empty()) {

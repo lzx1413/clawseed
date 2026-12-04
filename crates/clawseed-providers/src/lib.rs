@@ -59,7 +59,8 @@ pub fn create_resilient_provider_with_registry(
         )?)
     } else if explicit_protocol == Some("anthropic") {
         let url = base_url.map(|url| url.trim_end_matches('/').trim_end_matches("/v1"));
-        let provider = anthropic::AnthropicProvider::with_base_url(api_key, url);
+        let provider = anthropic::AnthropicProvider::with_base_url(api_key, url)
+            .with_reasoning_effort(options.reasoning_effort.clone());
         Box::new(
             provider.with_max_tokens(
                 options

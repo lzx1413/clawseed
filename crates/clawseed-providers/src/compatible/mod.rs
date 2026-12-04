@@ -242,10 +242,9 @@ impl OpenAiCompatibleProvider {
         self
     }
 
-    /// Set reasoning effort for GPT-5/Codex-compatible chat-completions APIs.
+    /// Preserve explicit off and model-default choices until the request model is known.
     pub fn with_reasoning_effort(mut self, reasoning_effort: Option<String>) -> Self {
-        self.reasoning_effort =
-            crate::options::normalize_reasoning_effort(reasoning_effort.as_deref());
+        self.reasoning_effort = reasoning_effort;
         self
     }
 
@@ -478,11 +477,16 @@ impl OpenAiCompatibleProvider {
     }
 
     fn reasoning_effort_for_model(&self, model: &str) -> Option<String> {
-        let id = model.rsplit('/').next().unwrap_or(model);
-        let supports_reasoning_effort = id.starts_with("gpt-5") || id.contains("codex");
-        supports_reasoning_effort
-            .then(|| crate::options::normalize_reasoning_effort(self.reasoning_effort.as_deref()))
-            .flatten()
+        let effort = self.reasoning_effort.as_deref()?;
+        let model = model.to_ascii_lowercase();
+        if model.contains("minimax-m2") || model.ends_with("minimax-m3") {
+            return None;
+        }
+        if matches!(effort, "none" | "off" | "disabled") {
+            return (!model.contains("deepseek") && !model.contains("minimax"))
+                .then(|| "none".to_owned());
+        }
+        crate::options::normalize_reasoning_effort(Some(effort))
     }
 
     /// Serialize a request and merge `provider_extra` fields into the top-level JSON object.
@@ -511,6 +515,37 @@ impl OpenAiCompatibleProvider {
             {
                 for (k, v) in extra_obj {
                     obj.insert(k.clone(), v.clone());
+                }
+            }
+            let model = obj
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let minimax = model.contains("minimax-");
+            if minimax {
+                obj.insert("reasoning_split".into(), serde_json::json!(true));
+            }
+            if let Some(effort) = self.reasoning_effort.as_deref() {
+                // Old Android profiles also stored a binary thinking flag. The
+                // explicit effort is authoritative for both UI and API callers.
+                obj.remove("thinking");
+                let off = matches!(effort, "none" | "disabled" | "off");
+                let forced_thinking =
+                    model.contains("minimax-m4") || model.contains("minimax-m3.1");
+                if effort != "auto"
+                    && !effort.is_empty()
+                    && !forced_thinking
+                    && (model.contains("deepseek") || minimax)
+                {
+                    let mode = if off {
+                        "disabled"
+                    } else if minimax {
+                        "adaptive"
+                    } else {
+                        "enabled"
+                    };
+                    obj.insert("thinking".into(), serde_json::json!({ "type": mode }));
                 }
             }
         }
@@ -2466,6 +2501,35 @@ mod attachment_capability_tests {
 
     fn make_provider(name: &str, url: &str, key: Option<&str>) -> OpenAiCompatibleProvider {
         OpenAiCompatibleProvider::new(name, url, key, AuthStyle::Bearer)
+    }
+
+    #[test]
+    fn reasoning_payload_applies_explicit_effort_and_preserves_other_extras() {
+        for (model, effort, expected_level, thinking) in [
+            ("deepseek-flash", "auto", None, None),
+            ("deepseek-flash", "none", None, Some("disabled")),
+            ("deepseek-flash", "high", Some("high"), Some("enabled")),
+            ("MiniMax-M2.7", "none", None, Some("disabled")),
+            ("MiniMax-M3", "enabled", None, Some("adaptive")),
+            ("MiniMax-M4", "max", Some("max"), None),
+            ("custom-model", "low", Some("low"), None),
+        ] {
+            let provider = make_provider("test", "https://example.com", None)
+                .with_reasoning_effort(Some(effort.into()))
+                .with_provider_extra(serde_json::json!({"thinking":{"type":"enabled"},"other":17}));
+            let mut body = serde_json::json!({"model":model});
+            if let Some(level) = provider.reasoning_effort_for_model(model) {
+                body["reasoning_effort"] = level.into();
+            }
+            let payload = provider.merge_extra(&body);
+            assert_eq!(payload["reasoning_effort"].as_str(), expected_level);
+            assert_eq!(payload["thinking"]["type"].as_str(), thinking);
+            assert_eq!(
+                payload["reasoning_split"].as_bool(),
+                model.starts_with("MiniMax").then_some(true)
+            );
+            assert_eq!(payload["other"], 17);
+        }
     }
 
     #[test]

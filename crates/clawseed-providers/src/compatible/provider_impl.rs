@@ -991,7 +991,7 @@ impl Provider for OpenAiCompatibleProvider {
                 model: model.to_string(),
                 messages: Self::convert_messages_for_native(&effective_messages, !merge),
                 temperature,
-                reasoning_effort: self.reasoning_effort.clone(),
+                reasoning_effort: self.reasoning_effort_for_model(model),
                 tool_stream: if options.enabled {
                     self.tool_stream_for_tools(true)
                 } else {
@@ -1015,7 +1015,7 @@ impl Provider for OpenAiCompatibleProvider {
                 model: model.to_string(),
                 messages,
                 temperature,
-                reasoning_effort: self.reasoning_effort.clone(),
+                reasoning_effort: self.reasoning_effort_for_model(model),
                 tool_stream: if options.enabled {
                     self.tool_stream_for_tools(false)
                 } else {
@@ -1034,28 +1034,15 @@ impl Provider for OpenAiCompatibleProvider {
                 return stream::once(async move { Err(StreamError::Json(error)) }).boxed();
             }
         };
-        if let Some(obj) = payload.as_object_mut() {
-            if options.count_tokens {
-                obj.insert(
-                    "stream_options".into(),
-                    serde_json::json!({"include_usage": true}),
-                );
-            }
-            if let Some(ref extra) = self.provider_extra
-                && let Some(extra_obj) = extra.as_object()
-            {
-                for (k, v) in extra_obj {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
-            if let Some(extra) = request.provider_extra
-                && let Some(extra_obj) = extra.as_object()
-            {
-                for (k, v) in extra_obj {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
+        if options.count_tokens
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(
+                "stream_options".into(),
+                serde_json::json!({"include_usage": true}),
+            );
         }
+        let payload = self.merge_extra_with_request(&payload, request.provider_extra);
 
         if serde_json::to_vec(&payload)
             .map_or(true, |bytes| bytes.len() > multimodal::IMAGE_REQUEST_BYTES)

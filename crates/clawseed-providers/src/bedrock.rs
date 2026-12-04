@@ -479,6 +479,7 @@ struct ResponseToolUseWrapper {
 // ── BedrockProvider ─────────────────────────────────────────────
 
 pub struct BedrockProvider {
+    pub(crate) reasoning_effort: Option<String>,
     auth: Option<BedrockAuth>,
     max_tokens: u32,
 }
@@ -495,11 +496,13 @@ impl BedrockProvider {
         if let Some(token) = env_optional("BEDROCK_API_KEY") {
             return Self {
                 auth: Some(BedrockAuth::BearerToken(token)),
+                reasoning_effort: None,
                 max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
             };
         }
         Self {
             auth: AwsCredentials::from_env().ok().map(BedrockAuth::SigV4),
+            reasoning_effort: None,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         }
     }
@@ -509,12 +512,14 @@ impl BedrockProvider {
         if let Some(token) = env_optional("BEDROCK_API_KEY") {
             return Self {
                 auth: Some(BedrockAuth::BearerToken(token)),
+                reasoning_effort: None,
                 max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
             };
         }
         let auth = AwsCredentials::resolve().await.ok().map(BedrockAuth::SigV4);
         Self {
             auth,
+            reasoning_effort: None,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         }
     }
@@ -523,6 +528,7 @@ impl BedrockProvider {
     pub fn with_bearer_token(token: &str) -> Self {
         Self {
             auth: Some(BedrockAuth::BearerToken(token.to_string())),
+            reasoning_effort: None,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         }
     }
@@ -1025,7 +1031,18 @@ impl BedrockProvider {
         model: &str,
         request_body: &ConverseRequest,
     ) -> anyhow::Result<ConverseResponse> {
-        let payload = serde_json::to_vec(request_body)?;
+        let mut body = serde_json::to_value(request_body)?;
+        if let Some(effort) = self.reasoning_effort.as_deref().filter(|v| *v != "auto") {
+            body["additionalModelRequestFields"] = if model.contains("claude") {
+                if let Some(config) = body["inferenceConfig"].as_object_mut() {
+                    config.remove("temperature");
+                }
+                crate::anthropic::thinking_fields(model, effort, self.max_tokens)
+            } else {
+                serde_json::json!({"reasoning_effort":effort})
+            };
+        }
+        let payload = serde_json::to_vec(&body)?;
 
         // Debug: log image blocks in payload (truncated)
         if let Ok(debug_val) = serde_json::from_slice::<serde_json::Value>(&payload)
@@ -1835,6 +1852,7 @@ mod tests {
     async fn warmup_without_credentials_is_noop() {
         let provider = BedrockProvider {
             auth: None,
+            reasoning_effort: None,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         };
         let result = provider.warmup().await;
@@ -1845,6 +1863,7 @@ mod tests {
     fn capabilities_reports_native_tool_calling() {
         let provider = BedrockProvider {
             auth: None,
+            reasoning_effort: None,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
         };
         let caps = provider.capabilities();
