@@ -40,6 +40,8 @@ data class ProviderInfo(
     val model: String? = null,
     val models: List<String> = emptyList(),
     val active: Boolean = false,
+    @SerialName("reasoning_effort") val reasoningEffort: String = "auto",
+    val vision: String = "auto",
 )
 
 /** Description of one tool exposed by the gateway. */
@@ -140,6 +142,7 @@ data class PersonaDetail(
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,
+    @SerialName("uses_provider_defaults") val usesProviderDefaults: Boolean = false,
 )
 
 /** Payload for creating or updating a persona. */

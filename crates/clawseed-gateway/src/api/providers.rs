@@ -36,6 +36,10 @@ pub async fn handle_api_providers(
                 } else {
                     entry.models.clone()
                 },
+                "vision": entry.vision,
+                "reasoning_effort": entry.reasoning_effort.as_deref()
+                    .or_else(|| entry.provider_extra.as_ref()?.pointer("/thinking/type")?.as_str().map(|kind| if kind == "disabled" { "none" } else { "medium" }))
+                    .or(config.runtime.reasoning_effort.as_deref()).unwrap_or("auto"),
                 "active": config.providers.fallback.as_deref() == Some(id),
             })
         })

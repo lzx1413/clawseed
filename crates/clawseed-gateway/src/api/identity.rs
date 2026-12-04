@@ -171,6 +171,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
 
     serde_json::json!({
         "name": "default",
+        "uses_provider_defaults": true,
         "is_persona": true,
         "identity": config.identity,
         "has_identity": config.identity.aieos_inline.is_some()

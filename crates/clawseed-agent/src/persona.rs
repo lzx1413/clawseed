@@ -162,12 +162,12 @@ fn apply_provider_overrides(cfg: &mut Config, entry: &AgentEntryConfig) {
             if let Some(selected_model) = selected_default_model.clone() {
                 provider.model = Some(selected_model);
             }
-            return;
+        } else {
+            if provider.model.as_deref() != Some(model.trim()) {
+                provider.vision = Default::default();
+            }
+            provider.model = Some(model.trim().to_string());
         }
-        if provider.model.as_deref() != Some(model.trim()) {
-            provider.vision = Default::default();
-        }
-        provider.model = Some(model.trim().to_string());
     }
 
     if let Some(vision) = entry.vision {
@@ -175,6 +175,9 @@ fn apply_provider_overrides(cfg: &mut Config, entry: &AgentEntryConfig) {
     }
 
     if let Some(enabled) = entry.thinking_enabled {
+        if entry.reasoning_effort.is_none() {
+            provider.reasoning_effort = Some(if enabled { "medium" } else { "none" }.into());
+        }
         let thinking_type = if enabled { "enabled" } else { "disabled" };
         let mut extra = provider
             .provider_extra
