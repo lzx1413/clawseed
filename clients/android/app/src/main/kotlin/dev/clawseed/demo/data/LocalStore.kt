@@ -258,8 +258,6 @@ class LocalStore(private val context: Context) {
     }
 
     // --- Export/import all preferences (for data transfer) ---
-    // Keys that contain sensitive data (API keys, tokens).
-    private val SENSITIVE_KEYS = setOf("bearer_token", "provider_api_keys")
 
     /** Exports all preference keys with type information for round-trip fidelity. */
     suspend fun exportAllPreferences(): Map<String, Map<String, Any?>> {
@@ -295,9 +293,6 @@ class LocalStore(private val context: Context) {
             }
         }
     }
-
-    /** Returns the set of sensitive preference keys (for stripping during export). */
-    fun sensitiveKeys(): Set<String> = SENSITIVE_KEYS
 
     private fun serializeApiKeyMap(map: Map<String, String>): String {
         if (map.isEmpty()) return "{}"

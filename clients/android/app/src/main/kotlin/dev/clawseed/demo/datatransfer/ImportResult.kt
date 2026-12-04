@@ -13,6 +13,7 @@ data class ImportResult(
     val skippedProfileItems: Int = 0,
     val importedProfile: Boolean = false,
     val importedConfig: Boolean = false,
+    val importedBackupSettings: Boolean = false,
     val importedTasks: Int = 0,
     val warnings: List<String> = emptyList(),
     val errors: List<String> = emptyList(),

@@ -13,8 +13,6 @@ data class ExportManifest(
     val appVersion: String,
     /** Which categories are included in this ZIP. */
     val categories: List<String>,
-    /** Whether sensitive data (API keys, tokens) was excluded. */
-    val excludeSensitive: Boolean = false,
 ) {
     companion object {
         const val CURRENT_VERSION = 1

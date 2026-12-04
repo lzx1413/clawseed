@@ -22,7 +22,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -48,7 +47,6 @@ class DataTransferManager(private val context: Context) {
     /** Writes an unencrypted ZIP backup into the user-selected persistent SAF directory. */
     suspend fun backupToLocal(
         categories: Set<DataCategory>,
-        excludeSensitive: Boolean,
         directoryUri: Uri,
     ): Result<LocalBackupResult> = withContext(Dispatchers.IO) {
         var temporary: File? = null
@@ -58,7 +56,7 @@ class DataTransferManager(private val context: Context) {
             val name = webDavBackupFileName(categories)
             temporary = File.createTempFile("clawseed-local-", ".zip", context.cacheDir)
             FileOutputStream(temporary!!).use { output ->
-                exportData(categories, excludeSensitive, output).getOrThrow()
+                exportData(categories, output).getOrThrow()
             }
             directory.findFile(name)?.delete()
             val target = requireNotNull(directory.createFile("application/zip", name)) {
@@ -134,7 +132,6 @@ class DataTransferManager(private val context: Context) {
     /** Encrypts the selected export categories and atomically uploads them to WebDAV. */
     suspend fun backupToWebDav(
         categories: Set<DataCategory>,
-        excludeSensitive: Boolean,
         url: String,
         remotePath: String,
         username: String?,
@@ -147,7 +144,7 @@ class DataTransferManager(private val context: Context) {
             archiveFile = File.createTempFile("clawseed-export-", ".zip", tempDir)
             require(categories.isNotEmpty()) { "Select at least one data category" }
             FileOutputStream(archiveFile!!).use { output ->
-                exportData(categories, excludeSensitive, output).getOrThrow()
+                exportData(categories, output).getOrThrow()
             }
             Result.success(webDav.uploadFile(
                 url,
@@ -256,27 +253,19 @@ class DataTransferManager(private val context: Context) {
 
     suspend fun exportData(
         categories: Set<DataCategory>,
-        excludeSensitive: Boolean,
         outputStream: OutputStream,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        archiveLock.withLock { exportArchive(categories, excludeSensitive, outputStream) }
+        archiveLock.withLock { exportArchive(categories, outputStream) }
     }
 
-    private suspend fun exportArchive(categories: Set<DataCategory>, excludeSensitive: Boolean, outputStream: OutputStream): Result<Unit> =
+    private suspend fun exportArchive(categories: Set<DataCategory>, outputStream: OutputStream): Result<Unit> =
         try {
             val zipOut = ZipOutputStream(outputStream)
-            val effectiveCategories = if (excludeSensitive) {
-                categories - setOf(DataCategory.MEMORY, DataCategory.USER_PROFILE)
-            } else {
-                categories
-            }
-
             // Write manifest
             val manifest = ExportManifest(
                 timestamp = System.currentTimeMillis(),
                 appVersion = BuildConfig.VERSION_NAME,
-                categories = effectiveCategories.map { it.name },
-                excludeSensitive = excludeSensitive,
+                categories = categories.map { it.name },
             )
             zipOut.putNextEntry(ZipEntry("manifest.json"))
             zipOut.write(json.encodeToString(ExportManifest.serializer(), manifest).toByteArray())
@@ -286,9 +275,9 @@ class DataTransferManager(private val context: Context) {
             val prefs = localStore.exportAllPreferences()
             val tasks = taskStore.tasksAsList()
 
-            for (category in effectiveCategories) {
+            for (category in categories) {
                 when (category) {
-                    DataCategory.CONFIG -> exportConfig(zipOut, excludeSensitive, prefs, tasks)
+                    DataCategory.CONFIG -> exportConfig(zipOut, prefs, tasks)
                     DataCategory.MEMORY -> exportMemory(zipOut)
                     DataCategory.SESSIONS -> exportSessions(zipOut)
                     DataCategory.PLUGINS -> pluginArchive().export(zipOut)
@@ -299,7 +288,7 @@ class DataTransferManager(private val context: Context) {
             }
 
             zipOut.finish()
-            Log.i(TAG, "Export completed: ${effectiveCategories.map { it.name }}")
+            Log.i(TAG, "Export completed: ${categories.map { it.name }}")
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -307,32 +296,19 @@ class DataTransferManager(private val context: Context) {
 
     private fun exportConfig(
         zipOut: ZipOutputStream,
-        excludeSensitive: Boolean,
         prefs: Map<String, Map<String, Any?>>,
         tasks: List<ScheduledTask>,
     ) {
         // clawseed.toml
-        val configFile = configManager.configFile()
-        if (configFile.exists()) {
-            var tomlContent = configFile.readText()
-            if (excludeSensitive) {
-                tomlContent = stripSensitiveToml(tomlContent)
-            }
-            zipOut.putNextEntry(ZipEntry("config/clawseed.toml"))
-            zipOut.write(tomlContent.toByteArray())
-            zipOut.closeEntry()
-        }
+        ArchiveFiles.exportConfig(zipOut, configManager.configFile())
 
         // preferences.json — serialize as JSON string map manually since Map<String, Any?> isn't @Serializable
-        val prefsToExport = if (excludeSensitive) {
-            prefs.filterKeys { it !in localStore.sensitiveKeys() }
-        } else {
-            prefs
-        }
-        val prefsJson = serializePreferencesMap(prefsToExport)
+        val prefsJson = serializePreferencesMap(prefs)
         zipOut.putNextEntry(ZipEntry("config/preferences.json"))
         zipOut.write(prefsJson.toByteArray())
         zipOut.closeEntry()
+
+        BackupSettingsArchive(WebDavSettingsStore(context).load(), WebDavAutoBackupStore(context).load()).write(zipOut)
 
         // scheduled_tasks.json
         zipOut.putNextEntry(ZipEntry("config/scheduled_tasks.json"))
@@ -349,11 +325,11 @@ class DataTransferManager(private val context: Context) {
         val dbFile = configManager.memoryDbFile()
         if (dbFile.exists()) {
             configManager.checkpointWal(dbFile)
-            addFileToZip(zipOut, dbFile, "memory/brain.db")
+            ArchiveFiles.addFileToZip(zipOut, dbFile, "memory/brain.db")
         }
         val snapshot = File(configManager.workspaceDir(), "MEMORY_SNAPSHOT.md")
         if (snapshot.exists()) {
-            addFileToZip(zipOut, snapshot, "memory/MEMORY_SNAPSHOT.md")
+            ArchiveFiles.addFileToZip(zipOut, snapshot, "memory/MEMORY_SNAPSHOT.md")
         }
     }
 
@@ -361,7 +337,7 @@ class DataTransferManager(private val context: Context) {
         val dbFile = configManager.sessionsDbFile()
         if (dbFile.exists()) {
             configManager.checkpointWal(dbFile)
-            addFileToZip(zipOut, dbFile, "sessions/sessions.db")
+            ArchiveFiles.addFileToZip(zipOut, dbFile, "sessions/sessions.db")
         }
     }
 
@@ -384,7 +360,7 @@ class DataTransferManager(private val context: Context) {
         val personalityDir = configManager.personalityDir()
         if (!personalityDir.exists()) return
         for (file in personalityDir.listFiles()?.filter { it.isFile } ?: emptyList()) {
-            addFileToZip(zipOut, file, "personality/${file.name}")
+            ArchiveFiles.addFileToZip(zipOut, file, "personality/${file.name}")
         }
         // Also check workspace root for SOUL.md (fallback location)
         val workspaceDir = configManager.workspaceDir()
@@ -392,7 +368,7 @@ class DataTransferManager(private val context: Context) {
         for (name in PERSONALITY_FILES) {
             val rootFile = File(workspaceDir, name)
             if (rootFile.exists() && !File(personalityDir, name).exists()) {
-                addFileToZip(zipOut, rootFile, "personality/${name}")
+                ArchiveFiles.addFileToZip(zipOut, rootFile, "personality/${name}")
             }
         }
     }
@@ -459,6 +435,7 @@ class DataTransferManager(private val context: Context) {
             var importedProfileItems = 0
             var skippedProfileItems = 0
             var importedProfile = false
+            var importedBackupSettings = false
             var importedConfig = false
             var importedTasks = 0
 
@@ -471,6 +448,21 @@ class DataTransferManager(private val context: Context) {
                     when (category) {
                         DataCategory.CONFIG -> {
                             importedConfig = importConfig(tempDir)
+                            val backup = BackupSettingsArchive.read(tempDir)
+                            if (backup != null) {
+                                val grants = context.contentResolver.persistedUriPermissions
+                                    .filter { it.isReadPermission && it.isWritePermission }
+                                    .map { it.uri.toString() }
+                                val autoStore = WebDavAutoBackupStore(context)
+                                val auto = backup.restoredPlan(grants, autoStore.load().localDirectoryUri)
+                                WebDavSettingsStore(context).save(backup.webDav)
+                                autoStore.save(auto)
+                                importedBackupSettings = true
+                                WebDavAutoBackupScheduler.apply(context, auto)
+                                if (auto.enabled && auto.destination != AutoBackupDestination.WEBDAV && auto.localDirectoryUri == null) {
+                                    warnings.add(context.getString(R.string.data_webdav_auto_local_directory_missing))
+                                }
+                            }
                             importedTasks = importScheduledTasks(tempDir)
                         }
                         DataCategory.MEMORY -> {
@@ -542,6 +534,7 @@ class DataTransferManager(private val context: Context) {
                 skippedProfileItems = skippedProfileItems,
                 importedProfile = importedProfile,
                 importedConfig = importedConfig,
+                importedBackupSettings = importedBackupSettings,
                 importedTasks = importedTasks,
                 warnings = warnings,
                 errors = errors,
@@ -561,11 +554,7 @@ class DataTransferManager(private val context: Context) {
     }
 
     private suspend fun importConfig(tempDir: File): Boolean {
-        val importedToml = File(tempDir, "config/clawseed.toml")
-        if (!importedToml.exists()) return false
-
-        val configFile = configManager.configFile()
-        importedToml.copyTo(configFile, overwrite = true)
+        if (!ArchiveFiles.restoreConfig(tempDir, configManager.configFile())) return false
 
         val importedPrefs = File(tempDir, "config/preferences.json")
         if (importedPrefs.exists()) {
@@ -874,14 +863,6 @@ class DataTransferManager(private val context: Context) {
 
     // --- Helpers --------------------------------------------------------
 
-    private fun addFileToZip(zipOut: ZipOutputStream, file: File, entryName: String) {
-        zipOut.putNextEntry(ZipEntry(entryName))
-        BufferedInputStream(FileInputStream(file)).use { input ->
-            input.copyTo(zipOut, bufferSize = 8192)
-        }
-        zipOut.closeEntry()
-    }
-
     private fun addDirectoryToZip(zipOut: ZipOutputStream, dir: File, prefix: String) {
         val files = dir.listFiles()
         if (files != null) {
@@ -889,21 +870,10 @@ class DataTransferManager(private val context: Context) {
                 if (file.isDirectory) {
                     addDirectoryToZip(zipOut, file, "$prefix/${file.name}")
                 } else {
-                    addFileToZip(zipOut, file, "$prefix/${file.name}")
+                    ArchiveFiles.addFileToZip(zipOut, file, "$prefix/${file.name}")
                 }
             }
         }
-    }
-
-    /** Strips API keys and sensitive values from TOML content. */
-    private fun stripSensitiveToml(toml: String): String {
-        return toml.lines().map { line ->
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("api_key") || trimmed.startsWith("tavily_api_key")) {
-                val key = line.substringBefore("=").trim()
-                if (key == "api_keys") "$key = []" else "$key = \"***\""
-            } else line
-        }.joinToString("\n")
     }
 
     /** Serializes a preferences map with type discriminators to JSON. */

@@ -13,6 +13,7 @@ import dev.clawseed.demo.scheduled.TaskRepeat
 enum class WebDavAutoBackupFrequency { DAILY, WEEKLY }
 enum class AutoBackupDestination { LOCAL, WEBDAV, LOCAL_AND_WEBDAV }
 
+@kotlinx.serialization.Serializable
 data class WebDavAutoBackupSettings(
     val enabled: Boolean = false,
     val frequency: WebDavAutoBackupFrequency = WebDavAutoBackupFrequency.DAILY,
@@ -23,9 +24,9 @@ data class WebDavAutoBackupSettings(
     val hour: Int = 3,
     val minute: Int = 0,
     val weeklyDay: Int = currentWeekday(),
-    val lastSuccessAt: Long? = null,
-    val lastFailure: String? = null,
-    val retryCount: Int = 0,
+    @kotlinx.serialization.Transient val lastSuccessAt: Long? = null,
+    @kotlinx.serialization.Transient val lastFailure: String? = null,
+    @kotlinx.serialization.Transient val retryCount: Int = 0,
 ) {
     fun normalized(): WebDavAutoBackupSettings = copy(
         retainCount = retainCount.coerceIn(1, 100),
@@ -105,7 +106,8 @@ object WebDavAutoBackupScheduler {
     suspend fun apply(context: Context, settings: WebDavAutoBackupSettings) {
         val store = ScheduledTaskStore(context)
         val current = store.tasksAsList().find { it.id == TASK_ID }
-        if (!settings.enabled) {
+        val needsDirectory = settings.destination != AutoBackupDestination.WEBDAV && settings.localDirectoryUri == null
+        if (!settings.enabled || needsDirectory) {
             ScheduledTaskManager.cancelAlarm(context, TASK_ID)
             if (current != null) store.deleteTask(TASK_ID)
             return

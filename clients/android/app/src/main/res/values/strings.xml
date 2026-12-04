@@ -204,8 +204,6 @@
     <!-- ========== Data Transfer ========== -->
     <string name="data_export">Export Data</string>
     <string name="data_import">Import Data</string>
-    <string name="data_exclude_sensitive">Exclude sensitive data</string>
-    <string name="data_exclude_sensitive_desc">Exclude API keys, auth tokens, user profile, and long-term memory. Turn this off only for a complete archive that may contain personal data.</string>
     <string name="data_exporting">Exporting…</string>
     <string name="data_export_btn">Export</string>
     <string name="data_importing">Importing…</string>
@@ -236,7 +234,7 @@
 
     <!-- DataCategory enum -->
     <string name="enum_data_category_config">Config</string>
-    <string name="enum_data_category_config_desc">Export clawseed.toml, app preferences, scheduled tasks</string>
+    <string name="enum_data_category_config_desc">Includes clawseed.toml, app preferences, scheduled tasks, WebDAV credentials and the backup schedule</string>
     <string name="enum_data_category_memory">Memory</string>
     <string name="enum_data_category_memory_desc">Export memory database (brain.db)</string>
     <string name="enum_data_category_sessions">Sessions</string>
@@ -743,7 +741,7 @@
     <string name="data_webdav_check_line">%1$s: %2$s</string>
     <string name="data_webdav_auto_title">Automatic backup</string>
     <string name="data_webdav_auto_task_name">Automatic backup</string>
-    <string name="data_webdav_auto_desc">Back up all categories at the configured time. Sensitive categories are excluded.</string>
+    <string name="data_webdav_auto_desc">Back up all categories at the scheduled time, including API keys in the configuration.</string>
     <string name="data_webdav_auto_enable">Enable automatic backup</string>
     <string name="data_webdav_auto_destination">Backup destination</string>
     <string name="data_webdav_auto_destination_local">Local</string>

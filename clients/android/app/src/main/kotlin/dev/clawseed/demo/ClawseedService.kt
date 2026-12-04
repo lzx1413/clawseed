@@ -447,7 +447,7 @@ class ClawseedService : Service() {
                 val localUri = requireNotNull(auto.localDirectoryUri?.takeIf(String::isNotBlank)?.let(Uri::parse)) {
                     getString(R.string.svc_local_backup_directory_missing)
                 }
-                val local = manager.backupToLocal(categories, excludeSensitive = true, directoryUri = localUri).getOrThrow()
+                val local = manager.backupToLocal(categories, directoryUri = localUri).getOrThrow()
                 manager.pruneLocalBackups(localUri, auto.retainCount).getOrThrow()
                 messages += getString(R.string.svc_local_backup_success, local.bytes)
             }
@@ -455,7 +455,6 @@ class ClawseedService : Service() {
                 val remotePath = webDavRemoteBackupPath(settings.remoteDirectory, categories)
                 val remote = manager.backupToWebDav(
                     categories = categories,
-                    excludeSensitive = true,
                     url = settings.url,
                     remotePath = remotePath,
                     username = settings.username.takeIf(String::isNotBlank),

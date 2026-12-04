@@ -204,8 +204,6 @@
     <!-- ========== Data Transfer ========== -->
     <string name="data_export">导出数据</string>
     <string name="data_import">导入数据</string>
-    <string name="data_exclude_sensitive">排除敏感数据</string>
-    <string name="data_exclude_sensitive_desc">排除 API 密钥、认证令牌、用户画像和长期记忆。仅在需要可能包含个人数据的完整归档时关闭。</string>
     <string name="data_exporting">导出中…</string>
     <string name="data_export_btn">导出</string>
     <string name="data_importing">导入中…</string>
@@ -236,7 +234,7 @@
 
     <!-- DataCategory enum -->
     <string name="enum_data_category_config">配置</string>
-    <string name="enum_data_category_config_desc">导出 clawseed.toml、应用偏好、定时任务</string>
+    <string name="enum_data_category_config_desc">包含 clawseed.toml、应用偏好、定时任务、WebDAV 凭据和自动备份计划</string>
     <string name="enum_data_category_memory">记忆</string>
     <string name="enum_data_category_memory_desc">导出记忆数据库 (brain.db)</string>
     <string name="enum_data_category_sessions">会话</string>
@@ -743,7 +741,7 @@
     <string name="data_webdav_check_line">%1$s：%2$s</string>
     <string name="data_webdav_auto_title">自动备份</string>
     <string name="data_webdav_auto_task_name">自动备份</string>
-    <string name="data_webdav_auto_desc">按设置的时间备份全部类别，敏感类别会排除。</string>
+    <string name="data_webdav_auto_desc">按设置的时间备份全部类别，包括配置中的 API 密钥。</string>
     <string name="data_webdav_auto_enable">启用自动备份</string>
     <string name="data_webdav_auto_destination">备份目标</string>
     <string name="data_webdav_auto_destination_local">本地</string>

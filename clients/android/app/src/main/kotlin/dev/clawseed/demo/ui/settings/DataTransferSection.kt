@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,7 +82,6 @@ fun DataTransferSection() {
 
     // Export state
     var selectedExportCategories by remember { mutableStateOf(emptySet<DataCategory>()) }
-    var excludeSensitive by remember { mutableStateOf(true) }
     var isExporting by remember { mutableStateOf(false) }
     var exportError by remember { mutableStateOf<String?>(null) }
     var exportSuccess by remember { mutableStateOf<String?>(null) }
@@ -107,7 +107,8 @@ fun DataTransferSection() {
     var webDavAutoBackupLastFailure by remember { mutableStateOf<String?>(null) }
     var webDavAutoBackupRetryCount by remember { mutableStateOf(0) }
     var webDavAutoBackupRunning by remember { mutableStateOf(false) }
-    var webDavSettingsLoaded by remember { mutableStateOf(false) }
+    var webDavSettingsLoadCount by remember { mutableIntStateOf(0) }
+    val webDavSettingsLoaded = webDavSettingsLoadCount > 0
     var webDavBusy by remember { mutableStateOf(false) }
     var webDavStatus by remember { mutableStateOf<String?>(null) }
     var autoBackupStatus by remember { mutableStateOf<String?>(null) }
@@ -127,7 +128,8 @@ fun DataTransferSection() {
     var importSource by remember { mutableStateOf(TransferEndpoint.LocalFile) }
     var webDavSelectedFile by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
+    var importResult by remember { mutableStateOf<ImportResult?>(null) }
+    suspend fun loadBackupSettings() {
         val settings = withContext(Dispatchers.IO) { webDavSettingsStore.load() }
         webDavUrl = settings.url
         webDavDirectory = settings.remoteDirectory
@@ -150,8 +152,10 @@ fun DataTransferSection() {
         webDavAutoBackupLastSuccessAt = auto.lastSuccessAt
         webDavAutoBackupLastFailure = auto.lastFailure
         webDavAutoBackupRetryCount = auto.retryCount
-        webDavSettingsLoaded = true
+        webDavSettingsLoadCount++
     }
+
+    LaunchedEffect(Unit) { loadBackupSettings() }
 
     LaunchedEffect(webDavAutoBackupRunning) {
         if (!webDavAutoBackupRunning) return@LaunchedEffect
@@ -233,10 +237,10 @@ fun DataTransferSection() {
     var localBackupsLoading by remember { mutableStateOf(false) }
     var localSelectedFile by remember { mutableStateOf<DataTransferManager.LocalBackup?>(null) }
     var isImporting by remember { mutableStateOf(false) }
-    var importResult by remember { mutableStateOf<ImportResult?>(null) }
+
     var importError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(importSource, webDavSettingsLoaded, webDavAutoBackupLocalDirectoryUri) {
+    LaunchedEffect(importSource, webDavSettingsLoadCount, webDavAutoBackupLocalDirectoryUri) {
         if (importSource == TransferEndpoint.WebDav && webDavSettingsLoaded) {
             refreshWebDavBackups()
         } else if (importSource == TransferEndpoint.LocalFile && webDavSettingsLoaded) {
@@ -306,7 +310,7 @@ fun DataTransferSection() {
             try {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        manager.exportData(selectedExportCategories, excludeSensitive, outputStream)
+                        manager.exportData(selectedExportCategories, outputStream)
                             .getOrElse { throw it }
                     }
                 }
@@ -336,6 +340,7 @@ fun DataTransferSection() {
                     } ?: throw IllegalStateException(cannotReadFile)
                 }
                 importResult = result
+                if (result.importedBackupSettings) loadBackupSettings()
             } catch (e: Exception) {
                 importError = importFailedFormat.format(e.message ?: "")
             } finally {
@@ -357,9 +362,9 @@ fun DataTransferSection() {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        webDavAutoBackupStore.save(
-                            webDavAutoBackupStore.load().copy(localDirectoryUri = uri.toString()),
-                        )
+                        val updated = webDavAutoBackupStore.load().copy(localDirectoryUri = uri.toString())
+                        webDavAutoBackupStore.save(updated)
+                        WebDavAutoBackupScheduler.apply(context, updated)
                     }
                     autoBackupStatus = context.getString(R.string.data_webdav_auto_local_directory_selected)
                 } catch (error: Exception) {
@@ -444,14 +449,6 @@ fun DataTransferSection() {
                     )
                 }
 
-                // Exclude sensitive switch
-                SettingsSwitchRow(
-                    title = stringResource(R.string.data_exclude_sensitive),
-                    subtitle = stringResource(R.string.data_exclude_sensitive_desc),
-                    checked = excludeSensitive,
-                    onCheckedChange = { excludeSensitive = it },
-                )
-
                 Text(stringResource(R.string.data_transfer_destination), style = MaterialTheme.typography.labelLarge)
                 val endpoints = listOf(TransferEndpoint.LocalFile, TransferEndpoint.WebDav)
                 ClawSeedSegmentedPill(
@@ -475,7 +472,6 @@ fun DataTransferSection() {
                                     val remoteFile = remoteBackupPath(webDavDirectory, fileName)
                                     val result = manager.backupToWebDav(
                                         selectedExportCategories,
-                                        excludeSensitive,
                                         webDavUrl,
                                         remoteFile,
                                         webDavUsername.takeIf(String::isNotBlank),
@@ -487,14 +483,7 @@ fun DataTransferSection() {
                                         webDavLastFile = remoteFile
                                         webDavSelectedFile = remoteFile
                                         saveWebDavSettings(remoteFile)
-                                        selectedImportCategories = if (excludeSensitive) {
-                                            selectedExportCategories - setOf(
-                                                DataCategory.MEMORY,
-                                                DataCategory.USER_PROFILE,
-                                            )
-                                        } else {
-                                            selectedExportCategories
-                                        }
+                                        selectedImportCategories = selectedExportCategories
                                         webDavStatus = webDavBackupDoneFormat.format(upload.bytes)
                                     } else {
                                         webDavStatus = webDavFailedFormat.format(
@@ -1092,6 +1081,7 @@ fun DataTransferSection() {
                                             .getOrElse { throw it }
                                     }
                                     importResult = result
+                                    if (result.importedBackupSettings) loadBackupSettings()
                                 } catch (e: Exception) {
                                     importError = importFailedFormat.format(e.message ?: "")
                                 } finally {
@@ -1116,6 +1106,7 @@ fun DataTransferSection() {
                                     )
                                     if (result.isSuccess) {
                                         importResult = result.getOrThrow()
+                                        if (importResult?.importedBackupSettings == true) loadBackupSettings()
                                         webDavStatus = webDavRestoreDone
                                     } else {
                                         webDavStatus = webDavFailedFormat.format(

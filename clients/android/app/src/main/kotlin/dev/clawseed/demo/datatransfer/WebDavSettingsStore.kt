@@ -11,6 +11,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+@kotlinx.serialization.Serializable
 data class WebDavSettings(
     val url: String = "",
     val remoteDirectory: String = "clawseed",
