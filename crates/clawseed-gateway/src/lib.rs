@@ -11,6 +11,7 @@ pub mod api;
 pub mod ask_user;
 pub mod auth_rate_limit;
 pub mod handlers;
+pub mod memory_maintenance;
 pub mod ratelimit;
 pub mod remote_tool;
 mod session_assets;
@@ -107,6 +108,7 @@ pub struct AppState {
     pub model: String,
     pub temperature: f64,
     pub mem: Arc<dyn Memory>,
+    pub maintenance_lock: Arc<tokio::sync::Mutex<()>>,
     pub user_profile_store: Option<Arc<dyn UserProfileStore>>,
     pub auto_save: bool,
     /// SHA-256 hash of `X-Webhook-Secret` (hex-encoded), never plaintext.
@@ -633,6 +635,7 @@ pub async fn run_gateway(
         cost_tracker,
         event_tx,
         event_buffer,
+        maintenance_lock: Default::default(),
         shutdown_tx,
         node_registry,
         session_backend,
@@ -644,6 +647,10 @@ pub async fn run_gateway(
         active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         ask_user_manager,
     };
+
+    // Maintenance only inspects memories already committed to SQLite, so it
+    // can run concurrently with an active chat turn.
+    memory_maintenance::spawn_scheduler(&state);
 
     // Config PUT needs larger body limit (1MB)
     if let Some(backend) = state.session_backend.as_ref() {
@@ -765,6 +772,10 @@ pub async fn run_gateway(
         .route("/api/memory", get(api::handle_api_memory_list))
         .route("/api/memory", post(api::handle_api_memory_store))
         .route("/api/memory/{key}", delete(api::handle_api_memory_delete))
+        .route(
+            "/api/memory/organize",
+            post(api::handle_api_memory_organize),
+        )
         .route(
             "/api/users/me/profile",
             get(api::handle_api_user_profile_get)

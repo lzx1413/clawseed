@@ -348,7 +348,9 @@
     <string name="settings_memory_off">Off</string>
     <string name="settings_memory_custom">Custom</string>
     <string name="settings_memory_embedding">Vector Search / Embedding</string>
-    <string name="settings_memory_model_downloaded">Model download complete, Gateway is starting…</string>
+    <string name="settings_memory_model_downloaded">Model downloaded</string>
+    <string name="settings_memory_delete_model">Delete local model</string>
+    <string name="settings_memory_model_deleted">Local model deleted</string>
     <string name="settings_save_memory_config">Save Memory Config</string>
     <string name="settings_embedding_local_hint">The first use downloads about 340MB from ModelScope, then caches it locally</string>
     <string name="settings_memory_download_model">Download local model</string>
@@ -360,6 +362,12 @@
     <string name="memory_settings_title">Memory settings</string>
     <string name="memory_auto_save">Automatic conversation memory</string>
     <string name="memory_auto_save_desc">After 3 minutes of inactivity, summarize project decisions and durable facts for later recall.</string>
+    <string name="memory_organize_now">Organize now</string>
+    <string name="memory_organizing">Organizing…</string>
+    <string name="memory_organize_result">Checked %1$d, removed %2$d duplicates</string>
+    <string name="memory_auto_organize">Automatic organization</string>
+    <string name="memory_auto_organize_desc">Organize persisted memories on a schedule.</string>
+    <string name="memory_organize_interval">Every %1$d days</string>
     <string name="memory_follow_chat">Follow chat</string>
 
     <!-- ========== User Profile ========== -->

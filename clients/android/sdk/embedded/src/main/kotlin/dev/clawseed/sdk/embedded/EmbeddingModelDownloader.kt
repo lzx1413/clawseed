@@ -37,6 +37,14 @@ class EmbeddingModelDownloader(context: Context) {
 
     suspend fun downloadDefaultModel(): File = downloadModel(DEFAULT_MODEL)
 
+    /** Remove the verified local model so the user can reclaim its storage. */
+    fun deleteDefaultModel(): Boolean {
+        val dir = configManager.modelDir(DEFAULT_MODEL)
+        val removed = dir.deleteRecursively()
+        _progress.value = null
+        return removed
+    }
+
     suspend fun downloadModel(modelName: String): File = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
             val spec = MODEL_SPECS[modelName]

@@ -603,3 +603,100 @@ async fn opening_v2_as_guest_preserves_owner_identity_and_cache() -> anyhow::Res
     assert!(preserved);
     Ok(())
 }
+
+#[tokio::test]
+async fn organize_preserves_named_facts_and_source_boundaries() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mem = SqliteMemory::new(dir.path())?;
+    let other = SqliteMemory::new_for_user(dir.path(), "other")?;
+    let key = clawseed_memory::maintenance::summary_key("SQLite");
+    for (namespace, k, sid) in [
+        ("atlas", "primary-db", "a"),
+        ("atlas", "cache", "a"),
+        ("atlas", key.as_str(), "a"),
+        ("private", key.as_str(), "b"),
+        ("private", "db", "a"),
+        ("separate", key.as_str(), "a"),
+    ] {
+        mem.store_with_metadata(
+            k,
+            "SQLite",
+            MemoryCategory::Core,
+            Some(sid),
+            Some(namespace),
+            None,
+        )
+        .await?;
+    }
+    other
+        .store_with_metadata(
+            "db",
+            "SQLite",
+            MemoryCategory::Core,
+            Some("a"),
+            Some("separate"),
+            None,
+        )
+        .await?;
+    let stats = mem.organize().await?;
+    assert_eq!((stats.inspected, stats.removed_duplicates), (6, 1));
+    let atlas = MemoryScope {
+        namespace: "atlas",
+        session_id: None,
+    };
+    assert!(mem.get_scoped(atlas, &key).await?.is_none());
+    assert!(mem.get_scoped(atlas, "primary-db").await?.is_some());
+    assert!(mem.get_scoped(atlas, "cache").await?.is_some());
+    assert_eq!(other.organize().await?.inspected, 1);
+    for namespace in ["private", "separate"] {
+        assert!(
+            mem.get_scoped(
+                MemoryScope {
+                    namespace,
+                    session_id: None
+                },
+                &key
+            )
+            .await?
+            .is_some()
+        );
+    }
+    assert_eq!(mem.organize().await?.inspected, 0);
+    // Rewriting the named fact makes the two sources match, which requeues just that fact.
+    mem.store_with_metadata(
+        "db",
+        "SQLite",
+        MemoryCategory::Core,
+        Some("b"),
+        Some("private"),
+        None,
+    )
+    .await?;
+    let stats = mem.organize().await?;
+    assert_eq!((stats.inspected, stats.removed_duplicates), (1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn organize_migrates_existing_rows_and_resumes_without_rescanning() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    drop(SqliteMemory::new(dir.path())?);
+    let path = dir.path().join("memory/brain.db");
+    let db = rusqlite::Connection::open(path)?;
+    db.execute_batch("DROP TRIGGER maintenance_insert; DROP TRIGGER maintenance_update;
+        DROP TRIGGER maintenance_delete; DROP INDEX maintenance_content; DROP TABLE memory_maintenance_pending;
+        WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 1005)
+        INSERT INTO memories (id,key,content,category,created_at,updated_at,namespace)
+        SELECT 'id'||i, 'fact'||i, 'value'||i, 'core', 'today', 'today', 'private' FROM ids;")?;
+    drop(db);
+    let mem = SqliteMemory::new(dir.path())?;
+    let second = SqliteMemory::new(dir.path())?;
+    let (a, b) = tokio::join!(mem.organize(), second.organize());
+    assert_eq!(a?.inspected + b?.inspected, 1005);
+    drop(mem);
+    assert_eq!(
+        SqliteMemory::new(dir.path())?.organize().await?.inspected,
+        0
+    );
+    Ok(())
+}

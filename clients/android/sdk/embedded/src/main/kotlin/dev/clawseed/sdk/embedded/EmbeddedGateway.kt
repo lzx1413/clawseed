@@ -210,7 +210,7 @@ class EmbeddedGateway(
             delay(500)
             attempts--
         }
-        Log.e(TAG, "Could not free port ${config.port} — stale process persists")
+        error("Could not free gateway port ${config.port}")
     }
 
     /** Kill a leftover clawseed gateway process by finding its PID via /proc. */
@@ -256,40 +256,8 @@ class EmbeddedGateway(
         val maxAttempts = (config.healthCheckTimeoutMs / config.healthCheckIntervalMs).toInt()
         val healthUrl = "http://127.0.0.1:${config.port}/health"
 
-        // Phase 1: wait for port to become unavailable briefly (ensures we don't connect
-        // to a stale process from a previous run). Skip if port is already free.
-        var portWasUnavailable = false
-        for (i in 1..20) {
-            val code = withContext(Dispatchers.IO) {
-                try {
-                    val conn = URL(healthUrl).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 200
-                    conn.readTimeout = 200
-                    val result = conn.responseCode
-                    conn.disconnect()
-                    result
-                } catch (_: Exception) { -1 }
-            }
-            if (code >= 0) {
-                // Port is responding — a stale process might still be there
-                Log.w(TAG, "Health endpoint responded during startup phase 1, attempt $i")
-                delay(500)
-            } else {
-                portWasUnavailable = true
-                break
-            }
-        }
-        if (!portWasUnavailable) {
-            // Port stayed responsive — something is very wrong. Kill our process and fail.
-            process?.destroy()
-            withContext(Dispatchers.IO) { process?.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }
-            process = null
-            _state.value = GatewayState.Failed("Port ${config.port} is occupied by a stale process")
-            _downloadProgress.value = null
-            return
-        }
-
-        // Phase 2: wait for our new process to become ready
+        // start() checked the port before spawning the gateway. A fast first
+        // response here is expected on a warm filesystem.
         var attempts = 0
         while (attempts < maxAttempts) {
             val code = withContext(Dispatchers.IO) {

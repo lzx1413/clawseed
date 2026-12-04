@@ -233,7 +233,7 @@ internal data class SessionSlot(
                     ))
                 }
                 is dev.clawseed.sdk.android.AccumulatedMessage.ToolResult -> {
-                    msg.presentation?.withoutSearchResults()?.blocks?.let(pendingPresentationBlocks::addAll)
+                    msg.presentation?.assistantPresentation()?.blocks?.let(pendingPresentationBlocks::addAll)
                 }
                 is dev.clawseed.sdk.android.AccumulatedMessage.Thinking -> intermediate.add(ChatEntry.Thinking(
                     active = msg.active,
@@ -379,8 +379,13 @@ private fun ToolPresentation.searchResultsOnly(): ToolPresentation? {
     return searchBlocks.takeIf { it.isNotEmpty() }?.let { ToolPresentation(version, it) }
 }
 
-private fun ToolPresentation.withoutSearchResults(): ToolPresentation? {
-    val remainingBlocks = blocks.filterNot { it is ContentBlock.SearchResults }
+private fun ToolPresentation.assistantPresentation(): ToolPresentation? {
+    val remainingBlocks = blocks.filterNot { block ->
+        // Older gateways emitted read-only profile search cards without a plan or operation.
+        block is ContentBlock.SearchResults ||
+            (block is ContentBlock.Profile && block.title == "User profile" &&
+                block.planId == null && block.operationId == null)
+    }
     return remainingBlocks.takeIf { it.isNotEmpty() }?.let { ToolPresentation(version, it) }
 }
 
@@ -528,7 +533,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                             id = "hist-$idx",
                             timestamp = timestamp,
                             content = msg.content.orEmpty(),
-                            presentation = parseToolPresentation(msg.presentation)?.withoutSearchResults(),
+                            presentation = parseToolPresentation(msg.presentation)?.assistantPresentation(),
                             metrics = msg.metrics,
                         )
                         continue
@@ -554,7 +559,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                             id = "hist-$idx",
                             timestamp = timestamp,
                             content = msg.content.orEmpty(),
-                            presentation = parseToolPresentation(msg.presentation)?.withoutSearchResults(),
+                            presentation = parseToolPresentation(msg.presentation)?.assistantPresentation(),
                             metrics = msg.metrics,
                         )
                     }
@@ -579,7 +584,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                 // retaining the role/content payload.
                 when (msg.role) {
                     "user" -> intermediate += ChatEntry.UserMessage("hist-$idx", timestamp, stripEnrichmentPrefixes(msg.content.orEmpty()), msg.attachments, msg.files)
-                    "assistant" -> intermediate += ChatEntry.AssistantMessage("hist-$idx", timestamp, msg.content.orEmpty(), presentation = parseToolPresentation(msg.presentation)?.withoutSearchResults(), metrics = msg.metrics)
+                    "assistant" -> intermediate += ChatEntry.AssistantMessage("hist-$idx", timestamp, msg.content.orEmpty(), presentation = parseToolPresentation(msg.presentation)?.assistantPresentation(), metrics = msg.metrics)
                 }
             }
         }

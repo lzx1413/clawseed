@@ -7,6 +7,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -21,6 +22,7 @@ import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ProviderModelSelector
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.sdk.android.ClawSeedAndroid
+import dev.clawseed.sdk.core.model.MemoryOrganizationStats
 import dev.clawseed.sdk.core.model.ProviderInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -35,6 +37,8 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
     var infer by rememberSaveable(state.configToml) { mutableStateOf(state.userModelAutoInfer) }
     var provider by rememberSaveable(state.configToml) { mutableStateOf(config.getString("memory.provider").orEmpty()) }
     var model by rememberSaveable(state.configToml) { mutableStateOf(config.getString("memory.model").orEmpty()) }
+    var organize by rememberSaveable(state.configToml) { mutableStateOf(config.getBoolean("memory.auto_organize") == true) }
+    var organizeDays by rememberSaveable(state.configToml) { mutableFloatStateOf((config.getLong("memory.organize_interval_days") ?: 7L).coerceIn(1, 7).toFloat()) }
     val profiles = remember(config) {
         val table = config.getTable("providers.models")
         table?.keySet().orEmpty().map { id ->
@@ -47,6 +51,9 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
     var catalogs by remember { mutableStateOf(emptyMap<String, List<String>>()) }
     var fetching by remember { mutableStateOf(false) }
     var fetchError by remember { mutableStateOf<String?>(null) }
+    var organizing by remember { mutableStateOf(false) }
+    var organizeStats by remember { mutableStateOf<MemoryOrganizationStats?>(null) }
+    var organizeError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     ClawSeedFormDialog(
         title = { Text(stringResource(R.string.memory_settings_title)) },
@@ -59,6 +66,29 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                         subtitle = stringResource(R.string.settings_user_model_auto_infer_desc))
                     SettingsSwitchRow(stringResource(R.string.memory_auto_save), autoSave, { autoSave = it },
                         subtitle = stringResource(R.string.memory_auto_save_desc))
+                    SettingsSwitchRow(stringResource(R.string.memory_auto_organize), organize, { organize = it },
+                        subtitle = stringResource(R.string.memory_auto_organize_desc))
+                    if (organize) {
+                        Text(stringResource(R.string.memory_organize_interval, organizeDays.toInt()))
+                        Slider(value = organizeDays, onValueChange = { organizeDays = it }, valueRange = 1f..7f, steps = 5)
+                    }
+                    ClawSeedTextButton(enabled = !organizing, onClick = {
+                        if (organizing) return@ClawSeedTextButton
+                        organizing = true
+                        organizeStats = null
+                        organizeError = null
+                        scope.launch {
+                            try {
+                                ClawSeedAndroid.gatewayClient().organizeMemories()
+                                    .onSuccess { organizeStats = it.stats }
+                                    .onFailure { organizeError = it.localizedMessage ?: it.toString() }
+                            } finally {
+                                organizing = false
+                            }
+                        }
+                    }) { Text(stringResource(if (organizing) R.string.memory_organizing else R.string.memory_organize_now)) }
+                    organizeStats?.let { Text(stringResource(R.string.memory_organize_result, it.inspected, it.removedDuplicates)) }
+                    organizeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     ProviderModelSelector(
                         providerId = provider, modelName = model,
                         availableProviders = listOf(followChat) + profiles.map { it.copy(models = catalogs[it.id] ?: it.models) },
@@ -106,6 +136,11 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        ClawSeedOutlinedButton(
+                            onClick = viewModel::deleteEmbeddingModel,
+                            enabled = !state.isSaving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.settings_memory_delete_model)) }
                     } else {
                         ClawSeedOutlinedButton(
                             onClick = viewModel::downloadEmbeddingModel,
@@ -121,7 +156,7 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
         },
         confirmButton = {
             ClawSeedButton(enabled = ready && !state.isSaving, onClick = {
-                viewModel.saveMemorySettings(infer, autoSave, provider, model, onDismiss)
+                viewModel.saveMemorySettings(infer, autoSave, provider, model, organize, organizeDays.toInt(), onDismiss)
             }) { Text(stringResource(R.string.common_save)) }
         },
         dismissButton = {

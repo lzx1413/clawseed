@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import dev.clawseed.sdk.core.model.MemoryEntry
 import dev.clawseed.sdk.core.model.MemoryEntries
+import dev.clawseed.sdk.core.model.MemoryOrganizationResult
 import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
 import dev.clawseed.sdk.core.model.KnowledgeEntities
 import dev.clawseed.sdk.core.model.KnowledgeEvidence
@@ -386,6 +387,13 @@ class GatewayClient(
         val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/memory")
             .addPathSegment(entry.key).addQueryParameter("namespace", entry.namespace).build()
         return execute(Request.Builder().url(url).addAuth().delete().build()).map { Unit }
+    }
+
+    suspend fun organizeMemories(): Result<MemoryOrganizationResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = execute(Request.Builder().url("$baseUrl/api/memory/organize").addAuth().post("".toRequestBody("application/json".toMediaType())).build()).getOrThrow()
+            json.decodeFromString<MemoryOrganizationResult>(body)
+        }
     }
 
     private fun knowledgeUrl(

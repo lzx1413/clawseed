@@ -348,7 +348,9 @@
     <string name="settings_memory_off">关闭</string>
     <string name="settings_memory_custom">自定义</string>
     <string name="settings_memory_embedding">向量搜索 / Embedding</string>
-    <string name="settings_memory_model_downloaded">模型下载完成，Gateway 正在启动…</string>
+    <string name="settings_memory_model_downloaded">模型已下载</string>
+    <string name="settings_memory_delete_model">删除本地模型</string>
+    <string name="settings_memory_model_deleted">本地模型已删除</string>
     <string name="settings_save_memory_config">保存记忆配置</string>
     <string name="settings_embedding_local_hint">首次使用将从 ModelScope 下载约 340MB 模型文件，之后缓存到本地</string>
     <string name="settings_memory_download_model">下载本地模型</string>
@@ -360,6 +362,12 @@
     <string name="memory_settings_title">记忆设置</string>
     <string name="memory_auto_save">自动对话记忆</string>
     <string name="memory_auto_save_desc">回复后静默 3 分钟，总结项目决策和长期事实，供后续对话召回。</string>
+    <string name="memory_organize_now">立即整理</string>
+    <string name="memory_organizing">整理中…</string>
+    <string name="memory_organize_result">已检查 %1$d 条，移除重复记忆 %2$d 条</string>
+    <string name="memory_auto_organize">自动整理</string>
+    <string name="memory_auto_organize_desc">按周期整理已保存的记忆。</string>
+    <string name="memory_organize_interval">每 %1$d 天整理一次</string>
     <string name="memory_follow_chat">跟随对话</string>
 
     <!-- ========== User Profile ========== -->

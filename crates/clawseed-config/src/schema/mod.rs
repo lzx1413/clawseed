@@ -243,6 +243,12 @@ pub struct MemoryConfig {
     /// Auto-save user messages to memory.
     #[serde(default)]
     pub auto_save: bool,
+    /// Run incremental memory maintenance inside the Gateway.
+    #[serde(default)]
+    pub auto_organize: bool,
+    /// Days between maintenance runs, from 1 to 7.
+    #[serde(default = "default_memory_organize_interval_days")]
+    pub organize_interval_days: u8,
     /// Minimum relevance score for recall.
     #[serde(default = "default_min_relevance")]
     pub min_relevance_score: f64,
@@ -423,6 +429,10 @@ impl Default for UserModelConfig {
 fn default_memory_backend() -> String {
     "sqlite".into()
 }
+
+fn default_memory_organize_interval_days() -> u8 {
+    7
+}
 fn default_min_relevance() -> f64 {
     0.3
 }
@@ -458,6 +468,8 @@ impl Default for MemoryConfig {
             provider: None,
             model: None,
             auto_save: false,
+            auto_organize: false,
+            organize_interval_days: default_memory_organize_interval_days(),
             min_relevance_score: default_min_relevance(),
             response_cache_enabled: false,
             response_cache_ttl_minutes: default_cache_ttl(),

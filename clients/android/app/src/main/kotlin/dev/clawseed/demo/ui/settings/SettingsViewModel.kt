@@ -340,10 +340,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun saveMemorySettings(autoInfer: Boolean, autoSave: Boolean, provider: String, model: String, onSaved: () -> Unit) {
+    fun saveMemorySettings(autoInfer: Boolean, autoSave: Boolean, provider: String, model: String, autoOrganize: Boolean, organizeDays: Int, onSaved: () -> Unit) {
         saveSetting(R.string.memory_management_title, change = { current ->
             val updated = UserModelConfigToml.updateAutoInfer(current, autoInfer)
-            val memory = setValue(updated, "[memory]", "auto_save", autoSave.toString())
+            val memory = setValue(setValue(setValue(updated, "[memory]", "auto_save", autoSave.toString()), "[memory]", "auto_organize", autoOrganize.toString()), "[memory]", "organize_interval_days", organizeDays.coerceIn(1, 7).toString())
             fun optional(config: String, key: String, value: String) =
                 if (value.isBlank()) removeFromSection(config, "[memory]", key)
                 else setValue(config, "[memory]", key, tomlString(value.trim()))
@@ -386,6 +386,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         saveErrorMessage = getApplication<Application>().getString(
                             R.string.settings_save_failed,
                             error.message.orEmpty(),
+                        ),
+                    )
+                } finally {
+                    _uiState.value = _uiState.value.copy(isSaving = false)
+                }
+            }
+        }
+    }
+
+    fun deleteEmbeddingModel() {
+        viewModelScope.launch {
+            settingsWrites.withLock {
+                _uiState.value = _uiState.value.copy(isSaving = true, error = null, saveErrorMessage = null)
+                try {
+                    ClawSeedAndroid.deleteEmbeddingModel()
+                    _uiState.value = _uiState.value.copy(
+                        embeddingModelDownloaded = false,
+                        downloadProgress = null,
+                        successMessage = getApplication<Application>().getString(R.string.settings_memory_model_deleted),
+                    )
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    _uiState.value = _uiState.value.copy(
+                        saveErrorMessage = getApplication<Application>().getString(
+                            R.string.settings_save_failed, error.message.orEmpty(),
                         ),
                     )
                 } finally {

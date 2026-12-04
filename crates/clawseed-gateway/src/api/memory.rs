@@ -347,6 +347,24 @@ pub async fn handle_api_memory_store(
     }
 }
 
+/// POST /api/memory/organize — run local maintenance on persisted memories.
+pub async fn handle_api_memory_organize(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    match crate::memory_maintenance::run_manual(&state).await {
+        Ok(stats) => Json(serde_json::json!({"status": "ok", "stats": stats})).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("Memory organization failed: {error}")})),
+        )
+            .into_response(),
+    }
+}
+
 /// DELETE /api/memory/:key — delete a memory entry
 pub async fn handle_api_memory_delete(
     State(state): State<AppState>,

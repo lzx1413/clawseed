@@ -5,7 +5,6 @@ use clawseed_api::provider::{BackgroundLimits, ChatMessage, ChatRequest, Provide
 use clawseed_api::tool::ToolSpec;
 use clawseed_api::user_profile::{UserContext, UserProfileStore};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Weak};
@@ -251,7 +250,7 @@ impl KnowledgeCoordinator {
                 if fact.is_empty() || !user_model::is_safe_value(&fact.into()) {
                     continue;
                 }
-                let key = format!("summary_{}", hex::encode(Sha256::digest(fact.as_bytes())));
+                let key = clawseed_memory::maintenance::summary_key(fact);
                 if job.memory.get(&key).await?.is_some() {
                     continue;
                 }

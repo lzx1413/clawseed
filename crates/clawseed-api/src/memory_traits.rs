@@ -359,11 +359,22 @@ impl std::fmt::Display for MemoryCategory {
     }
 }
 
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+pub struct MaintenanceStats {
+    pub inspected: usize,
+    pub removed_duplicates: usize,
+}
+
 /// Core memory trait — implement for any persistence backend.
 #[async_trait]
 #[allow(clippy::too_many_arguments)]
 pub trait Memory: Send + Sync {
     fn name(&self) -> &str;
+
+    /// Organize changed Core records within this backend's user boundary.
+    async fn organize(&self) -> anyhow::Result<MaintenanceStats> {
+        anyhow::bail!("memory organization is unavailable for {}", self.name())
+    }
 
     /// Namespaces visible through this memory instance. Plain backends expose
     /// only the compatibility default; isolation wrappers may add public data.

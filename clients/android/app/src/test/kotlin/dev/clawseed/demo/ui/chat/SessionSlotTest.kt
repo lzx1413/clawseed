@@ -6,6 +6,8 @@ import dev.clawseed.sdk.android.ChatAccumulator
 import dev.clawseed.sdk.core.ClawSeedSession
 import dev.clawseed.sdk.core.client.GatewayClient
 import dev.clawseed.sdk.core.model.ChatEvent
+import dev.clawseed.sdk.core.model.ContentBlock
+import dev.clawseed.sdk.core.model.parseToolPresentation
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.SessionInfo
 import dev.clawseed.sdk.core.model.SessionMessage
@@ -128,6 +130,27 @@ class SessionSlotTest {
         val activity = slot.messages().filterIsInstance<ChatEntry.TurnActivity>().single()
         assertEquals(0, activity.toolCount)
         assertEquals("thinking", (activity.activities.single() as ChatEntry.Thinking).content)
+    }
+
+    @Test fun profileSearchCardIsFilteredFromLiveAndRestoredReplies() = runTest {
+        val raw = Json.parseToJsonElement(
+            """{"version":1,"blocks":[{"type":"profile","title":"User profile"},{"type":"markdown","text":"visible"}]}""",
+        )
+        val session = FakeSession()
+        val accumulator = ChatAccumulator(session).also { it.startIn(backgroundScope) }
+        runCurrent()
+        val slot = SessionSlot(session, accumulator)
+        slot.sendMessage("question")
+        session.events.emit(ChatEvent.ToolCallCompleted("call", "user_profile_search", "result", parseToolPresentation(raw)))
+        session.events.emit(ChatEvent.Done("answer"))
+        runCurrent()
+
+        val restored = mapPersistedSessionMessages(listOf(SessionMessage(role = "assistant", content = "answer", presentation = raw)))
+        for (entries in listOf(restored, slot.messages())) {
+            val reply = entries.filterIsInstance<ChatEntry.AssistantMessage>().single()
+            assertEquals("answer", reply.content)
+            assertEquals(listOf(ContentBlock.Markdown("visible")), reply.presentation?.blocks)
+        }
     }
 
     @Test fun legacyStructuredAssistantContentRestoresThinkingAndTools() {

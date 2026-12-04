@@ -93,6 +93,15 @@ object ClawSeedAndroid {
             ?: error("Embedding model downloader not registered")
     }
 
+    private var _embeddingModelDeleteHandler: (() -> Boolean)? = null
+
+    fun setEmbeddingModelDeleteHandler(handler: () -> Boolean) {
+        _embeddingModelDeleteHandler = handler
+    }
+
+    fun deleteEmbeddingModel(): Boolean =
+        _embeddingModelDeleteHandler?.invoke() ?: error("Embedding model delete handler not registered")
+
     private var _gatewayRestarter: (suspend () -> Unit)? = null
 
     /** Registers a callback that restarts the embedded gateway process. Called by the hosting service. */

@@ -19,3 +19,12 @@ data class MemoryEntry(
 
 @Serializable
 data class MemoryEntries(val entries: List<MemoryEntry> = emptyList())
+
+@Serializable
+data class MemoryOrganizationStats(
+    val inspected: Int = 0,
+    @SerialName("removed_duplicates") val removedDuplicates: Int = 0,
+)
+
+@Serializable
+data class MemoryOrganizationResult(val status: String = "", val stats: MemoryOrganizationStats = MemoryOrganizationStats())

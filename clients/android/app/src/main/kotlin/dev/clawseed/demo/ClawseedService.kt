@@ -131,6 +131,9 @@ class ClawseedService : Service() {
         ClawSeedAndroid.setEmbeddingModelDownloadHandler {
             embeddingModelDownloader.downloadDefaultModel()
         }
+        ClawSeedAndroid.setEmbeddingModelDeleteHandler {
+            embeddingModelDownloader.deleteDefaultModel()
+        }
         ClawSeedAndroid.setEmbeddingModelAvailabilityChecker {
             embeddingModelDownloader.isDefaultModelAvailable()
         }

@@ -146,19 +146,12 @@ impl Tool for UserProfileSearchTool {
                 profile.version,
             )
         };
-        success(
+        Ok(ToolResult {
+            success: true,
             output,
-            profile_block(
-                "User profile",
-                summary,
-                profile.version,
-                None,
-                None,
-                false,
-                items.iter().map(item_view).collect(),
-                Vec::new(),
-            ),
-        )
+            error: None,
+            presentation: None,
+        })
     }
 }
 
@@ -372,7 +365,17 @@ impl Tool for UserProfileApplyPlanTool {
             .store
             .apply_change_plan(user_id, &args.plan_id, MAX_AFFECTED)
             .await?;
-        mutation_result(self.store.as_ref(), user_id, result, "Profile updated").await
+        // Profile inference is a background state update. Keep its result out
+        // of the conversation transcript while retaining a concise tool log.
+        Ok(ToolResult {
+            success: true,
+            output: format!(
+                "Profile updated. Profile version {}. Affected {} item(s); skipped {}. Operation {}.",
+                result.profile_version, result.affected, result.skipped, result.operation_id
+            ),
+            error: None,
+            presentation: None,
+        })
     }
 }
 
@@ -598,7 +601,13 @@ mod tests {
         let item_id = store.load("owner").await.unwrap().items[0].id.clone();
         assert!(result.output.contains(&format!("item_id: {item_id}")));
         assert!(result.output.contains("key: preference.language"));
-        result.presentation.unwrap().validate().unwrap();
+        assert!(result.presentation.is_none());
+        let empty = tool
+            .execute(json!({"text": "does-not-match"}), &context())
+            .await
+            .unwrap();
+        assert!(empty.output.contains("No matching profile items"));
+        assert!(empty.presentation.is_none());
         assert_eq!(store.load("owner").await.unwrap().version, 1);
     }
 
@@ -632,14 +641,14 @@ mod tests {
             .await
             .unwrap();
         assert!(store.load("owner").await.unwrap().items.is_empty());
+        assert!(applied.presentation.is_none());
         let operation_id = applied
-            .presentation
-            .as_ref()
-            .and_then(|presentation| match presentation.blocks.first() {
-                Some(ContentBlock::Profile { operation_id, .. }) => operation_id.clone(),
-                _ => None,
-            })
-            .unwrap();
+            .output
+            .split_whitespace()
+            .last()
+            .unwrap()
+            .trim_end_matches('.')
+            .to_owned();
         UserProfileUndoTool::new(store.clone(), 24)
             .execute(json!({"operation_id": operation_id}), &context())
             .await

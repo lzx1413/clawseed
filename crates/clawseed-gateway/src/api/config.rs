@@ -58,6 +58,7 @@ pub async fn handle_api_config_put(
         }
     };
 
+    let maintenance_guard = state.maintenance_lock.lock().await;
     let current_config = state.config.lock().clone();
     let new_config = hydrate_config_for_save(incoming, &current_config);
 
@@ -68,6 +69,16 @@ pub async fn handle_api_config_put(
         //     Json(serde_json::json!({"error": format!("Invalid config: {e}")})),
         // )
         //     .into_response();
+    }
+
+    if new_config.memory.auto_organize
+        && !current_config.memory.auto_organize
+        && let Err(error) = crate::memory_maintenance::record_enable(&new_config.workspace_dir)
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("Failed to save maintenance schedule: {error}")})),
+        ).into_response();
     }
 
     // Save to disk
@@ -97,6 +108,7 @@ pub async fn handle_api_config_put(
 
     // Update in-memory config
     *state.config.lock() = new_config;
+    drop(maintenance_guard);
 
     if let Some(reg) = state
         .tool_registry

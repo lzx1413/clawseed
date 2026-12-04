@@ -353,6 +353,9 @@ impl SqliteMemory {
             )?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        if !tx.table_exists(None, "memory_maintenance_pending")? {
+            tx.execute_batch(include_str!("maintenance_schema.sql"))?;
+        }
         tx.commit()?;
 
         let rows: Vec<(String, String)> = {
@@ -801,6 +804,11 @@ impl Memory for SqliteMemory {
             Some(0.5),
         )
         .await
+    }
+
+    async fn organize(&self) -> anyhow::Result<super::traits::MaintenanceStats> {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || super::maintenance::organize(&conn)).await?
     }
 
     async fn top_core_memories(&self, limit: usize) -> anyhow::Result<Vec<MemoryEntry>> {
@@ -1727,6 +1735,30 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mem = SqliteMemory::new(tmp.path()).unwrap();
         (tmp, mem)
+    }
+
+    #[tokio::test]
+    async fn organize_defers_a_concurrent_edit_until_the_next_run() -> anyhow::Result<()> {
+        let (_tmp, mem) = temp_sqlite();
+        let key = crate::maintenance::summary_key("SQLite");
+        mem.store(&key, "SQLite", MemoryCategory::Core, None)
+            .await?;
+        mem.store("primary-db", "Redis", MemoryCategory::Core, None)
+            .await?;
+        let cutoff = mem.conn.lock().query_row(
+            "SELECT max(seq) FROM memory_maintenance_pending",
+            [],
+            |row| row.get(0),
+        )?;
+        mem.store("primary-db", "SQLite", MemoryCategory::Core, None)
+            .await?;
+        let stats = crate::maintenance::organize_through(&mem.conn, cutoff)?;
+        assert_eq!((stats.inspected, stats.removed_duplicates), (1, 0));
+        assert!(mem.get(&key).await?.is_some());
+        let stats = mem.organize().await?;
+        assert_eq!((stats.inspected, stats.removed_duplicates), (1, 1));
+        assert_eq!(mem.get("primary-db").await?.unwrap().content, "SQLite");
+        Ok(())
     }
 
     #[tokio::test]

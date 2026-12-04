@@ -120,6 +120,7 @@ fn test_state(config: clawseed_config::schema::Config) -> AppState {
         cost_tracker: None,
         event_tx: tokio::sync::broadcast::channel(16).0,
         event_buffer: Arc::new(crate::EventBuffer::new(16)),
+        maintenance_lock: Default::default(),
         shutdown_tx: tokio::sync::watch::channel(false).0,
         node_registry: Arc::new(crate::NodeRegistry::new(16)),
         session_backend: None,
