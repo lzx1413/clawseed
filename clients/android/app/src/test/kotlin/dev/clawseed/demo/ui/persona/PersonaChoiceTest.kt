@@ -1,6 +1,7 @@
 package dev.clawseed.demo.ui.persona
 
 import dev.clawseed.demo.ui.settings.groupBySource
+import dev.clawseed.sdk.core.model.ProviderInfo
 import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.PersonaDetail
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,6 +40,23 @@ class PersonaChoiceTest {
         assertEquals(stored.memoryNamespace, edited.memoryNamespace)
         assertEquals(stored.allowedTools, edited.allowedTools)
         assertEquals(stored.deniedTools, edited.deniedTools)
+    }
+
+    @Test fun inheritedControlsFollowProfileAndRemainUnsetWhenRenaming() {
+        val provider = ProviderInfo(id = "p", model = "m", reasoningEffort = "high", vision = "disabled")
+        val draft = PersonaDraft(name = "existing", model = "m", provider = "p")
+        val detail = PersonaDetail(name = draft.name)
+        assertEquals("high", effectiveEffort(draft.reasoningEffort, draft.thinkingEnabled, provider))
+        assertEquals("low", effectiveEffort(null, null, provider.copy(reasoningEffort = "low")))
+        assertEquals("disabled", inheritedVision(provider, draft.model))
+        assertEquals("auto", inheritedVision(provider, "different-model"))
+        val renamed = detail.withChanges(draft, draft.copy(name = "renamed"))
+        assertNull(renamed.reasoningEffort)
+        assertNull(renamed.thinkingEnabled)
+        assertNull(renamed.vision)
+        assertNull(detail.withChanges(draft, draft.copy(vision = "enabled")).reasoningEffort)
+        assertNull(detail.withChanges(draft, draft.copy(reasoningEffort = "none")).vision)
+        assertNull(draft.toUpsert().vision)
     }
 
     @Test fun clearingAllToolsPersistsAnEmptySelection() {

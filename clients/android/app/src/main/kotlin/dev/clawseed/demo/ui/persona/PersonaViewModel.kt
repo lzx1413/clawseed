@@ -28,9 +28,9 @@ data class PersonaDraft(
     val systemPrompt: String = "",
     val model: String = "",
     val provider: String = "",
-    val thinkingEnabled: Boolean = false,
-    val reasoningEffort: String = "none",
-    val vision: String = "auto",
+    val thinkingEnabled: Boolean? = null,
+    val reasoningEffort: String? = null,
+    val vision: String? = null,
     val avatar: String = "",
     val color: String = "",
     val memoryMode: String = "shared",
@@ -105,7 +105,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(
             editing = PersonaDraft(
                 provider = provider?.id.orEmpty(),
-                model = provider?.models?.firstOrNull() ?: provider?.model.orEmpty(),
+                model = provider?.model ?: provider?.models?.firstOrNull().orEmpty(),
                 allowedTools = defaultAllowedTools(_uiState.value.tools),
             ),
             viewing = null,
@@ -304,12 +304,12 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             name = name,
             systemPrompt = systemPrompt ?: identity?.takeIf { hasIdentity }?.toString().orEmpty(),
             model = model?.takeIf(String::isNotBlank)
-                ?: selectedProvider?.models?.firstOrNull()
-                ?: selectedProvider?.model.orEmpty(),
+                ?: selectedProvider?.model
+                ?: selectedProvider?.models?.firstOrNull().orEmpty(),
             provider = provider?.takeIf(String::isNotBlank) ?: selectedProvider?.id.orEmpty(),
-            thinkingEnabled = thinkingEnabled ?: false,
-            reasoningEffort = reasoningEffort ?: if (thinkingEnabled == true) "medium" else "none",
-            vision = vision ?: "auto",
+            thinkingEnabled = thinkingEnabled.takeUnless { usesProviderDefaults },
+            reasoningEffort = reasoningEffort.takeUnless { usesProviderDefaults },
+            vision = vision.takeUnless { usesProviderDefaults },
             avatar = avatar.orEmpty(),
             color = color.orEmpty(),
             memoryMode = if (ns.isBlank()) "shared" else "isolated",
@@ -329,7 +329,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             || deniedSkills.isNotEmpty()
             || provider.isNotBlank()
             || model.isNotBlank()
-            || reasoningEffort != "none"
+            || reasoningEffort != null
             || avatar.isNotBlank()
             || color.isNotBlank()
 
@@ -352,7 +352,7 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
         deniedTools = emptyList(),
         deniedSkills = deniedSkills.sorted(),
         model = model.trim(),
-        thinkingEnabled = reasoningEffort != "none",
+        thinkingEnabled = thinkingEnabled,
         reasoningEffort = reasoningEffort,
         vision = vision,
         avatar = avatar.trim().ifEmpty { null },
@@ -367,13 +367,13 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
     return PersonaUpsert(
         provider = if (before.provider != after.provider) changed.provider else provider,
         model = if (before.model != after.model || before.provider != after.provider) changed.model else model,
-        vision = if (before.vision != after.vision) changed.vision else vision,
+        vision = if (before.vision != after.vision) changed.vision else vision.takeUnless { usesProviderDefaults },
         thinkingEnabled = when {
             before.reasoningEffort != after.reasoningEffort -> changed.thinkingEnabled
             before.thinkingEnabled != after.thinkingEnabled -> after.thinkingEnabled
-            else -> thinkingEnabled
+            else -> thinkingEnabled.takeUnless { usesProviderDefaults }
         },
-        reasoningEffort = if (before.reasoningEffort != after.reasoningEffort) changed.reasoningEffort else reasoningEffort,
+        reasoningEffort = if (before.reasoningEffort != after.reasoningEffort) changed.reasoningEffort else reasoningEffort.takeUnless { usesProviderDefaults },
         avatar = if (before.avatar != after.avatar) changed.avatar else avatar,
         color = if (before.color != after.color) changed.color else color,
         memoryNamespace = if (before.memoryMode != after.memoryMode || (before.name != after.name && memoryNamespace == before.name)) changed.memoryNamespace else memoryNamespace,

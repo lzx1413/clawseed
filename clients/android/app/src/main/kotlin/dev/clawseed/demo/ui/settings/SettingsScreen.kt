@@ -4,7 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
-import dev.clawseed.demo.ui.components.ReasoningEffortSlider
+import dev.clawseed.demo.ui.components.ModelReasoningSelector
 import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
@@ -1136,26 +1136,7 @@ private fun ProviderFormEditor(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            ReasoningEffortSlider(
-                title = stringResource(R.string.settings_reasoning_effort),
-                labels = listOf(
-                    stringResource(R.string.settings_reasoning_none),
-                    stringResource(R.string.settings_reasoning_minimal),
-                    stringResource(R.string.settings_reasoning_low),
-                    stringResource(R.string.settings_reasoning_medium),
-                    stringResource(R.string.settings_reasoning_high),
-                    stringResource(R.string.settings_reasoning_xhigh),
-                ),
-                selectedIndex = listOf("none", "minimal", "low", "medium", "high", "xhigh")
-                    .indexOf(state.reasoningEffort)
-                    .coerceAtLeast(0),
-                onSelect = { index ->
-                    onReasoningEffortChange(
-                        listOf("none", "minimal", "low", "medium", "high", "xhigh")[index],
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            ModelReasoningSelector(state.selectedModel, state.reasoningEffort, onReasoningEffortChange)
 
             ClawSeedTextField(
                 value = state.maxTokens,

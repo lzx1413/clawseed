@@ -884,4 +884,8 @@
     <string name="channel_signin">使用 ChatGPT 继续</string>
     <string name="channel_signout">退出登录</string>
     <string name="channel_models">选择模型</string>
+    <string name="settings_reasoning_default">默认</string>
+    <string name="settings_reasoning_max">最高</string>
+    <string name="settings_reasoning_compatibility">可用档位取决于模型和接口。</string>
+    <string name="persona_reset_model_setting">恢复模型设置</string>
 </resources>

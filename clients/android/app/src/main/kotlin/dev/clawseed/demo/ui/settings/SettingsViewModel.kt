@@ -67,7 +67,7 @@ data class SettingsUiState(
     val isFetchingModels: Boolean = false,
     val connectionOk: Boolean? = null,
     val thinkingEnabled: Boolean = false,
-    val reasoningEffort: String = "none",
+    val reasoningEffort: String = "auto",
     val vision: String = "auto",
     val maxTokens: String = "262144",
     val contextWindowTokens: String = "512000",
@@ -241,7 +241,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             apiKey = if (key.contains("***")) MASKED_KEY_PLACEHOLDER else key,
             hasServerApiKey = key.isNotEmpty(), selectedModel = saved?.model.orEmpty(),
             discoveredModels = emptyList(), availableModels = saved?.models.orEmpty(), thinkingEnabled = saved?.thinking ?: false,
-            reasoningEffort = saved?.reasoningEffort ?: "none", vision = saved?.vision ?: "auto",
+            reasoningEffort = saved?.reasoningEffort ?: "auto", vision = saved?.vision ?: "auto",
             maxTokens = saved?.maxTokens ?: "262144", connectionOk = null, isFetchingModels = false)
     }
 
@@ -756,7 +756,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
             toml = replaceInIntSection(toml, sectionHeader, "max_tokens", state.maxTokens)
             toml = replaceInSection(toml, sectionHeader, "reasoning_effort", state.reasoningEffort)
-            toml = setProviderExtraInSection(toml, sectionHeader, state.reasoningEffort != "none")
         } else {
             val section = buildString {
                 appendLine()
@@ -775,11 +774,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 appendLine("vision = ${tomlString(state.vision)}")
                 appendLine("max_tokens = ${state.maxTokens}")
                 appendLine("reasoning_effort = ${tomlString(state.reasoningEffort)}")
-                if (state.reasoningEffort != "none") {
-                    appendLine(THINKING_ENABLED_LINE)
-                } else {
-                    appendLine(THINKING_DISABLED_LINE)
-                }
+
             }
             val agentIdx = toml.indexOf("\n[agent]")
             toml = if (agentIdx >= 0) {
@@ -1198,12 +1193,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
 
         private fun extractProviderReasoningEffort(toml: String): String {
-            val fallback = activeProviderKey(toml) ?: return "none"
-            val section = findSection(toml, "[providers.models.${tomlKey(fallback)}]")
-            return extractTomlValueInBlock(section, "reasoning_effort")
-                ?.lowercase()
-                ?.takeIf { it.isNotBlank() }
-                ?: if (extractProviderThinking(toml)) "medium" else "none"
+            val fallback = activeProviderKey(toml) ?: return "auto"
+            return findSavedProviderSettings(toml, fallback)?.reasoningEffort ?: "auto"
         }
 
         private fun extractProviderMaxTokens(toml: String): String {
@@ -1284,7 +1275,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val reasoningEffort = extractTomlValueInBlock(section, "reasoning_effort")
                 ?.lowercase()
                 ?.takeIf { it.isNotBlank() }
-                ?: if (thinking) "medium" else "none"
+                ?: when {
+                    thinking -> "medium"
+                    section.contains("disabled") && section.lineSequence().any { it.trim().startsWith("provider_extra") && it.contains("disabled") } -> "none"
+                    extractTomlValueInBlock(findSection(toml, "[providers.models.${tomlKey(providerKey)}.provider_extra.thinking]"), "type") == "disabled" -> "none"
+                    else -> "auto"
+                }
             return SavedProviderSettings(apiKey, model, models, thinking, extractTomlValueInBlock(section, "vision") ?: "auto", maxTokens, reasoningEffort)
         }
 
@@ -1296,45 +1292,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             return false
-        }
-
-        private fun setProviderExtraInSection(toml: String, sectionHeader: String, thinkingEnabled: Boolean): String {
-            val subTablePrefix = sectionHeader.removeSuffix("]") + ".provider_extra"
-            var result = removeSubTableSections(toml, subTablePrefix)
-
-            val idx = result.indexOf(sectionHeader)
-            if (idx == -1) return result
-            val afterHeader = idx + sectionHeader.length
-            val nextSection = result.indexOf("\n[", afterHeader).let { if (it == -1) result.length else it }
-            val before = result.substring(0, afterHeader)
-            val section = result.substring(afterHeader, nextSection)
-            val after = result.substring(nextSection)
-
-            val lines = section.lines().toMutableList()
-            val existingIdx = lines.indexOfFirst { it.trim().startsWith("provider_extra") }
-            val targetLine = if (thinkingEnabled) THINKING_ENABLED_LINE else THINKING_DISABLED_LINE
-            if (existingIdx >= 0) {
-                lines[existingIdx] = targetLine
-            } else {
-                lines.add(targetLine)
-            }
-            return before + lines.joinToString("\n") + after
-        }
-
-        private fun removeSubTableSections(toml: String, prefix: String): String {
-            val lines = toml.lines().toMutableList()
-            var inSubTable = false
-            val result = mutableListOf<String>()
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("[") && !trimmed.startsWith("[[")) {
-                    inSubTable = trimmed.startsWith(prefix)
-                }
-                if (!inSubTable) {
-                    result.add(line)
-                }
-            }
-            return result.joinToString("\n")
         }
 
         private fun findSection(toml: String, header: String): String {
@@ -1502,8 +1459,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             return extractTomlValueInBlock(section, "session_ttl_hours") ?: "0"
         }
 
-        private const val THINKING_ENABLED_LINE = "provider_extra = { thinking = { type = \"enabled\" } }"
-        private const val THINKING_DISABLED_LINE = "provider_extra = { thinking = { type = \"disabled\" } }"
 
         /** Parse a TOML array value like `denied_tools = ["shell", "http_request"]` from a section. */
         fun parseTomlArray(toml: String, sectionHeader: String, key: String): List<String> {

@@ -14,7 +14,10 @@ import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
-import dev.clawseed.demo.ui.components.ReasoningEffortSlider
+import dev.clawseed.demo.ui.components.ModelReasoningSelector
+import dev.clawseed.demo.ui.components.displayedEffort
+import dev.clawseed.demo.ui.components.effortLabel
+import dev.clawseed.sdk.core.model.ProviderInfo
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -166,6 +169,7 @@ fun PersonaManagerScreen(
 
                 uiState.viewing != null -> PersonaDetailView(
                     detail = uiState.viewing!!,
+                    providers = uiState.availableProviders,
                     tools = uiState.tools,
                     skills = uiState.skills,
                     onStart = onStartChat,
@@ -334,19 +338,26 @@ private fun PersonaList(
 @Composable
 private fun PersonaDetailView(
     detail: PersonaDetail,
+    providers: List<ProviderInfo>,
     tools: List<ToolInfo>,
     skills: List<SkillInfo>,
     onStart: (String) -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
 ) {
+    val profile = providers.firstOrNull { it.id == detail.provider } ?: providers.firstOrNull { it.active }
+    val model = detail.model ?: profile?.model.orEmpty()
+    val effort = effectiveEffort(detail.reasoningEffort.takeUnless { detail.usesProviderDefaults },
+        detail.thinkingEnabled.takeUnless { detail.usesProviderDefaults }, profile)
+    val effortText = effortLabel(displayedEffort(model, effort))
+    val vision = detail.vision.takeUnless { detail.usesProviderDefaults } ?: inheritedVision(profile, model)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            PersonaIdentityHeader(detail)
+            PersonaIdentityHeader(detail, effortText)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -386,10 +397,15 @@ private fun PersonaDetailView(
                 )
                 SettingLine(
                     label = stringResource(R.string.settings_reasoning_effort),
-                    value = (detail.reasoningEffort
-                        ?: if (detail.thinkingEnabled == true) "medium" else null)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.persona_not_configured),
+                    value = effortText,
+                )
+                SettingLine(
+                    label = stringResource(R.string.settings_vision),
+                    value = stringResource(when (vision) {
+                        "enabled" -> R.string.settings_vision_on
+                        "disabled" -> R.string.settings_vision_off
+                        else -> R.string.settings_vision_auto
+                    }),
                 )
             }
         }
@@ -453,7 +469,7 @@ private fun ToolPermissionGroup(title: String, names: List<String>, tools: List<
 }
 
 @Composable
-private fun PersonaIdentityHeader(detail: PersonaDetail) {
+private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String) {
     dev.clawseed.demo.ui.components.ClawSeedCard(
         modifier = Modifier.fillMaxWidth(),
         containerColor = personaCardColor(detail.name, detail.color),
@@ -481,7 +497,7 @@ private fun PersonaIdentityHeader(detail: PersonaDetail) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    personaFeatureTags(detail).forEach { tag ->
+                    personaFeatureTags(detail, effortText).forEach { tag ->
                         ClawSeedChoiceChip(
                             selected = false,
                             onClick = {},
@@ -499,7 +515,7 @@ private fun PersonaIdentityHeader(detail: PersonaDetail) {
 }
 
 @Composable
-private fun personaFeatureTags(detail: PersonaDetail): List<String> {
+private fun personaFeatureTags(detail: PersonaDetail, effortText: String): List<String> {
     return buildList {
         addAll(personaTypeTags(detail))
         add(
@@ -513,7 +529,7 @@ private fun personaFeatureTags(detail: PersonaDetail): List<String> {
             detail.model?.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.persona_not_configured)
         )
-        add(detail.reasoningEffort ?: if (detail.thinkingEnabled == true) "medium" else "none")
+        add(effortText)
         add(
             if (detail.memoryNamespace.isNullOrBlank()) {
                 stringResource(R.string.persona_feature_shared_memory)
@@ -646,27 +662,11 @@ private fun PersonaAppearanceSection(
     }
 }
 
-@Composable
-private fun ReasoningEffortSelector(
-    value: String,
-    onChange: (String) -> Unit,
-) {
-    val values = listOf("none", "minimal", "low", "medium", "high", "xhigh")
-    ReasoningEffortSlider(
-        title = stringResource(R.string.settings_reasoning_effort),
-        labels = listOf(
-                stringResource(R.string.settings_reasoning_none),
-                stringResource(R.string.settings_reasoning_minimal),
-                stringResource(R.string.settings_reasoning_low),
-                stringResource(R.string.settings_reasoning_medium),
-                stringResource(R.string.settings_reasoning_high),
-                stringResource(R.string.settings_reasoning_xhigh),
-            ),
-        selectedIndex = values.indexOf(value).coerceAtLeast(0),
-        onSelect = { onChange(values[it]) },
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
+internal fun effectiveEffort(override: String?, legacy: Boolean?, provider: ProviderInfo?): String =
+    override ?: legacy?.let { if (it) "medium" else "none" } ?: provider?.reasoningEffort ?: "auto"
+
+internal fun inheritedVision(provider: ProviderInfo?, model: String): String =
+    if (provider?.model == model) provider.vision else "auto"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -743,18 +743,30 @@ private fun PersonaEditor(
                     availableProviders = availableProviders, availableModels = availableModels,
                     isFetchingModels = isFetchingModels, onFetchModels = onFetchModels,
                     onProvider = { provider -> onChoice { it.copy(provider = provider.id,
-                        model = provider.models.firstOrNull() ?: provider.model.orEmpty(), vision = "auto") } },
-                    onModelEdit = { onDraftChange(draft.copy(model = it, vision = "auto")) },
-                    onModelSelect = { model -> onChoice { it.copy(model = model, vision = "auto") } },
+                        model = provider.model ?: provider.models.firstOrNull().orEmpty()) } },
+                    onModelEdit = { onDraftChange(draft.copy(model = it)) },
+                    onModelSelect = { model -> onChoice { it.copy(model = model) } },
                 )
+                val profile = availableProviders.firstOrNull { it.id == draft.provider }
                 dev.clawseed.demo.ui.components.VisionModeSelector(
-                    value = draft.vision,
+                    value = draft.vision ?: inheritedVision(profile, draft.model),
                     onChange = { value -> onChoice { it.copy(vision = value) } },
                 )
-                ReasoningEffortSelector(
-                    value = draft.reasoningEffort,
-                    onChange = { value -> onChoice { it.copy(reasoningEffort = value) } },
+                if (draft.vision != null) {
+                    androidx.compose.material3.TextButton(onClick = { onChoice { it.copy(vision = null) } }) {
+                        Text(stringResource(R.string.persona_reset_model_setting))
+                    }
+                }
+                ModelReasoningSelector(
+                    model = draft.model,
+                    value = effectiveEffort(draft.reasoningEffort, draft.thinkingEnabled, profile),
+                    onChange = { value -> onChoice { it.copy(reasoningEffort = value, thinkingEnabled = null) } },
                 )
+                if (draft.reasoningEffort != null || draft.thinkingEnabled != null) {
+                    androidx.compose.material3.TextButton(onClick = { onChoice { it.copy(reasoningEffort = null, thinkingEnabled = null) } }) {
+                        Text(stringResource(R.string.persona_reset_model_setting))
+                    }
+                }
             }
         }
         item {

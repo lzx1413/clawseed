@@ -884,4 +884,8 @@
     <string name="channel_signin">Continue with ChatGPT</string>
     <string name="channel_signout">Sign out</string>
     <string name="channel_models">Select models</string>
+    <string name="settings_reasoning_default">Default</string>
+    <string name="settings_reasoning_max">Max</string>
+    <string name="settings_reasoning_compatibility">Available levels depend on the model and endpoint.</string>
+    <string name="persona_reset_model_setting">Use model setting</string>
 </resources>
