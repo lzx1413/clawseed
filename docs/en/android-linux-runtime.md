@@ -17,7 +17,7 @@ cd clients/android
 ```
 
 The recipe requires curl, GNU tar, ar, dpkg-deb, xz and Python 3.11+. Inputs are pinned by
-version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.102, Node.js 24.22.1
+version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.104, Node.js 24.22.1
 and CPython 3.12.15 from python-build-standalone 20261021. Git 2.43.0 and its HTTPS transport come from Ubuntu Noble ARM64 packages pinned in `tools/proot-git-arm64.lock`. No arm64 code runs on
 the build host. Generated files are ignored under `build/proot-runtime-arm64/` and `build/tawcroot/`.
 Gradle reads its `packaged/assets` and `packaged/jniLibs` directories. A normal
@@ -108,3 +108,5 @@ and install the matching Release AndroidTest APK, then run the test class throug
 AndroidJUnitRunner. The probe is packaged only in the test APK. It covers both
 backends, Python/Node.js, workspace bindings, legacy calls, background completion
 and events, timeout, queue cancellation and tracee cleanup.
+
+> AI生成

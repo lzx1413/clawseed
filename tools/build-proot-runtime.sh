@@ -8,7 +8,7 @@ set -euo pipefail
 ABI="${1:-arm64-v8a}"
 OUT="${2:-build/proot-runtime-arm64}"
 BASE_URL="${3:-https://example.com/clawseed/proot}"
-PROOT_VERSION="${PROOT_VERSION:-5.1.107.102}"
+PROOT_VERSION="${PROOT_VERSION:-5.1.107.104}"
 NODE_VERSION="24.22.1"
 PYTHON_VERSION="3.12.15"
 GIT_VERSION="2.43.0"
@@ -36,7 +36,7 @@ CACHE="${CACHE_DIR:-$OUT/cache}"
 STAGE="$OUT/stage"
 ARCHIVE="$OUT/clawseed-proot-runtime-$ABI.tar.xz"
 MANIFEST="$OUT/manifest.json"
-RUNTIME_ID="ubuntu-$UBUNTU_VERSION-node-$NODE_VERSION-python-$PYTHON_VERSION-git-$GIT_VERSION-$ABI-r3"
+RUNTIME_ID="ubuntu-$UBUNTU_VERSION-node-$NODE_VERSION-python-$PYTHON_VERSION-git-$GIT_VERSION-$ABI-r4"
 
 rm -rf "$STAGE"
 mkdir -p "$CACHE" "$STAGE/rootfs" "$STAGE/proot-libs" "$STAGE/licenses" "$OUT"
@@ -91,7 +91,7 @@ extract_deb() {
 }
 
 proot_deb="$(download_termux_deb proot "$PROOT_VERSION" \
-  "${PROOT_SHA256:-10a394b585c2fc2b2c8502544f4e5f1be581dc8bfff79e8ba62f16207423e030}")"
+  "${PROOT_SHA256:-deecd14c8f2e05f2235d9edddc211ba288033091e10dbc06c0619a5af6f064db}")"
 talloc_deb="$(download_termux_deb libtalloc "$TALLOC_VERSION" \
   "${TALLOC_SHA256:-556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7}")"
 shmem_deb="$(download_termux_deb libandroid-shmem "$SHMEM_VERSION" \
