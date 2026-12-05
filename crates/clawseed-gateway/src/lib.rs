@@ -96,6 +96,22 @@ pub fn gateway_request_timeout_secs() -> u64 {
         .unwrap_or(REQUEST_TIMEOUT_SECS)
 }
 
+/// Resolve the gateway request timeout with config participation:
+/// `CLAWSEED_GATEWAY_TIMEOUT_SECS` env override > `[gateway] timeout_secs`
+/// config value > [`REQUEST_TIMEOUT_SECS`].
+///
+/// Unlike [`gateway_request_timeout_secs`], this honors `gateway.timeout_secs`
+/// from the config file so the field actually takes effect on the router.
+/// The timeout layer is built once at startup; config hot-updates require a
+/// gateway restart to change it.
+pub fn resolve_gateway_timeout_secs(config: &Config) -> u64 {
+    std::env::var("CLAWSEED_GATEWAY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&secs| secs > 0)
+        .unwrap_or_else(|| config.gateway.timeout_secs.max(1))
+}
+
 // Re-export from submodules for backward compatibility
 pub use ratelimit::GatewayRateLimiter;
 pub use ratelimit::IdempotencyStore;
@@ -171,15 +187,36 @@ pub async fn run_gateway(
     config: Config,
     external_event_tx: Option<tokio::sync::broadcast::Sender<serde_json::Value>>,
 ) -> Result<()> {
-    // ── Security: warn on public bind without tunnel or explicit opt-in ──
-    if is_public_bind(host) && config.tunnel.provider == "none" && !config.gateway.allow_public_bind
-    {
-        tracing::warn!(
-            "Binding to {host} — gateway will be exposed to all network interfaces.\n\
-             Suggestion: use --host 127.0.0.1 (default), configure a tunnel, or set\n\
-             [gateway] allow_public_bind = true in config.toml to silence this warning.\n\n\
-             Docker/VM: if you are running inside a container or VM, this is expected."
-        );
+    // ── Workspace normalization ─────────────────────────────────────
+    // Resolve before any consumer reads `config.workspace_dir` so memory,
+    // profile and session data never land in the process current directory
+    // when the field is unset (mirrors `load_or_init_config`).
+    let mut config = config;
+    config.workspace_dir = clawseed_config::resolve_workspace_dir(&config);
+
+    // ── Security: public bind requires authentication or explicit opt-in ──
+    if is_public_bind(host) && config.tunnel.provider == "none" {
+        if config.gateway.require_pairing {
+            tracing::info!("Binding to {host} with pairing required — clients must authenticate.");
+        } else if config.gateway.allow_public_bind {
+            tracing::warn!(
+                "Binding to {host} with allow_public_bind = true but pairing is disabled — \
+                 the gateway is reachable from all network interfaces without authentication.\n\
+                 Set [gateway] require_pairing = true or front it with an authenticated proxy.\n\
+                 Docker/VM: if you are running inside a container or VM, this may be expected."
+            );
+        } else {
+            anyhow::bail!(
+                "refusing to bind public address {host}: the gateway would be exposed to all \
+                 network interfaces without authentication.\n\
+                 Options:\n\
+                 - bind loopback instead: --host 127.0.0.1 (default)\n\
+                 - require authentication: set [gateway] require_pairing = true\n\
+                 - explicit opt-in (Docker/VM/authenticated reverse proxy): \
+                 set [gateway] allow_public_bind = true\n\
+                 - or configure a tunnel ([tunnel] provider)"
+            );
+        }
     }
     let config_state = Arc::new(Mutex::new(config.clone()));
 
@@ -574,9 +611,19 @@ pub async fn run_gateway(
         hooks.fire_gateway_start(host, actual_port).await;
     }
 
-    // Wrap observer with broadcast capability for SSE
-    let broadcast_observer: Arc<dyn clawseed_agent::observability::Observer> =
-        Arc::new(clawseed_agent::observability::NoopObserver);
+    // Observer backend: Prometheus text exposition when the feature is
+    // enabled (served at /metrics), Noop otherwise. Per-connection agents
+    // receive this observer and record tool-call events into it.
+    let broadcast_observer: Arc<dyn clawseed_agent::observability::Observer> = {
+        #[cfg(feature = "observability-prometheus")]
+        {
+            Arc::new(clawseed_agent::observability::PrometheusObserver::new())
+        }
+        #[cfg(not(feature = "observability-prometheus"))]
+        {
+            Arc::new(clawseed_agent::observability::NoopObserver)
+        }
+    };
 
     // Load skill index for the /api/skills endpoint (all entries, before exclusion filter)
     type SkillIndex = Arc<parking_lot::RwLock<Vec<clawseed_agent::skills::SkillIndexEntry>>>;
@@ -892,7 +939,7 @@ pub async fn run_gateway(
         .with_state(state)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(gateway_request_timeout_secs()),
+            Duration::from_secs(resolve_gateway_timeout_secs(&config)),
         ));
 
     // Nest under path prefix when configured (axum strips prefix before routing).

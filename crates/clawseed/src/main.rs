@@ -8,9 +8,9 @@ use clap::Parser;
 enum Cli {
     /// Start the HTTP/WebSocket gateway
     Gateway {
-        /// Host to bind to
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
+        /// Host to bind to (overrides config; default: config gateway.host)
+        #[arg(long)]
+        host: Option<String>,
         /// Port to listen on (overrides config)
         #[arg(long)]
         port: Option<u16>,
@@ -35,10 +35,12 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli {
         Cli::Gateway { host, port } => {
-            tracing::info!("Starting ClawSeed gateway on {host}...");
             let config =
                 clawseed_config::load_config().context("failed to load gateway configuration")?;
+            // CLI flag > config file (incl. CLAWSEED_GATEWAY_HOST env override).
+            let host = host.unwrap_or_else(|| config.gateway.host.clone());
             let port = port.unwrap_or(config.gateway.port);
+            tracing::info!("Starting ClawSeed gateway on {host}:{port}...");
             clawseed_gateway::run_gateway(&host, port, config, None)
                 .await
                 .context("gateway startup failed")?;

@@ -103,8 +103,22 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 /// Check if a bind address is public (not loopback or localhost).
+///
+/// Wildcard binds (`0.0.0.0`, `::`) expose every network interface and are
+/// treated as public. Any loopback address (e.g. `127.0.0.2`) is non-public.
+/// Unresolvable hostnames are conservatively treated as public.
 pub fn is_public_bind(host: &str) -> bool {
-    !matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0")
+    if host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => !ip.is_loopback(),
+        Err(_) => true,
+    }
 }
 
 fn generate_pairing_code() -> String {
@@ -124,4 +138,37 @@ fn generate_bearer_token() -> String {
     let mut bytes = [0u8; 32];
     rng.fill(&mut bytes);
     hex::encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_bind;
+
+    #[test]
+    fn loopback_and_localhost_are_not_public() {
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "LOCALHOST",
+            "::1",
+            "[::1]",
+            "127.0.0.2",
+        ] {
+            assert!(!is_public_bind(host), "{host} should be non-public");
+        }
+    }
+
+    #[test]
+    fn wildcard_binds_are_public() {
+        for host in ["0.0.0.0", "::", "[::]"] {
+            assert!(is_public_bind(host), "{host} should be public");
+        }
+    }
+
+    #[test]
+    fn routable_addresses_and_hostnames_are_public() {
+        for host in ["192.168.1.10", "10.0.0.5", "example.com"] {
+            assert!(is_public_bind(host), "{host} should be public");
+        }
+    }
 }

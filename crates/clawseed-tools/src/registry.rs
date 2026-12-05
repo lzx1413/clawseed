@@ -136,14 +136,12 @@ use crate::http_request::HttpRequestTool;
 use crate::javascript::JavaScriptTool;
 use crate::knowledge_tool::KnowledgeTool;
 use crate::linux_exec::{LinuxExecTool, RuntimeStatusTool};
-use crate::llm_task::LlmTaskTool;
 use crate::memory_export::MemoryExportTool;
 use crate::memory_forget::MemoryForgetTool;
 use crate::memory_purge::MemoryPurgeTool;
 use crate::memory_recall::MemoryRecallTool;
 use crate::memory_store::MemoryStoreTool;
 use crate::memory_update::MemoryUpdateTool;
-use crate::model_routing_config::ModelRoutingConfigTool;
 use crate::pdf_read::PdfReadTool;
 use crate::plugin_create::{PluginCreateTool, PluginListTool, PluginValidateTool};
 use crate::shell::ShellTool;
@@ -251,14 +249,16 @@ pub fn all_tools_with_runtime(
         clawseed_memory::knowledge::SqliteKnowledgeStore::new(&workspace_dir),
     ))));
     tools.push(Box::new(LinuxExecTool::new()));
-    tools.push(Box::new(LlmTaskTool::new()));
+    // NOTE: LlmTaskTool and ModelRoutingConfigTool are intentionally NOT
+    // registered: their execute() paths are stubs that always fail. Register
+    // them here once real implementations land, so the model never sees
+    // capabilities it cannot use.
     tools.push(Box::new(MemoryExportTool::new(memory.clone())));
     tools.push(Box::new(MemoryForgetTool::new(memory.clone())));
     tools.push(Box::new(MemoryPurgeTool::new(memory.clone())));
     tools.push(Box::new(MemoryRecallTool::new(memory.clone())));
     tools.push(Box::new(MemoryStoreTool::new(memory.clone())));
     tools.push(Box::new(MemoryUpdateTool::new(memory)));
-    tools.push(Box::new(ModelRoutingConfigTool::new()));
     tools.push(Box::new(PdfReadTool::new()));
     tools.push(Box::new(ShellTool::new()));
     tools.push(Box::new(RuntimeStatusTool::new()));

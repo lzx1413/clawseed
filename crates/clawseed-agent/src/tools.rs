@@ -53,11 +53,18 @@ pub trait DynTool: Tool + Send + Sync {}
 impl<T: Tool + Send + Sync> DynTool for T {}
 
 /// MCP registry stub.
+///
+/// MCP transport is not implemented in this build. `connect_all` fails
+/// loudly so callers (gateway) log the error and skip registering stub
+/// tools, instead of exposing unusable capabilities to the model.
 pub struct McpRegistry;
 
 impl McpRegistry {
     pub async fn connect_all(_servers: &[clawseed_config::schema::Config]) -> anyhow::Result<Self> {
-        Ok(Self)
+        anyhow::bail!(
+            "MCP support is not implemented in this build; \
+             disable [mcp] enabled or remove configured servers"
+        )
     }
 
     pub fn tool_names(&self) -> Vec<String> {

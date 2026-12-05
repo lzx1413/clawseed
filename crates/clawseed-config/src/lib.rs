@@ -104,7 +104,8 @@ pub fn find_config_path() -> Option<PathBuf> {
 /// `clawseed.toml` with sensible provider and gateway values.
 pub fn load_or_init_config() -> Result<Config> {
     if let Some(path) = find_config_path() {
-        let config = Config::from_file(&path)?;
+        let mut config = Config::from_file(&path)?;
+        normalize_workspace_dir(&mut config);
         init_workspace_defaults(&config);
         return Ok(config);
     }
@@ -126,9 +127,22 @@ pub fn load_or_init_config() -> Result<Config> {
 
     tracing::info!("Created default config at {}", config_path.display());
 
-    let config = Config::from_file(&config_path)?;
+    let mut config = Config::from_file(&config_path)?;
+    normalize_workspace_dir(&mut config);
     init_workspace_defaults(&config);
     Ok(config)
+}
+
+/// Write the resolved workspace directory back into the config.
+///
+/// `resolve_workspace_dir` honors, in order: the `CLAWSEED_WORKSPACE` env
+/// var, `config.workspace_dir`, then `~/.clawseed/workspace/`. Consumers
+/// (memory, cron, tools, gateway) read `config.workspace_dir` directly, so
+/// without this write-back an unset `workspace_dir` stays empty and relative
+/// joins (e.g. `memory/brain.db`) land in the process current directory
+/// instead of the intended workspace.
+fn normalize_workspace_dir(config: &mut Config) {
+    config.workspace_dir = resolve_workspace_dir(config);
 }
 
 /// Ensure the workspace directory exists and seed default personality files
@@ -184,6 +198,42 @@ pub fn load_config() -> Result<Config> {
 }
 
 /// Load configuration from a specific file.
+///
+/// The workspace directory is normalized the same way as [`load_config`],
+/// so consumers always see a non-empty `workspace_dir`.
 pub fn load_config_from(path: &Path) -> Result<Config> {
-    Config::from_file(path)
+    let mut config = Config::from_file(path)?;
+    normalize_workspace_dir(&mut config);
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_config_from_writes_back_resolved_workspace() {
+        let dir = std::env::temp_dir().join(format!("clawseed-ws-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("clawseed.toml");
+        // Config file intentionally has NO workspace_dir entry.
+        std::fs::write(&config_path, "[gateway]\nport = 42617\n").unwrap();
+        let ws = dir.join("ws");
+        // SAFETY: test-only env manipulation, consistent with existing tests.
+        unsafe { std::env::set_var("CLAWSEED_WORKSPACE", &ws) };
+        let result = load_config_from(&config_path);
+        unsafe { std::env::remove_var("CLAWSEED_WORKSPACE") };
+        let config = result.unwrap();
+        assert_eq!(config.workspace_dir, ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_workspace_never_resolves_to_empty_path() {
+        let config = Config::default();
+        assert!(config.workspace_dir.as_os_str().is_empty());
+        let resolved = resolve_workspace_dir(&config);
+        // An empty resolution would make relative joins land in the CWD.
+        assert!(!resolved.as_os_str().is_empty());
+    }
 }

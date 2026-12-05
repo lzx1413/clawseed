@@ -665,6 +665,14 @@ impl Agent {
             Arc<clawseed_providers::factory::ProviderFactoryRegistry>,
         >,
     ) -> anyhow::Result<Self> {
+        // Normalize the workspace directory so programmatically-built configs
+        // (e.g. Android/embedded) resolve the same workspace as file-loaded
+        // configs. Without this, an empty `workspace_dir` makes memory and
+        // tool data land in the process current directory.
+        let mut config = config.clone();
+        config.workspace_dir = clawseed_config::resolve_workspace_dir(&config);
+        let config = &config;
+
         let fallback = config.providers.fallback_provider();
 
         // Provider — use custom registry if available

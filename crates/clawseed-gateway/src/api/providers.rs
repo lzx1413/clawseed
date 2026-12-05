@@ -207,10 +207,39 @@ mod model_catalog_tests {
     }
 }
 
-/// GET /api/tools — list all registered tool specs (including disabled)
+/// Optional query parameters for GET /api/tools.
+#[derive(serde::Deserialize, Default)]
+pub struct ToolsQuery {
+    /// When set, return the per-session callable view: shared tools
+    /// (builtin/plugin/mcp) plus only the remote tools registered by this
+    /// WS session. Remote tools from other sessions are excluded.
+    pub session: Option<String>,
+}
+
+/// Whether a tool source is visible in the given session view.
+/// `None` session means the unfiltered gateway-wide view.
+fn tool_in_session_view(
+    source: &clawseed_api::tool_registry::ToolSource,
+    session: Option<&str>,
+) -> bool {
+    match (session, source) {
+        (Some(session), clawseed_api::tool_registry::ToolSource::Remote { session: s }) => {
+            s == session
+        }
+        _ => true,
+    }
+}
+
+/// GET /api/tools — list all registered tool specs (including disabled).
+///
+/// With `?session=<id>`, returns the per-session callable view: remote tools
+/// belonging to other sessions are filtered out, addressing the visibility
+/// mismatch between the shared gateway registry (this endpoint) and a
+/// connection's agent registry (actual dispatch).
 pub async fn handle_api_tools(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ToolsQuery>,
 ) -> impl IntoResponse {
     if let Err(e) = require_auth(&state, &headers) {
         return e.into_response();
@@ -220,6 +249,12 @@ pub async fn handle_api_tools(
     let tools: Vec<serde_json::Value> = registry
         .all_tool_names()
         .iter()
+        .filter(|name| {
+            registry
+                .get_entry(name)
+                .map(|e| tool_in_session_view(&e.source, query.session.as_deref()))
+                .unwrap_or(true)
+        })
         .map(|name| {
             let spec = registry.get_tool_unfiltered(name).map(|t| t.spec());
             let entry = registry.get_entry(name);
@@ -290,4 +325,51 @@ pub async fn handle_api_provider_balance(
     )
     .await;
     ([(header::CACHE_CONTROL, "no-store")], Json(balance)).into_response()
+}
+
+#[cfg(test)]
+mod tools_view_tests {
+    use super::tool_in_session_view;
+    use clawseed_api::tool_registry::ToolSource;
+
+    #[test]
+    fn unfiltered_view_shows_everything() {
+        for source in [
+            ToolSource::BuiltIn,
+            ToolSource::Remote {
+                session: "a".into(),
+            },
+            ToolSource::Mcp { server: "s".into() },
+            ToolSource::Plugin {
+                plugin_id: "p".into(),
+            },
+        ] {
+            assert!(tool_in_session_view(&source, None));
+        }
+    }
+
+    #[test]
+    fn session_view_filters_other_sessions_remote_tools() {
+        let own = ToolSource::Remote {
+            session: "a".into(),
+        };
+        let other = ToolSource::Remote {
+            session: "b".into(),
+        };
+        assert!(tool_in_session_view(&own, Some("a")));
+        assert!(!tool_in_session_view(&other, Some("a")));
+    }
+
+    #[test]
+    fn session_view_keeps_shared_tools() {
+        for source in [
+            ToolSource::BuiltIn,
+            ToolSource::Mcp { server: "s".into() },
+            ToolSource::Plugin {
+                plugin_id: "p".into(),
+            },
+        ] {
+            assert!(tool_in_session_view(&source, Some("a")));
+        }
+    }
 }

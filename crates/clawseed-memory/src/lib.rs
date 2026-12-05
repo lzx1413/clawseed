@@ -30,11 +30,30 @@ use clawseed_api::memory_traits::Memory;
 use clawseed_config::schema::MemoryConfig;
 use std::sync::Arc;
 
+/// Memory backends actually implemented in this build.
+///
+/// Other backends (lucid, postgres, qdrant, markdown, custom) are declared in
+/// config/backend metadata but have no implementation; selecting them must
+/// fail loudly instead of silently routing to SQLite.
+const IMPLEMENTED_BACKENDS: &[&str] = &["sqlite", "none", ""];
+
+/// Reject unimplemented memory backends before any side effects run.
+fn ensure_backend_implemented(backend: &str) -> anyhow::Result<()> {
+    if IMPLEMENTED_BACKENDS.contains(&backend) {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "memory backend '{backend}' is not implemented in this build; \
+             supported backends: 'sqlite' (default), 'none'"
+        )
+    }
+}
+
 /// Create a memory backend based on the configuration.
 ///
 /// Returns `NoneMemory` when the backend is "none" or when SQLite
 /// initialization fails (graceful degradation). Returns `SqliteMemory`
-/// for the "sqlite" backend.
+/// for the "sqlite" backend. Unimplemented backends return an error.
 ///
 /// Also runs hygiene (if due) and auto-hydration (if brain.db is missing).
 pub fn create_memory(
@@ -42,6 +61,8 @@ pub fn create_memory(
     workspace_dir: &std::path::Path,
     _api_key: Option<&str>,
 ) -> anyhow::Result<Arc<dyn Memory>> {
+    ensure_backend_implemented(&config.backend)?;
+
     // Best-effort hygiene pass (throttled by state file).
     if let Err(e) = hygiene::run_if_due(config, workspace_dir) {
         tracing::warn!("memory hygiene skipped: {e}");
@@ -71,6 +92,7 @@ pub fn create_memory(
 
     match config.backend.as_str() {
         "none" => Ok(Arc::new(none::NoneMemory::new())),
+        // "sqlite" or "" (validated by ensure_backend_implemented above).
         _ => {
             // Default to SQLite; fall back to NoneMemory on error.
             match sqlite::SqliteMemory::new(workspace_dir) {
@@ -91,6 +113,7 @@ pub fn create_memory(
 /// Resolves the embedding provider from config (local ONNX or remote API)
 /// and constructs SqliteMemory with config-driven search weights and mode.
 /// Falls back to NoopEmbedding when no embedding provider is configured.
+/// Unimplemented backends return an error instead of silently using SQLite.
 pub async fn create_memory_with_storage_and_routes(
     config: &MemoryConfig,
     providers_config: &clawseed_config::schema::ProvidersConfig,
@@ -98,6 +121,8 @@ pub async fn create_memory_with_storage_and_routes(
     workspace_dir: &std::path::Path,
     _api_key: Option<&str>,
 ) -> anyhow::Result<Arc<dyn Memory>> {
+    ensure_backend_implemented(&config.backend)?;
+
     // Best-effort hygiene pass (throttled by state file).
     if let Err(e) = hygiene::run_if_due(config, workspace_dir) {
         tracing::warn!("memory hygiene skipped: {e}");
@@ -127,6 +152,7 @@ pub async fn create_memory_with_storage_and_routes(
 
     match config.backend.as_str() {
         "none" => Ok(Arc::new(none::NoneMemory::new())),
+        // "sqlite" or "" (validated by ensure_backend_implemented above).
         _ => {
             // Resolve embedding provider from config, fall back to NoopEmbedding on failure.
             let embedder =
@@ -187,4 +213,60 @@ pub fn should_skip_autosave_content(content: &str) -> bool {
         || trimmed.starts_with("[heartbeat")
         || trimmed.starts_with("[distilled_")
         || lower.starts_with("[memory context]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unimplemented_backends_are_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for backend in ["lucid", "postgres", "qdrant", "markdown", "custom", "bogus"] {
+            let mut config = MemoryConfig::default();
+            config.backend = backend.into();
+            let err = match create_memory(&config, dir.path(), None) {
+                Ok(_) => panic!("{backend} should be rejected"),
+                Err(e) => e,
+            };
+            assert!(
+                err.to_string().contains("not implemented"),
+                "{backend}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn implemented_backends_are_accepted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for backend in ["sqlite", "none", ""] {
+            let mut config = MemoryConfig::default();
+            config.backend = backend.into();
+            assert!(
+                create_memory(&config, dir.path(), None).is_ok(),
+                "{backend} should be accepted"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unimplemented_backends_rejected_with_storage_routes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut config = MemoryConfig::default();
+        config.backend = "postgres".into();
+        let providers = clawseed_config::schema::ProvidersConfig::default();
+        let err = match create_memory_with_storage_and_routes(
+            &config,
+            &providers,
+            None,
+            dir.path(),
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("postgres backend should be rejected"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not implemented"));
+    }
 }

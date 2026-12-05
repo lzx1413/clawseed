@@ -63,12 +63,11 @@ pub async fn handle_api_config_put(
     let new_config = hydrate_config_for_save(incoming, &current_config);
 
     if let Err(e) = new_config.validate() {
-        let _ = e; // stub: validate always succeeds
-        // return (
-        //     StatusCode::BAD_REQUEST,
-        //     Json(serde_json::json!({"error": format!("Invalid config: {e}")})),
-        // )
-        //     .into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": format!("Invalid config: {e}")})),
+        )
+            .into_response();
     }
 
     if new_config.memory.auto_organize

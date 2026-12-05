@@ -70,29 +70,76 @@ pub fn build_runtime_proxy_client(label: &str) -> reqwest::Client {
 
 /// Build a `reqwest::Client` with the given timeout settings.
 ///
-/// For now this is a simple stub that creates a standard client with the
-/// specified connect and request timeouts. Proxy support and other
-/// advanced configuration will be added later.
+/// Applies environment-driven proxy settings (see
+/// [`apply_runtime_proxy_to_builder`]) on top of the timeouts.
 pub fn build_runtime_proxy_client_with_timeouts(
-    _label: &str,
+    label: &str,
     timeout_secs: u64,
     connect_timeout_secs: u64,
 ) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    apply_runtime_proxy_to_builder(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs)),
+        label,
+    )
+    .build()
+    .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// Apply runtime proxy settings to a reqwest client builder.
 ///
-/// For now this is a no-op stub that returns the builder unchanged.
-/// Proxy support will be added later.
+/// Reads the standard proxy environment variables (`HTTPS_PROXY`/`https_proxy`,
+/// `HTTP_PROXY`/`http_proxy`, `ALL_PROXY`/`all_proxy`) and applies them
+/// explicitly; `NO_PROXY`/`no_proxy` is honored as the bypass list.
+/// Invalid proxy URLs are logged and skipped instead of failing the client.
 pub fn apply_runtime_proxy_to_builder(
     builder: reqwest::ClientBuilder,
-    _label: &str,
+    label: &str,
 ) -> reqwest::ClientBuilder {
+    let env_any = |upper: &str, lower: &str| {
+        std::env::var(upper)
+            .or_else(|_| std::env::var(lower))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    };
+    apply_proxy_values_to_builder(
+        builder,
+        label,
+        env_any("HTTPS_PROXY", "https_proxy").as_deref(),
+        env_any("HTTP_PROXY", "http_proxy").as_deref(),
+        env_any("ALL_PROXY", "all_proxy").as_deref(),
+    )
+}
+
+/// Inner proxy application logic, separated from env access for testability.
+fn apply_proxy_values_to_builder(
+    mut builder: reqwest::ClientBuilder,
+    label: &str,
+    https_proxy: Option<&str>,
+    http_proxy: Option<&str>,
+    all_proxy: Option<&str>,
+) -> reqwest::ClientBuilder {
+    // NO_PROXY/no_proxy bypass list, applied to each explicit proxy.
+    let no_proxy = reqwest::NoProxy::from_env();
+    if let Some(url) = https_proxy {
+        match reqwest::Proxy::https(url) {
+            Ok(proxy) => builder = builder.proxy(proxy.no_proxy(no_proxy.clone())),
+            Err(e) => tracing::warn!(client = label, "ignoring invalid HTTPS proxy URL: {e}"),
+        }
+    }
+    if let Some(url) = http_proxy {
+        match reqwest::Proxy::http(url) {
+            Ok(proxy) => builder = builder.proxy(proxy.no_proxy(no_proxy.clone())),
+            Err(e) => tracing::warn!(client = label, "ignoring invalid HTTP proxy URL: {e}"),
+        }
+    }
+    if let Some(url) = all_proxy {
+        match reqwest::Proxy::all(url) {
+            Ok(proxy) => builder = builder.proxy(proxy.no_proxy(no_proxy)),
+            Err(e) => tracing::warn!(client = label, "ignoring invalid ALL proxy URL: {e}"),
+        }
+    }
     builder
 }
 
@@ -996,9 +1043,56 @@ encrypt = true
 "#.to_string()
     }
 
-    /// Validate the configuration (stub — always succeeds).
+    /// Validate configuration values, reporting all problems found.
+    ///
+    /// Checks range/structural constraints and rejects memory backends that
+    /// are declared in metadata but not implemented in this build, so invalid
+    /// configs fail at the API boundary instead of degrading silently at runtime.
     pub fn validate(&self) -> Result<()> {
-        Ok(())
+        let mut problems: Vec<String> = Vec::new();
+
+        if self.gateway.port == 0 {
+            problems.push("gateway.port must be greater than 0".into());
+        }
+        if self.gateway.timeout_secs == 0 {
+            problems.push("gateway.timeout_secs must be greater than 0".into());
+        }
+        if let Some(t) = self.agent.temperature
+            && !(0.0..=2.0).contains(&t)
+        {
+            problems.push(format!(
+                "agent.temperature must be within 0.0..=2.0, got {t}"
+            ));
+        }
+        if self.agent.max_tool_iterations == 0 {
+            problems.push("agent.max_tool_iterations must be greater than 0".into());
+        }
+        match self.memory.backend.as_str() {
+            "sqlite" | "none" | "" => {}
+            other => problems.push(format!(
+                "memory.backend '{other}' is not implemented in this build; use 'sqlite' or 'none'"
+            )),
+        }
+        if let Some(w) = self.memory.vector_weight
+            && !(0.0..=1.0).contains(&w)
+        {
+            problems.push(format!(
+                "memory.vector_weight must be within 0.0..=1.0, got {w}"
+            ));
+        }
+        if let Some(w) = self.memory.keyword_weight
+            && !(0.0..=1.0).contains(&w)
+        {
+            problems.push(format!(
+                "memory.keyword_weight must be within 0.0..=1.0, got {w}"
+            ));
+        }
+
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!("{}", problems.join("; "))
+        }
     }
 
     /// Save configuration back to the file it was loaded from.
@@ -1890,5 +1984,79 @@ impl Default for IdentityConfig {
             aieos_inline: None,
             personality_dir: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod validate_and_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn default_config_validates() {
+        assert!(Config::default().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_zero_port_and_timeout() {
+        let mut config = Config::default();
+        config.gateway.port = 0;
+        config.gateway.timeout_secs = 0;
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("gateway.port"), "{err}");
+        assert!(err.contains("gateway.timeout_secs"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_temperature() {
+        let mut config = Config::default();
+        config.agent.temperature = Some(3.0);
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("agent.temperature"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_unimplemented_memory_backend() {
+        for backend in ["postgres", "qdrant", "lucid", "markdown"] {
+            let mut config = Config::default();
+            config.memory.backend = backend.into();
+            let err = config.validate().unwrap_err().to_string();
+            assert!(err.contains("not implemented"), "{backend}: {err}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_zero_iterations_and_bad_weights() {
+        let mut config = Config::default();
+        config.agent.max_tool_iterations = 0;
+        config.memory.vector_weight = Some(1.5);
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("max_tool_iterations"), "{err}");
+        assert!(err.contains("vector_weight"), "{err}");
+    }
+
+    #[test]
+    fn proxy_values_build_valid_client() {
+        let client = apply_proxy_values_to_builder(
+            reqwest::Client::builder(),
+            "test",
+            Some("http://127.0.0.1:8888"),
+            Some("http://127.0.0.1:8888"),
+            None,
+        )
+        .build();
+        assert!(client.is_ok());
+    }
+
+    #[test]
+    fn invalid_proxy_url_is_skipped_not_fatal() {
+        let client = apply_proxy_values_to_builder(
+            reqwest::Client::builder(),
+            "test",
+            Some("not a valid proxy url"),
+            None,
+            None,
+        )
+        .build();
+        assert!(client.is_ok());
     }
 }
