@@ -32,6 +32,7 @@
     <string name="drawer_delete_persona_sessions">删除全部会话</string>
     <string name="drawer_delete_persona_confirm">确定删除“%1$s”的全部 %2$d 个会话？包含已置顶、被搜索或折叠隐藏的会话，删除后无法恢复。</string>
     <string name="drawer_persona_all_pinned">该分身的会话均已置顶，见上方置顶区域</string>
+    <string name="drawer_group_collapsed_hint">包含 %1$s</string>
     <string name="drawer_deleting_sessions">正在删除会话…</string>
     <string name="drawer_delete_partial_failure">已删除 %1$d 个会话，%2$d 个删除失败。失败会话已保留，请重试。</string>
     <string name="drawer_default_persona">默认分身</string>
@@ -117,6 +118,10 @@
     <string name="chat_send">发送</string>
     <string name="chat_add_attachment">添加附件</string>
     <string name="chat_scroll_to_bottom">滚动到底部</string>
+    <string name="chat_model_picker_title">切换模型</string>
+    <string name="chat_model_picker_provider">渠道</string>
+    <string name="chat_model_picker_current">当前</string>
+    <string name="chat_model_picker_open">切换模型</string>
     <string name="chat_camera_unavailable">无法打开相机，请改用相册选择图片。</string>
     <string name="chat_empty_greeting_morning">早上好</string>
     <string name="chat_empty_greeting_afternoon">下午好</string>
@@ -507,6 +512,9 @@
 
     <string name="settings_data_management">数据管理</string>
     <string name="settings_data_management_subtitle">导出/导入应用数据</string>
+    <string name="settings_unsaved_title">放弃修改？</string>
+    <string name="settings_unsaved_message">当前页面有未保存的修改，直接离开将丢弃这些修改。</string>
+    <string name="settings_unsaved_discard">放弃修改</string>
 
     <!-- ========== Personas ========== -->
     <string name="persona_manager_title">分身</string>
@@ -514,6 +522,8 @@
     <string name="persona_create">创建分身</string>
     <string name="persona_edit">编辑</string>
     <string name="persona_duplicate">复制</string>
+    <string name="persona_start_chat">开始对话</string>
+    <string name="persona_more_actions">更多操作</string>
     <string name="persona_delete_title">删除分身？</string>
     <string name="persona_delete_desc">已有对话不会被删除，但新对话将不能再使用该分身。</string>
     <string name="persona_empty_title">还没有分身</string>

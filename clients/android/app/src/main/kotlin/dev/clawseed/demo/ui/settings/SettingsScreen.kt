@@ -9,6 +9,7 @@ import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
+import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import androidx.activity.compose.BackHandler
@@ -136,8 +137,33 @@ fun SettingsScreen(
 
     val detail = page
     var editingChannel by remember(detail) { mutableStateOf(false) }
-    fun goBack() { if (editingChannel) editingChannel = false else page = null }
+    var dataTransferDirty by remember(detail) { mutableStateOf(false) }
+    var showDiscardConfirm by remember(detail) { mutableStateOf(false) }
+    val pageDirty = detail != null && (detail in uiState.dirtySections ||
+        (detail == R.string.settings_data_management && dataTransferDirty))
+    fun leavePage() { if (editingChannel) editingChannel = false else page = null }
+    fun goBack() { if (pageDirty) showDiscardConfirm = true else leavePage() }
     BackHandler(enabled = detail != null) { goBack() }
+    if (showDiscardConfirm && detail != null) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.settings_unsaved_title)) },
+            text = { Text(stringResource(R.string.settings_unsaved_message)) },
+            confirmButton = {
+                ClawSeedTextButton(dangerous = true, onClick = {
+                    showDiscardConfirm = false
+                    viewModel.discardSection(detail)
+                    dataTransferDirty = false
+                    leavePage()
+                }) { Text(stringResource(R.string.settings_unsaved_discard)) }
+            },
+            dismissButton = {
+                ClawSeedTextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
     if (detail == R.string.settings_llm_config && editingChannel && uiState.channelId != ChatGptSignIn.PROFILE) {
         LaunchedEffect(uiState.baseUrl, uiState.apiKey, uiState.isLoading) {
             viewModel.clearBalance()
@@ -311,7 +337,9 @@ fun SettingsScreen(
                         }
                         SettingSaveError(uiState, R.string.settings_voice)
                     }
-                    R.string.settings_data_management -> DataTransferSection()
+                    R.string.settings_data_management -> DataTransferSection(
+                        onDirtyChange = { dataTransferDirty = it },
+                    )
                     R.string.settings_gateway_status -> GatewayDetails(uiState.status, uiState.downloadProgress)
                 }
             }
@@ -1657,7 +1685,8 @@ private fun SearchEngineCard(
 
 internal fun ttlHoursToDays(hours: String): String {
     val h = hours.toIntOrNull() ?: 0
-    return if (h == 0) "" else (h / 24).toString()
+    // Show the stored 0 explicitly; an empty field reads as "not set".
+    return if (h == 0) "0" else (h / 24).toString()
 }
 
 private fun ttlDaysToHours(days: String): String {

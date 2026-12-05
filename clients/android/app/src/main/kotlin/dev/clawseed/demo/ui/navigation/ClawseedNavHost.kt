@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import dev.clawseed.demo.ui.components.GlassBackdropHost
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -125,12 +126,15 @@ fun ClawseedNavHost(
 @Composable
 private fun AppPageBackdrop(content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // Light keeps only a faint glow so glass cards composite to neutral white;
+    // dark keeps the stronger tint it has always had.
+    val glow = if (colors.surface.luminance() > 0.5f) 0.10f else 0.45f
     GlassBackdropHost(
         modifier = Modifier.fillMaxSize(),
         background = {
             androidx.compose.foundation.layout.Box(
                 Modifier.fillMaxSize().background(colors.background).background(Brush.verticalGradient(listOf(
-                    colors.background, colors.primaryContainer.copy(alpha = 0.45f), colors.background,
+                    colors.background, colors.primaryContainer.copy(alpha = glow), colors.background,
                 )))
             )
         },

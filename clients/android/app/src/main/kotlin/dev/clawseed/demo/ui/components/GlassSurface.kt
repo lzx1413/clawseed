@@ -44,6 +44,9 @@ import dev.chrisbanes.haze.glass.material3.material3
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
 import dev.clawseed.demo.ui.theme.ClawSeedSpacing
+import dev.clawseed.demo.ui.theme.cardBorder
+import dev.clawseed.demo.ui.theme.primaryActionBorder
+import dev.clawseed.demo.ui.theme.primaryActionLabel
 
 enum class GlassLevel { Chrome, Sheet, Surface, Pill, FloatingInput, Elevated }
 
@@ -76,11 +79,13 @@ fun GlassBackdropHost(
 }
 
 internal fun glassFill(colors: androidx.compose.material3.ColorScheme, level: GlassLevel) = when (level) {
-    GlassLevel.Surface -> colors.surface
+    // Without a haze host the translucent fallback would match the light canvas,
+    // so light cards and pills fall back to an opaque white surface.
+    GlassLevel.Surface -> if (colors.surface.luminance() > 0.5f) colors.surfaceContainerLowest else colors.surface
     GlassLevel.Chrome -> colors.surfaceContainerLowest.copy(alpha = 0.68f)
     GlassLevel.Elevated -> colors.surface.copy(alpha = 0.88f)
     GlassLevel.Sheet -> colors.surfaceContainerLow
-    GlassLevel.Pill -> colors.surface.copy(alpha = 0.82f)
+    GlassLevel.Pill -> if (colors.surface.luminance() > 0.5f) colors.surfaceContainerLowest else colors.surface.copy(alpha = 0.82f)
     GlassLevel.FloatingInput -> colors.surface.copy(alpha = 0.76f)
 }
 
@@ -103,7 +108,10 @@ fun GlassContainer(
     val lightSurface = colors.surface.luminance() > 0.5f
     val border = when {
         interactive -> colors.primary
-        hazeState != null -> if (lightSurface) Color.White.copy(alpha = 0.55f) else colors.outlineVariant.copy(alpha = 0.3f)
+        // Light edges all use one visible hairline; the near-white highlight border
+        // disappears against a white card.
+        lightSurface -> colors.cardBorder
+        hazeState != null -> colors.outlineVariant.copy(alpha = 0.3f)
         level == GlassLevel.Chrome -> colors.outlineVariant
         level == GlassLevel.FloatingInput -> colors.outlineVariant.copy(alpha = 0.32f)
         level == GlassLevel.Elevated -> colors.outline.copy(alpha = 0.46f)
@@ -112,8 +120,14 @@ fun GlassContainer(
 
     val inputGlass = level == GlassLevel.FloatingInput
     // Diffuse text behind the editor more strongly than behind compact controls.
+    // Light glass veils toward white and keeps the backdrop's chroma at 1x so cards
+    // read as neutral white instead of picking up the canvas tint.
     val glassStyle = GlassStyle.regular
-        .material3(tint = colors.surface.copy(alpha = if (inputGlass) 0.08f else 0.035f))
+        .material3(tint = if (lightSurface) {
+            Color.White.copy(alpha = if (inputGlass) 0.66f else 0.60f)
+        } else {
+            colors.surface.copy(alpha = if (inputGlass) 0.08f else 0.035f)
+        })
         .then {
             (shape as? RoundedCornerShape)?.let { shape(it) }
             optics(GlassOptics.regular.copy(
@@ -126,8 +140,8 @@ fun GlassContainer(
             ambientResponse(0.12f)
             edgeSoftness(1.dp)
             contrast(0f)
-            whitePoint(if (lightSurface) { if (inputGlass) 0.35f else 0.28f } else -0.18f)
-            chromaMultiplier(1.15f)
+            whitePoint(if (lightSurface) { if (inputGlass) 0.30f else 0.22f } else -0.18f)
+            chromaMultiplier(if (lightSurface) 0f else 1.15f)
         }
 
     val hazeModifier = if (hazeState == null) {
@@ -214,7 +228,15 @@ fun GlassButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val accent = if (dangerous) scheme.error else scheme.primary
-    val contentColor = if (enabled) accent else scheme.onSurface.copy(alpha = 0.38f)
+    // Light primary actions keep the tonal fill but use a darker label and a solid
+    // border so they outrank selection states on the same container.
+    val prominentLight = prominent && !dangerous && scheme.surface.luminance() > 0.5f
+    val prominentAccent = if (prominentLight) scheme.primaryActionBorder else accent
+    val contentColor = when {
+        !enabled -> scheme.onSurface.copy(alpha = 0.38f)
+        prominentLight -> scheme.primaryActionLabel
+        else -> accent
+    }
     val containerColor = when {
         !enabled -> scheme.surfaceContainer.copy(alpha = 0.72f)
         prominent -> scheme.primaryContainer
@@ -222,8 +244,8 @@ fun GlassButton(
     }
     val borderColor = when {
         !enabled -> scheme.outlineVariant.copy(alpha = 0.48f)
-        pressed -> accent.copy(alpha = 0.78f)
-        prominent -> accent.copy(alpha = 0.64f)
+        pressed -> prominentAccent.copy(alpha = 0.78f)
+        prominent -> prominentAccent
         else -> scheme.outline.copy(alpha = 0.48f)
     }
 

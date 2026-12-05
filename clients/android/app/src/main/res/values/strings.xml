@@ -32,6 +32,7 @@
     <string name="drawer_delete_persona_sessions">Delete all conversations</string>
     <string name="drawer_delete_persona_confirm">Delete all %2$d conversations for “%1$s”? This includes pinned conversations and conversations hidden by search or collapse. This cannot be undone.</string>
     <string name="drawer_persona_all_pinned">All conversations are in Pinned above.</string>
+    <string name="drawer_group_collapsed_hint">Includes %1$s</string>
     <string name="drawer_deleting_sessions">Deleting conversations…</string>
     <string name="drawer_delete_partial_failure">Deleted %1$d conversations; %2$d could not be deleted. Failed conversations are retained. Please retry.</string>
     <string name="drawer_default_persona">Default persona</string>
@@ -117,6 +118,10 @@
     <string name="chat_send">Send</string>
     <string name="chat_add_attachment">Add attachment</string>
     <string name="chat_scroll_to_bottom">Scroll to bottom</string>
+    <string name="chat_model_picker_title">Switch model</string>
+    <string name="chat_model_picker_provider">Provider</string>
+    <string name="chat_model_picker_current">Current</string>
+    <string name="chat_model_picker_open">Switch model</string>
     <string name="chat_camera_unavailable">Could not open the camera. Choose an image from the gallery instead.</string>
     <string name="chat_empty_greeting_morning">Good morning</string>
     <string name="chat_empty_greeting_afternoon">Good afternoon</string>
@@ -507,6 +512,9 @@
 
     <string name="settings_data_management">Data Management</string>
     <string name="settings_data_management_subtitle">Export/Import app data</string>
+    <string name="settings_unsaved_title">Discard changes?</string>
+    <string name="settings_unsaved_message">This page has unsaved changes. Leaving now will discard them.</string>
+    <string name="settings_unsaved_discard">Discard</string>
 
     <!-- ========== Personas ========== -->
     <string name="persona_manager_title">Personas</string>
@@ -514,6 +522,8 @@
     <string name="persona_create">Create Persona</string>
     <string name="persona_edit">Edit</string>
     <string name="persona_duplicate">Duplicate</string>
+    <string name="persona_start_chat">Start chat</string>
+    <string name="persona_more_actions">More actions</string>
     <string name="persona_delete_title">Delete persona?</string>
     <string name="persona_delete_desc">Existing conversations are not deleted, but this persona will no longer be available for new chats.</string>
     <string name="persona_empty_title">No personas yet</string>

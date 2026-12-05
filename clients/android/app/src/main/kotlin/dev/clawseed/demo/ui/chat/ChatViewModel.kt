@@ -94,6 +94,9 @@ data class ChatUiState(
     val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
     val modelRoutingSupported: Boolean = false,
+    /** Session-level model override chosen in the chat model picker; null = gateway default. */
+    val currentProvider: String? = null,
+    val currentModel: String? = null,
     val messages: List<ChatEntry> = emptyList(),
     val streamingContent: String = "",
     val thinkingContent: String = "",
@@ -879,6 +882,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     /** Pool of active session slots. Kept alive across session switches. */
     private val sessionSlots = HashMap<String, SessionSlot>()
     private val sessionTitleOverrides = HashMap<String, String>()
+    // Per-session model picker overrides, mirroring ChatClient.modelRoute which
+    // resets whenever the client connects to a different session.
+    private val sessionModelRoutes = HashMap<String, Pair<String, String>>()
     private var registeredSession: ClawSeedSession? = null
     private var currentSessionId: String? = null
     private var currentSession: ClawSeedSession? = null
@@ -1111,6 +1117,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             isRenamingSession = false,
             renameError = null,
             currentPersona = slot.session.sessionInfo.value?.persona,
+            currentProvider = sessionModelRoutes[sessionId]?.first,
+            currentModel = sessionModelRoutes[sessionId]?.second,
             imageAttachmentsSupported = slot.session.sessionInfo.value?.imageAttachmentsSupported == true,
             modelRoutingSupported = slot.session.sessionInfo.value?.modelRoutingSupported == true,
             fileAttachmentsSupported = slot.session.sessionInfo.value?.fileAttachmentsSupported == true,
@@ -1541,6 +1549,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         // null is a valid value (default global agent), only set
                         // when we actually have session info so the chip clears on disconnect.
                         currentPersona = info?.persona,
+                        currentProvider = info?.sessionId?.let { sessionModelRoutes[it]?.first },
+                        currentModel = info?.sessionId?.let { sessionModelRoutes[it]?.second },
                         imageAttachmentsSupported = info?.imageAttachmentsSupported == true,
                         modelRoutingSupported = info?.modelRoutingSupported == true,
                         fileAttachmentsSupported = info?.fileAttachmentsSupported == true,
@@ -1569,7 +1579,11 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     fun selectChatModel(sessionId: String, provider: String, model: String) {
         val session = currentSlot?.session ?: return
         val info = session.sessionInfo.value ?: return
-        if (info.sessionId == sessionId && info.modelRoutingSupported) session.selectChatModel(provider, model)
+        if (info.sessionId == sessionId && info.modelRoutingSupported) {
+            session.selectChatModel(provider, model)
+            sessionModelRoutes[sessionId] = provider to model
+            _uiState.value = _uiState.value.copy(currentProvider = provider, currentModel = model)
+        }
     }
 
     fun renameCurrentSession(name: String, onSuccess: () -> Unit = {}) {

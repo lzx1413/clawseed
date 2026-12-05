@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
 import dev.clawseed.demo.ui.theme.rowTitle
+import dev.clawseed.demo.ui.theme.selectedBorder
 
 /** Drawer rows grow with wrapped labels and keep secondary actions separate. */
 @Composable
@@ -29,7 +30,7 @@ fun ClawSeedNavigationRow(
     val colors = MaterialTheme.colorScheme
     Surface(modifier.padding(horizontal = 12.dp, vertical = 4.dp), shape = ClawSeedShapes.Field,
         color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
-        border = if (selected) BorderStroke(1.dp, colors.primary) else null,
+        border = if (selected) BorderStroke(1.dp, colors.selectedBorder) else null,
         contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface) {
         val interaction = if (onLongClick == null) Modifier.selectable(selected, enabled = enabled, role = Role.Tab, onClick = onClick)
         else Modifier.semantics { this.selected = selected }.combinedClickable(enabled = enabled, role = Role.Button, onClick = onClick, onLongClick = onLongClick)

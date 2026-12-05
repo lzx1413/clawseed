@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
+import dev.clawseed.demo.ui.theme.selectedBorder
 
 /** Shared neutral card; selection and muted state remain independent of click behavior. */
 @Composable
@@ -19,6 +20,7 @@ fun ClawSeedCard(
     selected: Boolean = false,
     muted: Boolean = false,
     containerColor: Color = Color.Unspecified,
+    borderColor: Color = Color.Unspecified,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -29,7 +31,11 @@ fun ClawSeedCard(
         muted -> colors.surfaceContainerLow
         else -> colors.surface
     }
-    val border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant)
+    val border = BorderStroke(1.dp, when {
+        selected -> colors.selectedBorder
+        borderColor != Color.Unspecified -> borderColor
+        else -> colors.outlineVariant
+    })
     val body: @Composable () -> Unit = { Column(Modifier.fillMaxWidth(), content = content) }
     if (!selected && !muted && containerColor == Color.Unspecified) {
         GlassContainer(modifier = modifier, shape = ClawSeedShapes.Card) {

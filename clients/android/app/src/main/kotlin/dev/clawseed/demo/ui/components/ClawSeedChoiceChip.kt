@@ -28,7 +28,7 @@ fun ClawSeedChoiceChip(selected: Boolean, onClick: () -> Unit, label: @Composabl
         color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
         contentColor = (if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant)
             .let { if (enabled) it else it.copy(alpha = 0.38f) },
-        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant)) {
+        border = BorderStroke(1.dp, if (selected) colors.selectedBorder else colors.outlineVariant)) {
         Row(selection.padding(horizontal = ClawSeedSpacing.Page, vertical = ClawSeedSpacing.ChipVertical),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ClawSeedSpacing.Small)) {
             if (choiceType == ChoiceType.Multiple && selected) Icon(Icons.Default.Check, null, Modifier.size(18.dp))

@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.ClawSeedButton
+import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
 import android.content.Intent
@@ -76,7 +77,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DataTransferSection() {
+fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val manager = remember { DataTransferManager(context) }
@@ -131,6 +132,16 @@ fun DataTransferSection() {
     var importSource by remember { mutableStateOf(TransferEndpoint.LocalFile) }
     var webDavSelectedFile by remember { mutableStateOf("") }
 
+    // Unsaved-edit tracking for the two explicit-save forms on this page.
+    // Fields persisted immediately (frequency / weekday / wifi-only / disable)
+    // are not dirty; only what the save buttons still owe counts.
+    var webDavFormDirty by remember { mutableStateOf(false) }
+    var autoBackupFormDirty by remember { mutableStateOf(false) }
+    var autoBackupEnableDirty by remember { mutableStateOf(false) }
+    LaunchedEffect(webDavFormDirty, autoBackupFormDirty, autoBackupEnableDirty) {
+        onDirtyChange(webDavFormDirty || autoBackupFormDirty || autoBackupEnableDirty)
+    }
+
     var importResult by remember { mutableStateOf<ImportResult?>(null) }
     suspend fun loadBackupSettings() {
         val settings = withContext(Dispatchers.IO) { webDavSettingsStore.load() }
@@ -156,6 +167,9 @@ fun DataTransferSection() {
         webDavAutoBackupLastFailure = auto.lastFailure
         webDavAutoBackupRetryCount = auto.retryCount
         webDavSettingsLoadCount++
+        webDavFormDirty = false
+        autoBackupFormDirty = false
+        autoBackupEnableDirty = false
     }
 
     LaunchedEffect(Unit) { loadBackupSettings() }
@@ -204,6 +218,7 @@ fun DataTransferSection() {
                 ),
             )
         }
+        webDavFormDirty = false
     }
 
     suspend fun refreshWebDavBackups() {
@@ -276,7 +291,10 @@ fun DataTransferSection() {
     val autoBackupSettingsSaved = stringResource(R.string.data_webdav_auto_settings_saved)
 
     val backupWrites = remember { kotlinx.coroutines.sync.Mutex() }
-    fun changeBackupChoice(change: (WebDavAutoBackupSettings) -> WebDavAutoBackupSettings) {
+    fun changeBackupChoice(
+        change: (WebDavAutoBackupSettings) -> WebDavAutoBackupSettings,
+        onSuccess: () -> Unit = {},
+    ) {
         scope.launch {
             backupWrites.withLock {
                 val previous = webDavAutoBackupStore.load()
@@ -284,6 +302,7 @@ fun DataTransferSection() {
                 try {
                     webDavAutoBackupStore.save(next)
                     WebDavAutoBackupScheduler.apply(context, next)
+                    onSuccess()
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     webDavAutoBackupStore.save(previous)
@@ -546,7 +565,16 @@ fun DataTransferSection() {
                     onCheckedChange = { enabled ->
                         webDavAutoBackupEnabled = enabled
                         // Enabling requires a complete destination and credentials.
-                        if (!enabled) changeBackupChoice { it.copy(enabled = false) }
+                        if (!enabled) {
+                            changeBackupChoice(
+                                change = { it.copy(enabled = false) },
+                                onSuccess = {
+                                    if (!webDavAutoBackupEnabled) autoBackupEnableDirty = false
+                                },
+                            )
+                        } else {
+                            autoBackupEnableDirty = true
+                        }
                     },
                 )
                 if (webDavAutoBackupEnabled) {
@@ -555,13 +583,13 @@ fun DataTransferSection() {
                     ClawSeedSegmentedPill(
                         options = listOf(stringResource(R.string.data_webdav_auto_destination_local), stringResource(R.string.data_webdav_auto_destination_webdav), stringResource(R.string.data_webdav_auto_destination_both)),
                         selectedIndex = destinations.indexOf(webDavAutoBackupDestination),
-                        onSelect = { webDavAutoBackupDestination = destinations[it] },
+                        onSelect = { webDavAutoBackupDestination = destinations[it]; autoBackupFormDirty = true },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         ClawSeedTextField(
                             value = webDavAutoBackupHour,
-                            onValueChange = { webDavAutoBackupHour = it.filter(Char::isDigit).take(2) },
+                            onValueChange = { webDavAutoBackupHour = it.filter(Char::isDigit).take(2); autoBackupFormDirty = true },
                             label = { Text(stringResource(R.string.data_webdav_auto_hour)) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
@@ -569,7 +597,7 @@ fun DataTransferSection() {
                         Text(":", style = MaterialTheme.typography.titleLarge)
                         ClawSeedTextField(
                             value = webDavAutoBackupMinute,
-                            onValueChange = { webDavAutoBackupMinute = it.filter(Char::isDigit).take(2) },
+                            onValueChange = { webDavAutoBackupMinute = it.filter(Char::isDigit).take(2); autoBackupFormDirty = true },
                             label = { Text(stringResource(R.string.data_webdav_auto_minute)) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
@@ -582,7 +610,7 @@ fun DataTransferSection() {
                         onSelect = { index ->
                             val frequency = frequencies[index]
                             webDavAutoBackupFrequency = frequency
-                            changeBackupChoice { it.copy(frequency = frequency) }
+                            changeBackupChoice(change = { it.copy(frequency = frequency) })
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -595,7 +623,7 @@ fun DataTransferSection() {
                             onSelect = { index ->
                                 val day = days[index]
                                 webDavAutoBackupWeeklyDay = day
-                                changeBackupChoice { it.copy(weeklyDay = day) }
+                                changeBackupChoice(change = { it.copy(weeklyDay = day) })
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -605,12 +633,12 @@ fun DataTransferSection() {
                         checked = webDavAutoBackupWifiOnly,
                         onCheckedChange = { wifiOnly ->
                             webDavAutoBackupWifiOnly = wifiOnly
-                            changeBackupChoice { it.copy(wifiOnly = wifiOnly) }
+                            changeBackupChoice(change = { it.copy(wifiOnly = wifiOnly) })
                         },
                     )
                     ClawSeedTextField(
                         value = webDavAutoBackupRetainCount,
-                        onValueChange = { webDavAutoBackupRetainCount = it.filter(Char::isDigit).take(3) },
+                        onValueChange = { webDavAutoBackupRetainCount = it.filter(Char::isDigit).take(3); autoBackupFormDirty = true },
                         label = { Text(stringResource(R.string.data_webdav_auto_retain)) },
                         supportingText = { Text(stringResource(R.string.data_webdav_auto_retain_hint)) },
                         singleLine = true,
@@ -713,6 +741,8 @@ fun DataTransferSection() {
                                 WebDavAutoBackupScheduler.apply(context, auto)
                             }
                             autoBackupStatus = autoBackupSettingsSaved
+                            autoBackupFormDirty = false
+                            autoBackupEnableDirty = false
                         }
                     },
                     enabled = webDavSettingsLoaded && !webDavBusy,
@@ -747,14 +777,14 @@ fun DataTransferSection() {
                 )
                 ClawSeedTextField(
                     value = webDavUrl,
-                    onValueChange = { webDavUrl = it },
+                    onValueChange = { webDavUrl = it; webDavFormDirty = true },
                     label = { Text(stringResource(R.string.data_webdav_url)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 ClawSeedTextField(
                     value = webDavDirectory,
-                    onValueChange = { webDavDirectory = it },
+                    onValueChange = { webDavDirectory = it; webDavFormDirty = true },
                     label = { Text(stringResource(R.string.data_webdav_directory)) },
                     supportingText = { Text(stringResource(R.string.data_webdav_directory_hint)) },
                     singleLine = true,
@@ -762,14 +792,14 @@ fun DataTransferSection() {
                 )
                 ClawSeedTextField(
                     value = webDavUsername,
-                    onValueChange = { webDavUsername = it },
+                    onValueChange = { webDavUsername = it; webDavFormDirty = true },
                     label = { Text(stringResource(R.string.data_webdav_username)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 ClawSeedTextField(
                     value = webDavPassword,
-                    onValueChange = { webDavPassword = it },
+                    onValueChange = { webDavPassword = it; webDavFormDirty = true },
                     label = { Text(stringResource(R.string.data_webdav_password)) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -777,7 +807,7 @@ fun DataTransferSection() {
                 )
                 ClawSeedTextField(
                     value = webDavEncryptionPassword,
-                    onValueChange = { webDavEncryptionPassword = it },
+                    onValueChange = { webDavEncryptionPassword = it; webDavFormDirty = true },
                     label = { Text(stringResource(R.string.data_webdav_encryption_password)) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -786,7 +816,7 @@ fun DataTransferSection() {
                 SettingsSwitchRow(
                     title = stringResource(R.string.data_webdav_remember_password),
                     checked = rememberWebDavPassword,
-                    onCheckedChange = { rememberWebDavPassword = it },
+                    onCheckedChange = { rememberWebDavPassword = it; webDavFormDirty = true },
                 )
                 ClawSeedButton(
                     onClick = {
@@ -798,7 +828,7 @@ fun DataTransferSection() {
                     enabled = webDavSettingsLoaded && !webDavBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(stringResource(R.string.data_webdav_save_connection)) }
-                ClawSeedButton(
+                ClawSeedOutlinedButton(
                     onClick = {
                         scope.launch {
                             webDavTesting = true

@@ -125,13 +125,6 @@ fun ChatScreen(
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
     val viewModel: ChatViewModel = viewModel(activity)
     val uiState by viewModel.uiState.collectAsState()
-    var showModels by remember(uiState.currentSessionId) { mutableStateOf(false) }
-    if (showModels) {
-        ChatModelPicker(onDismiss = { showModels = false }, onSelect = { provider, model ->
-            uiState.currentSessionId?.let { viewModel.selectChatModel(it, provider, model) }
-            showModels = false
-        })
-    }
     val drafts by viewModel.drafts.collectAsState()
     val imageDrafts by viewModel.imageDrafts.collectAsState()
     val imageDraftsReady by viewModel.imageDraftsReady.collectAsState()
@@ -544,8 +537,9 @@ fun ChatScreen(
                 ) {
                     Text(uiState.error!!, maxLines = 2)
                 }
+                }
             }
-        }
+
         },
         content = {
             // Keep the prompt and composer in one foreground stack so neither
@@ -638,12 +632,6 @@ fun ChatScreen(
                         ) {
                             PersonaDot(personaName, Modifier.size(32.dp), showInitial = true,
                                 avatar = visual?.avatar, color = visual?.color)
-                        }
-                    }
-                    if (uiState.modelRoutingSupported && uiState.currentSessionId != null && !uiState.isGenerating) {
-                        ClawSeedFloatingIconButton(onClick = { showModels = true },
-                            contentDescription = stringResource(R.string.persona_model_label)) {
-                            Icon(androidx.compose.material.icons.Icons.Default.Settings, null)
                         }
                     }
                     ClawSeedAddAction(

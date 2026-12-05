@@ -2,7 +2,10 @@ package dev.clawseed.demo.ui.persona
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.compositeOver
@@ -25,18 +29,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import dev.clawseed.demo.ui.components.ClawSeedCard
 
+// Muted accents stay close to the brand teal so adjacent personas feel like one set.
+// Accents are picked by name hash modulo the list length.
 private val PersonaPalette = listOf(
-    Color(0xFF2563EB),
-    Color(0xFF0F766E),
-    Color(0xFF7C3AED),
-    Color(0xFFDB2777),
-    Color(0xFFEA580C),
-    Color(0xFF16A34A),
-    Color(0xFF0891B2),
-    Color(0xFFC026D3),
-    Color(0xFFCA8A04),
-    Color(0xFF4F46E5),
+    Color(0xFF3D7083),
+    Color(0xFF4B718E),
+    Color(0xFF5E6F98),
+    Color(0xFF756B91),
+    Color(0xFF8B657F),
+    Color(0xFF9A6B68),
+    Color(0xFF927B5B),
+    Color(0xFF667E67),
 )
 
 @Composable
@@ -65,6 +70,48 @@ fun personaCardColor(name: String, colorOverride: String? = null): Color =
     personaAccentColor(name, colorOverride).copy(alpha = 0.035f)
         .compositeOver(MaterialTheme.colorScheme.surfaceContainerLow)
 
+@Composable
+fun personaCardBrush(name: String, colorOverride: String? = null): Brush {
+    val accent = personaAccentColor(name, colorOverride)
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val startAlpha = if (light) 0.12f else 0.20f
+    val middleAlpha = if (light) 0.045f else 0.08f
+    return Brush.linearGradient(
+        0f to accent.copy(alpha = startAlpha),
+        0.58f to accent.copy(alpha = middleAlpha),
+        1f to Color.Transparent,
+    )
+}
+
+@Composable
+fun personaCardBorder(name: String, colorOverride: String? = null): Color {
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    return personaAccentColor(name, colorOverride).copy(alpha = if (light) 0.32f else 0.48f)
+}
+
+@Composable
+fun PersonaCard(
+    name: String,
+    colorOverride: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ClawSeedCard(
+        modifier = modifier,
+        borderColor = personaCardBorder(name, colorOverride),
+        onClick = onClick,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(personaCardBrush(name, colorOverride)),
+        ) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
 internal fun readablePersonaColor(accent: Color, background: Color): Color {
     val target = personaInitialColor(background)
     for (step in 0..20) {
@@ -89,6 +136,8 @@ fun PersonaDot(
 ) {
     val accentColor = personaAccentColor(name, color)
     val contentColor = personaInitialColor(accentColor)
+    val dotHighlight = lerp(accentColor, Color.White, 0.16f)
+    val dotShadow = lerp(accentColor, Color.Black, 0.14f)
     val context = LocalContext.current
     val avatarUri = remember(context, avatar) {
         avatar?.trim()?.takeIf { PersonaAvatarStorage.isAvatarUri(it) }?.let {
@@ -99,7 +148,7 @@ fun PersonaDot(
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(accentColor),
+            .background(Brush.linearGradient(listOf(dotHighlight, accentColor, dotShadow))),
         contentAlignment = Alignment.Center,
     ) {
         val label = avatar

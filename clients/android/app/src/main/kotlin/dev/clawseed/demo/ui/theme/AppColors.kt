@@ -59,7 +59,7 @@ private val LightColors = lightColorScheme(
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFDCECEF),
     onTertiaryContainer = Color(0xFF1B3B41),
-    background = Color(0xFFF7F8FA),
+    background = Color(0xFFF1F4F6),
     onBackground = Color(0xFF20242A),
     surface = Color(0xFFFAFBFC),
     onSurface = Color(0xFF20242A),
@@ -93,3 +93,29 @@ internal fun appColorScheme(dark: Boolean, oled: Boolean = false): ColorScheme =
 // Success is separate from neutral selection containers and blue-gray actions.
 internal val ColorScheme.success: Color
     get() = if (surface.luminance() < 0.5f) Color(0xFF8ACBA7) else Color(0xFF246B47)
+
+// Light-only refinements. Every branch keys off surface luminance so dark renders
+// exactly as before; the light canvas is lighter than dark surfaces by a wide margin.
+private val ColorScheme.isLightSurface: Boolean
+    get() = surface.luminance() > 0.5f
+
+// Tonal primary actions keep the pale container but outrank selection states,
+// which share that container with a softer border and regular label color.
+internal val ColorScheme.primaryActionLabel: Color
+    get() = if (isLightSurface) Color(0xFF24505F) else primary
+
+internal val ColorScheme.primaryActionBorder: Color
+    get() = if (isLightSurface) Color(0xFF2F5D6E) else primary
+
+internal val ColorScheme.selectedBorder: Color
+    get() = if (isLightSurface) primary.copy(alpha = 0.55f) else primary
+
+internal val ColorScheme.userBubble: Color
+    get() = if (isLightSurface) Color(0xFFC6CFDB) else surfaceContainerHigh
+
+// Lightest resting border that still meets 3:1 against the field fill (WCAG 1.4.11).
+internal val ColorScheme.inputRestingBorder: Color
+    get() = if (isLightSurface) Color(0xFF858E9B) else outline
+
+internal val ColorScheme.cardBorder: Color
+    get() = outlineVariant

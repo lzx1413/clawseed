@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -370,6 +371,22 @@ fun SessionDrawer(
                                 items(group.sessions, key = { "session:${it.id}" }, contentType = { "session" }) { session ->
                                     renderSession(session, false)
                                 }
+                            } else if (group.sessions.isNotEmpty()) {
+                                // A collapsed group still shows what it holds so the
+                                // header never leaves an unexplained blank block.
+                                item(key = "collapsed-hint:$groupKey", contentType = "hint") {
+                                    Text(
+                                        stringResource(
+                                            R.string.drawer_group_collapsed_hint,
+                                            group.sessions.take(2).joinToString(" · ") { it.name ?: it.id.take(8) },
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 8.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -396,7 +413,7 @@ fun SessionDrawer(
                 label = { Text(stringResource(R.string.drawer_scheduled_tasks)) },
                 selected = false,
                 onClick = onScheduledTasks,
-                icon = { Icon(Icons.Default.Info, contentDescription = null) },
+                icon = { Icon(Icons.Default.DateRange, contentDescription = null) },
             )
 
             ClawSeedNavigationRow(

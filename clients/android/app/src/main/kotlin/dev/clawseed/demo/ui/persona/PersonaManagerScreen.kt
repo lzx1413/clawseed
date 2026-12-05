@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -55,6 +56,7 @@ import dev.clawseed.demo.ui.components.ClawSeedAddAction
 import dev.clawseed.demo.ui.components.ClawSeedFloatingIconButton
 import dev.clawseed.demo.ui.components.ClawSeedGlassExposedDropdownMenu
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -237,6 +239,7 @@ private fun PersonaList(
     ) {
         items(personas, key = { it.name }) { persona ->
             var confirmDelete by remember { mutableStateOf(false) }
+            var showCardMenu by remember { mutableStateOf(false) }
             if (confirmDelete) {
                 ClawSeedFormDialog(
                     onDismissRequest = { confirmDelete = false },
@@ -255,9 +258,10 @@ private fun PersonaList(
                 )
             }
 
-            dev.clawseed.demo.ui.components.ClawSeedCard(
+            PersonaCard(
+                name = persona.name,
+                colorOverride = persona.color,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = personaCardColor(persona.name, persona.color),
                 onClick = { onView(persona.name) },
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -300,7 +304,7 @@ private fun PersonaList(
                         )
                         ClawSeedFloatingIconButton(
                             onClick = { onStart(persona.name) },
-                            contentDescription = stringResource(R.string.persona_start),
+                            contentDescription = stringResource(R.string.persona_start_chat),
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null)
                         }
@@ -311,21 +315,29 @@ private fun PersonaList(
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null)
                         }
-                        ClawSeedFloatingIconButton(
-                            onClick = { onDuplicate(persona) },
-                            contentDescription = stringResource(R.string.persona_duplicate),
-                            tooltip = stringResource(R.string.persona_duplicate),
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                        }
-                        if (persona.name != "default") {
+                        // Duplicate and delete live in the overflow menu so the only
+                        // "+" on screen is the FAB that creates a new persona.
+                        Box {
                             ClawSeedFloatingIconButton(
-                                onClick = { confirmDelete = true },
-                                contentDescription = stringResource(R.string.common_delete),
-                                dangerous = true,
-                                tooltip = stringResource(R.string.common_delete),
+                                onClick = { showCardMenu = true },
+                                contentDescription = stringResource(R.string.persona_more_actions),
+                                tooltip = stringResource(R.string.persona_more_actions),
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                                Icon(Icons.Default.MoreVert, contentDescription = null)
+                            }
+                            DropdownMenu(expanded = showCardMenu, onDismissRequest = { showCardMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.persona_duplicate)) },
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                    onClick = { showCardMenu = false; onDuplicate(persona) },
+                                )
+                                if (persona.name != "default") {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = { showCardMenu = false; confirmDelete = true },
+                                    )
+                                }
                             }
                         }
                     }
@@ -363,7 +375,7 @@ private fun PersonaDetailView(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ClawSeedFloatingIconButton(
                     onClick = { onStart(detail.name) },
-                    contentDescription = stringResource(R.string.persona_start),
+                    contentDescription = stringResource(R.string.persona_start_chat),
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                 }
@@ -470,9 +482,10 @@ private fun ToolPermissionGroup(title: String, names: List<String>, tools: List<
 
 @Composable
 private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String) {
-    dev.clawseed.demo.ui.components.ClawSeedCard(
+    PersonaCard(
+        name = detail.name,
+        colorOverride = detail.color,
         modifier = Modifier.fillMaxWidth(),
-        containerColor = personaCardColor(detail.name, detail.color),
     ) {
         Row(
             modifier = Modifier.padding(16.dp),

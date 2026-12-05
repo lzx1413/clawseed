@@ -107,7 +107,7 @@ internal fun ModelAndChatGroup(state: SettingsUiState, onOpen: (Int) -> Unit) {
 
 @Composable
 internal fun ToolsGroup(state: SettingsUiState, onTools: () -> Unit, onSkills: () -> Unit, onSearch: () -> Unit) {
-    val tint = MaterialTheme.colorScheme.tertiary
+    val tint = MaterialTheme.colorScheme.primary
     GroupCard(R.string.settings_group_tools) {
         Entry(R.string.settings_tool_management, Icons.Default.Build, tint,
             stringResource(R.string.settings_tool_management_desc, state.nonPluginTools.size, state.plugins.size), onTools)
@@ -130,7 +130,7 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
     val speech by store.speechOutputEnabled.collectAsState(initial = false)
     val scope = rememberCoroutineScope()
     val activity = LocalContext.current as? Activity
-    val tint = MaterialTheme.colorScheme.secondary
+    val tint = MaterialTheme.colorScheme.primary
     val themes = listOf("light", "dark", "system")
     val languages = listOf("system", "zh", "en")
     val dark = theme == "dark" || (theme == "system" && isSystemInDarkTheme())

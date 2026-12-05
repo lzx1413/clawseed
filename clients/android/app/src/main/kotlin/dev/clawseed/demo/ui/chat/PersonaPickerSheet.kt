@@ -15,7 +15,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.clawseed.demo.ui.components.GlassContainer
 import dev.clawseed.demo.ui.components.GlassLevel
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
-import dev.clawseed.demo.ui.components.ClawSeedCard
 import dev.clawseed.demo.ui.components.ClawSeedSheetHeader
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.persona.PersonaDot
-import dev.clawseed.demo.ui.persona.personaCardColor
+import dev.clawseed.demo.ui.persona.PersonaCard
 import dev.clawseed.demo.ui.persona.personaSummary
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.model.PersonaInfo
@@ -140,8 +139,9 @@ fun PersonaPickerSheet(
                 ) {
                     items(entries, key = { it.key }) { entry ->
                         val persona = personas.find { it.name == entry.targetName }
-                        ClawSeedCard(
-                            containerColor = persona?.let { personaCardColor(it.name, it.color) } ?: Color.Unspecified,
+                        PersonaCard(
+                            name = entry.targetName,
+                            colorOverride = persona?.color,
                             onClick = {
                                 if (!starting) {
                                     starting = true

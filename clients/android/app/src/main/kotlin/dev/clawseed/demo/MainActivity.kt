@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -23,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import dev.clawseed.demo.ui.theme.ClawSeedTheme
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -123,7 +125,12 @@ class MainActivity : ComponentActivity() {
                 insetsController.isAppearanceLightNavigationBars = !useDarkTheme
             }
             ClawSeedTheme(dark = useDarkTheme, oled = oledMode) {
-                Surface(modifier = Modifier.fillMaxSize()) {
+                val scheme = MaterialTheme.colorScheme
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    // Light: the chat canvas uses the page background so white cards lift off it.
+                    color = if (scheme.surface.luminance() > 0.5f) scheme.background else scheme.surface,
+                ) {
                     ClawseedApp(
                         localStore = localStore,
                         notificationSessionId = pendingSessionId,

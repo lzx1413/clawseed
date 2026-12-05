@@ -176,6 +176,7 @@ fun ScheduledTasksScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     containerColor = MaterialTheme.colorScheme.errorContainer,
+                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -199,7 +200,9 @@ fun ScheduledTasksScreen(
                             }
                             context.startActivity(intent)
                         }) {
-                            Text(stringResource(R.string.task_go_settings))
+                            // onErrorContainer keeps the link off the brand cyan while
+                            // staying readable on the pink warning container.
+                            Text(stringResource(R.string.task_go_settings), color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                     }
                 }
@@ -305,6 +308,46 @@ private fun TaskCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val repeatLabel = if (task.repeat == TaskRepeat.CUSTOM) {
+                    task.repeatDays.sorted().joinToString(" ") { weekdayLabel(it) }
+                } else task.repeat.label()
+                Text(repeatLabel, style = MaterialTheme.typography.labelSmall)
+
+                if (task.lastRunAt != null && task.lastStatus != TaskStatus.RUNNING) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            when (task.lastStatus) {
+                                TaskStatus.SUCCESS -> Icons.Default.Check
+                                TaskStatus.FAILED -> Icons.Default.Close
+                                TaskStatus.RUNNING -> Icons.Default.Check
+                                null -> Icons.Default.Close
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = when (task.lastStatus) {
+                                TaskStatus.SUCCESS -> MaterialTheme.colorScheme.success
+                                TaskStatus.FAILED -> MaterialTheme.colorScheme.error
+                                TaskStatus.RUNNING -> MaterialTheme.colorScheme.primary
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            stringResource(R.string.task_last_run, formatTaskTime(task.lastRunAt)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             // "Run Now" button (or "正在执行..." text when alarm-triggered RUNNING)
             androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -352,46 +395,6 @@ private fun TaskCard(
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val repeatLabel = if (task.repeat == TaskRepeat.CUSTOM) {
-                    task.repeatDays.sorted().joinToString(" ") { weekdayLabel(it) }
-                } else task.repeat.label()
-                Text(repeatLabel, style = MaterialTheme.typography.labelSmall)
-
-                if (task.lastRunAt != null && task.lastStatus != TaskStatus.RUNNING) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            when (task.lastStatus) {
-                                TaskStatus.SUCCESS -> Icons.Default.Check
-                                TaskStatus.FAILED -> Icons.Default.Close
-                                TaskStatus.RUNNING -> Icons.Default.Check
-                                null -> Icons.Default.Close
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = when (task.lastStatus) {
-                                TaskStatus.SUCCESS -> MaterialTheme.colorScheme.success
-                                TaskStatus.FAILED -> MaterialTheme.colorScheme.error
-                                TaskStatus.RUNNING -> MaterialTheme.colorScheme.primary
-                                null -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            stringResource(R.string.task_last_run, formatTaskTime(task.lastRunAt)),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
             }
 

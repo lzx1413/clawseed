@@ -86,6 +86,26 @@ class AppColorsTest {
         }
     }
 
+    @Test fun lightRefinementsMeetContrastTargetsAndDarkTokensStayIdentical() {
+        val light = appColorScheme(false)
+        assertEquals(Color(0xFFF1F4F6), light.background)
+        assertTrue("Primary action label", contrast(light.primaryActionLabel, light.primaryContainer) >= 4.5f)
+        assertTrue("Primary action border", contrast(light.primaryActionBorder, light.primaryContainer) >= 4.5f)
+        assertTrue("User bubble on canvas", contrast(light.userBubble, light.surface) >= 1.4f)
+        assertTrue("Resting input border", contrast(light.inputRestingBorder, light.surfaceContainerLow) >= 3f)
+        assertEquals(light.primary.copy(alpha = 0.55f), light.selectedBorder)
+        assertEquals(light.outlineVariant, light.cardBorder)
+        // Dark and OLED must keep every original token behind the new extensions.
+        for (dark in listOf(appColorScheme(true), appColorScheme(true, true))) {
+            assertEquals(dark.primary, dark.primaryActionLabel)
+            assertEquals(dark.primary, dark.primaryActionBorder)
+            assertEquals(dark.primary, dark.selectedBorder)
+            assertEquals(dark.surfaceContainerHigh, dark.userBubble)
+            assertEquals(dark.outline, dark.inputRestingBorder)
+            assertEquals(dark.outlineVariant, dark.cardBorder)
+        }
+    }
+
     @Test fun personaLabelsAdaptEvenForBlackWhiteAndSaturatedCustomColors() {
         val accents = listOf(Color.Black, Color.White, Color.Red, Color.Blue, Color.Green,
             Color.Yellow, Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFFCA8A04))

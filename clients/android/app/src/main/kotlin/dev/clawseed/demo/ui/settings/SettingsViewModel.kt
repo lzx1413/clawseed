@@ -53,6 +53,8 @@ data class SettingsUiState(
     val isSaving: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
+    // Pages whose explicit-save form has edits that are not saved yet.
+    val dirtySections: Set<Int> = emptySet(),
     val signingIn: Boolean = false,
     val chatGptConnected: Boolean = false,
     val channelId: String = "",
@@ -231,6 +233,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun updateConfigToml(toml: String) {
         _uiState.value = _uiState.value.copy(configDraft = toml, successMessage = null)
+            .markDirty(R.string.settings_developer_options)
+    }
+
+    private fun SettingsUiState.markDirty(section: Int): SettingsUiState =
+        if (section in dirtySections) this else copy(dirtySections = dirtySections + section)
+
+    private fun SettingsUiState.clearDirty(section: Int): SettingsUiState =
+        if (section !in dirtySections) this else copy(dirtySections = dirtySections - section)
+
+    /** Drop unsaved edits for [section] and restore its form fields from the saved config. */
+    fun discardSection(section: Int) {
+        val state = _uiState.value
+        val toml = state.configToml
+        when (section) {
+            R.string.settings_llm_config -> {
+                modelChannels(toml).find { it.id == activeProviderKey(toml) }?.let { editChannel(it) }
+                _uiState.value = _uiState.value
+                    .copy(contextWindowTokens = extractContextWindowTokens(toml))
+                    .clearDirty(section)
+            }
+            R.string.settings_session_title -> _uiState.value = state
+                .copy(sessionTtlHours = extractSessionTtlHours(toml)).clearDirty(section)
+            R.string.settings_search_engine -> _uiState.value = state
+                .copy(tavilyApiKey = extractTavilyApiKey(toml)).clearDirty(section)
+            R.string.settings_developer_options -> _uiState.value = state
+                .copy(configDraft = null).clearDirty(section)
+        }
     }
 
     fun editChannel(channel: ModelChannel?) {
@@ -245,6 +274,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             discoveredModels = emptyList(), availableModels = saved?.models.orEmpty(), thinkingEnabled = saved?.thinking ?: false,
             reasoningEffort = saved?.reasoningEffort ?: "auto", vision = saved?.vision ?: "auto",
             maxTokens = saved?.maxTokens ?: "262144", connectionOk = null, isFetchingModels = false)
+            .clearDirty(R.string.settings_llm_config)
     }
 
     fun openSubscription() {
@@ -272,9 +302,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(chatGptConnected = false, availableModels = emptyList(), selectedModel = "")
     }
 
-    fun updateChannelName(value: String) { _uiState.value = _uiState.value.copy(channelName = value) }
+    fun updateChannelName(value: String) {
+        _uiState.value = _uiState.value.copy(channelName = value).markDirty(R.string.settings_llm_config)
+    }
     fun updateWireApi(value: String) {
         _uiState.value = _uiState.value.copy(wireApi = value, connectionOk = null, discoveredModels = emptyList(), isFetchingModels = false)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun updateBaseUrl(url: String) {
@@ -283,6 +316,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = state.copy(baseUrl = url, providerBalance = null, isFetchingBalance = true,
             apiKey = if (changed) "" else state.apiKey, hasServerApiKey = if (changed) false else state.hasServerApiKey,
             discoveredModels = emptyList(), connectionOk = null, isFetchingModels = false)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun toggleCatalogModel(model: String) {
@@ -293,32 +327,44 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             else -> state.selectedModel
         }
         _uiState.value = state.copy(availableModels = selected, selectedModel = active)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun updateApiKey(key: String) {
         _uiState.value = _uiState.value.copy(apiKey = key, isFetchingModels = false, successMessage = null, providerBalance = null, isFetchingBalance = true)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun selectModel(model: String) {
         _uiState.value = _uiState.value.copy(selectedModel = model, vision = if (model == _uiState.value.selectedModel) _uiState.value.vision else "auto", successMessage = null)
+            .markDirty(R.string.settings_llm_config)
     }
 
-    fun chooseModel(model: String) { _uiState.value = _uiState.value.copy(selectedModel = model, vision = "auto") }
-    fun updateVision(value: String) { _uiState.value = _uiState.value.copy(vision = value) }
+    fun chooseModel(model: String) {
+        _uiState.value = _uiState.value.copy(selectedModel = model, vision = "auto")
+            .markDirty(R.string.settings_llm_config)
+    }
+    fun updateVision(value: String) {
+        _uiState.value = _uiState.value.copy(vision = value).markDirty(R.string.settings_llm_config)
+    }
     fun updateReasoningEffort(value: String) {
         _uiState.value = _uiState.value.copy(reasoningEffort = value, thinkingEnabled = value != "none")
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun updateSessionTtlHours(value: String) {
         _uiState.value = _uiState.value.copy(sessionTtlHours = value, successMessage = null)
+            .markDirty(R.string.settings_session_title)
     }
 
     fun updateMaxTokens(value: String) {
         _uiState.value = _uiState.value.copy(maxTokens = value, successMessage = null)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun updateContextWindowTokens(value: String) {
         _uiState.value = _uiState.value.copy(contextWindowTokens = value, successMessage = null)
+            .markDirty(R.string.settings_llm_config)
     }
 
     fun toggleContextCompaction(enabled: Boolean) {
@@ -461,6 +507,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun updateTavilyApiKey(key: String) {
         _uiState.value = _uiState.value.copy(tavilyApiKey = key, successMessage = null)
+            .markDirty(R.string.settings_search_engine)
     }
 
     fun toggleTavilyApiKeyVisibility() {
@@ -671,6 +718,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     val updated = change(current)
                     if (online) saveThroughGateway(updated).getOrThrow() else saveToLocalConfig(updated)
                     _uiState.value = applied(_uiState.value).copy(configToml = updated)
+                        .clearDirty(section)
                     if (online && restart) ClawSeedAndroid.restartGateway()
                     onSaved()
                 } catch (error: Exception) {
@@ -730,13 +778,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     isSaving = false,
                     successMessage = getApplication<Application>().getString(R.string.settings_global_config_saved_local),
                     configToml = toml, configDraft = null,
-                )
+                ).clearDirty(R.string.settings_developer_options)
                 return@launch
             }
 
             saveThroughGateway(toml)
                 .onSuccess {
                     _uiState.value = _uiState.value.copy(isSaving = false, configDraft = null, successMessage = getApplication<Application>().getString(R.string.settings_global_config_saved_gateway))
+                        .clearDirty(R.string.settings_developer_options)
                     viewModelScope.launch {
                         ClawSeedAndroid.restartGateway()
                         loadAll()
