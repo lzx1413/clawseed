@@ -12,6 +12,7 @@ import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
+import dev.clawseed.demo.ui.components.ClawSeedCard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -517,6 +519,8 @@ private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composabl
                         selected = speechVoice == voice.id,
                         isTesting = mimoTestState.voiceId == voice.id &&
                             mimoTestState.status == MiMoTtsTestStatus.TESTING,
+                        testStatus = if (mimoTestState.voiceId == voice.id) mimoTestState.status else MiMoTtsTestStatus.IDLE,
+                        testError = mimoTestState.errorMessage,
                         onSelect = {
                             scope.launch { localStore.setSpeechVoice(voice.id) }
                         },
@@ -525,29 +529,6 @@ private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composabl
                         },
                         onStop = mimoTester::stop,
                     )
-                    if (mimoTestState.voiceId == voice.id) {
-                        when (mimoTestState.status) {
-                            MiMoTtsTestStatus.TESTING -> Text(
-                                stringResource(R.string.settings_voice_testing),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            MiMoTtsTestStatus.SUCCESS -> Text(
-                                stringResource(R.string.settings_voice_test_success),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            MiMoTtsTestStatus.FAILURE -> Text(
-                                stringResource(
-                                    R.string.settings_voice_test_failed,
-                                    mimoTestState.errorMessage ?: "unknown",
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            MiMoTtsTestStatus.IDLE -> Unit
-                        }
-                    }
                 }
             }
 
@@ -584,30 +565,58 @@ private fun MiMoVoiceRow(
     description: String,
     selected: Boolean,
     isTesting: Boolean,
+    testStatus: MiMoTtsTestStatus,
+    testError: String?,
     onSelect: () -> Unit,
     onTest: () -> Unit,
     onStop: () -> Unit,
 ) {
-    Column(
+    ClawSeedCard(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        selected = selected,
+        onClick = onSelect,
     ) {
-        ClawSeedChoiceChip(
-            selected = selected,
-            onClick = onSelect,
-            label = { Text(displayName) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(description, style = MaterialTheme.typography.bodySmall)
-            Text(
-                voiceId,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        ClawSeedOutlinedButton(onClick = if (isTesting) onStop else onTest) {
-            Text(stringResource(if (isTesting) R.string.chat_stop_speaking else R.string.settings_voice_mimo_test))
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RadioButton(selected = selected, onClick = onSelect)
+                Column(Modifier.weight(1f)) {
+                    Text(displayName, style = MaterialTheme.typography.titleSmall)
+                    Text(description, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        voiceId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ClawSeedOutlinedButton(onClick = if (isTesting) onStop else onTest) {
+                    Text(stringResource(if (isTesting) R.string.chat_stop_speaking else R.string.settings_voice_mimo_test))
+                }
+            }
+            when (testStatus) {
+                MiMoTtsTestStatus.TESTING -> Text(
+                    stringResource(R.string.settings_voice_testing),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MiMoTtsTestStatus.SUCCESS -> Text(
+                    stringResource(R.string.settings_voice_test_success),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                MiMoTtsTestStatus.FAILURE -> Text(
+                    stringResource(R.string.settings_voice_test_failed, testError ?: "unknown"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                MiMoTtsTestStatus.IDLE -> Unit
+            }
         }
     }
 }
@@ -620,52 +629,58 @@ private fun VoiceEngineRow(
     onStop: () -> Unit,
 ) {
     val isTesting = testState.packageName == engine.packageName && testState.status == TtsTestStatus.TESTING
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(engine.displayName, style = MaterialTheme.typography.bodyMedium)
-                    if (engine.isSystemDefault) {
-                        Text(
-                            stringResource(R.string.settings_voice_default),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(engine.displayName, style = MaterialTheme.typography.titleSmall)
+                        if (engine.isSystemDefault) {
+                            Text(
+                                stringResource(R.string.settings_voice_default),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
+                    Text(
+                        engine.packageName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    engine.packageName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                ClawSeedOutlinedButton(onClick = if (isTesting) onStop else onTest) {
+                    Text(stringResource(if (isTesting) R.string.chat_stop_speaking else R.string.settings_voice_test))
+                }
             }
-            ClawSeedOutlinedButton(onClick = if (isTesting) onStop else onTest) {
-                Text(stringResource(if (isTesting) R.string.chat_stop_speaking else R.string.settings_voice_test))
-            }
-        }
-        if (testState.packageName == engine.packageName) {
-            when (testState.status) {
-                TtsTestStatus.TESTING -> Text(
-                    stringResource(R.string.settings_voice_testing),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TtsTestStatus.SUCCESS -> Text(
-                    stringResource(R.string.settings_voice_test_success),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                TtsTestStatus.FAILURE -> Text(
-                    stringResource(R.string.settings_voice_test_failed, testState.errorMessage ?: "unknown"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TtsTestStatus.IDLE -> Unit
+            if (testState.packageName == engine.packageName) {
+                when (testState.status) {
+                    TtsTestStatus.TESTING -> Text(
+                        stringResource(R.string.settings_voice_testing),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TtsTestStatus.SUCCESS -> Text(
+                        stringResource(R.string.settings_voice_test_success),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    TtsTestStatus.FAILURE -> Text(
+                        stringResource(R.string.settings_voice_test_failed, testState.errorMessage ?: "unknown"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TtsTestStatus.IDLE -> Unit
+                }
             }
         }
     }
