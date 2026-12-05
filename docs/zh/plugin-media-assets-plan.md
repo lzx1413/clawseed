@@ -9,7 +9,7 @@ description: 验证插件能读取当前回合的图片，让生成的媒体在�
 
 ## 第一步　验证插件能读到用户上传的图片
 
-Android 将图片上传到当前会话，发送消息时在 `attachments[].id` 中引用网关返回的 `att_...`。网关检查会话归属，Rust 插件宿主从 `ToolContext.image_attachments()` 取得本回合图片，为每次调用创建临时副本。插件在 `execute_tool` 期间读取 `params.attachments[].path` 即可。`params.context.attachments` 提供相同内容。详见[图片附件协议](modules/gateway.md)和[插件宿主实现](../../crates/clawseed-tools/src/plugins.rs)。
+Android 将图片上传到当前会话，发送消息时在 `attachments[].id` 中引用网关返回的 `att_...`。网关检查会话归属，Rust 插件宿主从 `ToolContext.image_attachments()` 取得本回合图片，为每次调用创建临时副本。插件在 `execute_tool` 期间读取 `params.attachments[].path` 即可。`params.context.attachments` 提供相同内容。详见[图片附件协议](modules/gateway.md)和[插件宿主实现](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/plugins.rs)。
 
 用一张已知尺寸的图片验证整条链路。让插件实际解码并返回宽高，确认调用结束后临时副本被清理，再从另一个会话引用同一附件，预期网关拒绝。若后续由 App 独立托管插件，可由 App 提供本次调用的临时副本，沿用同一插件接口。
 
@@ -40,3 +40,5 @@ Android 将图片上传到当前会话，发送消息时在 `attachments[].id` �
 网关回归测试运行 `cargo test -p clawseed-gateway --lib session_assets`。安装含 Python 的 PRoot 并设置 `CLAWSEED_PROOT_RUNTIME_DIR` 后，运行 `cargo test -p clawseed-gateway --lib uploaded_png_is_read -- --ignored`，可验证上传图片、插件读取、生成资源和临时文件清理。
 
 跨会话共享、哈希去重、缩略图服务、按工具调用检索和远程插件上传，留到出现对应需求时再设计。
+
+> AI生成

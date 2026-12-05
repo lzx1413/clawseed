@@ -47,7 +47,7 @@ SQLite 数据库位于工作区的 `memory/knowledge.db`。所有表带 `user_id
 4. 再发送“以后叫我小林。我们决定 Atlas 发布代号为杉木七号”。回复完成后保持 Gateway 运行，静默 3 分钟，等模型返回后刷新“关于我”和“记忆”，分别检查称呼和完整代号。
 5. 在同一分身新开对话询问 Atlas 发布代号。回到原会话继续聊天，检查消息列表里只有正常对话。
 
-两个开关分别控制写入内容，共用一次后台模型请求。缓存策略与本地实测见[记忆生成流程](../zh/modules/memory-flow.md)。
+两个开关分别控制写入内容，共用一次后台模型请求。缓存策略与本地实测见[记忆生成流程](https://lzx1413.github.io/clawseed/zh/modules/memory-flow/)。
 
 ### 手机验收路径
 
@@ -121,3 +121,5 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 提交前运行仓库约定的 `./tools/ci-local.sh`，并在提交说明中记录 Rust、Android 和 adb 验证结果。
+
+> AI生成

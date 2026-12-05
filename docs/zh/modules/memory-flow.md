@@ -27,7 +27,7 @@ flowchart TD
 
 **计时从助手成功回复时开始。** 按 Home 或切换到其他会话时，只要 Gateway 继续运行，原会话的计时就会继续。在原会话发送新消息会取消旧计时，等新回复完成后，再为累积的回合计时。
 
-同一句话可以产生普通记忆和用户画像。两个开关同时开启时，模型一次返回两组结果。提示中标记本轮已通过工具保存的事实，普通记忆写入时检查相同内容和已有冲突。不同措辞的重复事实仍可能出现。[后台处理](../../../crates/clawseed-agent/src/knowledge_coordinator.rs)
+同一句话可以产生普通记忆和用户画像。两个开关同时开启时，模型一次返回两组结果。提示中标记本轮已通过工具保存的事实，普通记忆写入时检查相同内容和已有冲突。不同措辞的重复事实仍可能出现。[后台处理](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/knowledge_coordinator.rs)
 
 ## Gateway 内部的增量整理设计（下一阶段）
 
@@ -96,9 +96,9 @@ flowchart TD
     T --> L
 ```
 
-- **画像决定怎样回答。** “先说结论”这样的生效偏好会按条数上限选入系统提示，无需与“数据库”匹配。同一会话后台刚推断出的画像会沿用该会话先前的画像快照，以保持提示前缀稳定。常驻 Core 索引提供查询键，命中的记忆正文则随具体问题送入模型。[画像与索引刷新](../../../crates/clawseed-agent/src/agent/state.rs)
-- **自动召回提供与问题相关的事实。** Agent 用用户原话跨会话搜索分身可见的私有和公共 Core 记忆。例如，“Atlas 使用 SQLite”命中后，会连同记录时间作为历史参考放入本轮的 `[Memory context]`。检索可使用关键词和已配置的向量搜索，每个可见空间最多取最终上限的四倍候选；合并后过滤、排序，默认最多注入五条。单独的“你好”“好的”等会跳过动态检索。没有合格结果时，模型仍可根据已有上下文回答。[自动召回实现](../../../crates/clawseed-agent/src/agent/turn.rs) · [检索与相关性规则](memory.md#retrievalrs--多阶段检索管线)
-- **显式工具可以扩大查找范围。** 例如追问“上周还讨论过哪些 Atlas 方案？”时，模型可以调用 `memory_recall` 按关键词、起止时间或两者组合查询。该工具默认搜索当前身份可见的记忆，可查到 Daily 等其他分类，也可指定仅查公共记忆。工具结果返回后，模型再组织答案。知识图谱目前由用户在图谱页查询，聊天召回不会自动沿实体关系查找。[记忆查询工具](../../../crates/clawseed-tools/src/memory_recall.rs)
+- **画像决定怎样回答。** “先说结论”这样的生效偏好会按条数上限选入系统提示，无需与“数据库”匹配。同一会话后台刚推断出的画像会沿用该会话先前的画像快照，以保持提示前缀稳定。常驻 Core 索引提供查询键，命中的记忆正文则随具体问题送入模型。[画像与索引刷新](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/state.rs)
+- **自动召回提供与问题相关的事实。** Agent 用用户原话跨会话搜索分身可见的私有和公共 Core 记忆。例如，“Atlas 使用 SQLite”命中后，会连同记录时间作为历史参考放入本轮的 `[Memory context]`。检索可使用关键词和已配置的向量搜索，每个可见空间最多取最终上限的四倍候选；合并后过滤、排序，默认最多注入五条。单独的“你好”“好的”等会跳过动态检索。没有合格结果时，模型仍可根据已有上下文回答。[自动召回实现](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/turn.rs) · [检索与相关性规则](memory.md#retrievalrs)
+- **显式工具可以扩大查找范围。** 例如追问“上周还讨论过哪些 Atlas 方案？”时，模型可以调用 `memory_recall` 按关键词、起止时间或两者组合查询。该工具默认搜索当前身份可见的记忆，可查到 Daily 等其他分类，也可指定仅查公共记忆。工具结果返回后，模型再组织答案。知识图谱目前由用户在图谱页查询，聊天召回不会自动沿实体关系查找。[记忆查询工具](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/memory_recall.rs)
 
 ### Embedding 怎样参与语义检索
 
@@ -117,9 +117,9 @@ flowchart LR
     R --> A["自动召回过滤候选，将命中的正文加入本轮上下文"]
 ```
 
-例如记忆正文是“Atlas 采用 SQLite 做本地持久化”，用户问“那个项目的数据存在哪儿？”。即使问题没有提到 SQLite，语义检索也可能找到这条记录。命中仍取决于模型、候选内容和相关性门槛。启用延迟编码时，系统可以先保存正文，再在后台补上向量。纯关键词查询只运行关键词检索。[SQLite 记忆写入与检索](../../../crates/clawseed-memory/src/sqlite.rs)
+例如记忆正文是“Atlas 采用 SQLite 做本地持久化”，用户问“那个项目的数据存在哪儿？”。即使问题没有提到 SQLite，语义检索也可能找到这条记录。命中仍取决于模型、候选内容和相关性门槛。启用延迟编码时，系统可以先保存正文，再在后台补上向量。纯关键词查询只运行关键词检索。[SQLite 记忆写入与检索](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-memory/src/sqlite.rs)
 
-记忆管理中选定的总结模型负责从对话提取事实和画像。Embedding 单独配置，可使用本地 ONNX 模型或远程服务。用户画像按用户身份、状态和有效期读取；这条路径无需把提问编码为向量。这里复用的向量缓存与下一节的聊天模型提示前缀缓存彼此独立。[Embedding 配置](memory.md) · [画像读取](../../../crates/clawseed-agent/src/agent/state.rs)
+记忆管理中选定的总结模型负责从对话提取事实和画像。Embedding 单独配置，可使用本地 ONNX 模型或远程服务。用户画像按用户身份、状态和有效期读取；这条路径无需把提问编码为向量。这里复用的向量缓存与下一节的聊天模型提示前缀缓存彼此独立。[Embedding 配置](memory.md) · [画像读取](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/state.rs)
 
 ## 缓存与费用
 
@@ -163,3 +163,5 @@ flowchart LR
 这次真机测试验证了回复后按 Home，后台整理仍能写入画像。普通记忆和画像同时写入的结果见上方 CLI 实测。锁屏休眠和系统回收进程后的表现仍待真机验证。
 
 复测时可以换一个独特的学习目标，等待三分钟并留出模型回复时间，再回到「记忆管理 → 关于我」刷新查看。普通记忆的手机验证步骤见[开发计划](../../plan/personal-agent-memory-knowledge-design.md)。
+
+> AI生成

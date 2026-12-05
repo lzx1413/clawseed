@@ -18,7 +18,7 @@
 
 ## 与 v2.3.0 的衔接
 
-当前聊天工具创建任务时保存当前会话 ID；任务页创建的 AI 任务首次执行时生成并回写 ID。后台服务每次建立 WebSocket 连接后发送任务指令。网关优先使用会话已经绑定的分身，在有持久化历史时恢复消息。因此旧记录中的同一个字段既可能指向用户聊天，也可能指向任务运行时生成的聊天。[创建工具](../../clients/android/app/src/main/kotlin/dev/clawseed/demo/ui/chat/ChatViewModel.kt) · [后台执行](../../clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt) · [网关会话绑定](../../crates/clawseed-gateway/src/ws.rs)
+当前聊天工具创建任务时保存当前会话 ID；任务页创建的 AI 任务首次执行时生成并回写 ID。后台服务每次建立 WebSocket 连接后发送任务指令。网关优先使用会话已经绑定的分身，在有持久化历史时恢复消息。因此旧记录中的同一个字段既可能指向用户聊天，也可能指向任务运行时生成的聊天。[创建工具](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ui/chat/ChatViewModel.kt) · [后台执行](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt) · [网关会话绑定](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-gateway/src/ws.rs)
 
 | 旧记录 | 升级后的处理 |
 | --- | --- |
@@ -55,3 +55,5 @@
 1. **先打通归属与迁移。** 扩展 Android 任务模型、存储、聊天工具和编辑表单，接入网关已有的分身绑定。用旧版任务和备份验证升级两次后仍指向同一会话，旧闹钟和备份可正常触发。
 2. **再接入运行记录与会话执行。** 在 Android 服务持久化领取和运行状态，在网关统一处理会话并发与运行 ID。验收时重复投递同一闹钟，并在发送前、发送后和回复后分别终止服务，核对聊天中每个计划时间只出现一轮任务消息。
 3. **最后接入用户入口。** 接通任务详情、聊天分组和通知定位。用同一个分身创建三种模式，连续触发两次，应分别得到两个独立会话、一个连续的专属会话、原聊天里的两轮追加记录。再验证前台切换分身、正在生成时到点、目标被删除、通知在数天后打开四种情况。
+
+> AI生成
