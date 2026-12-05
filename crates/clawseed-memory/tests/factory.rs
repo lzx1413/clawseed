@@ -50,15 +50,18 @@ async fn create_memory_none_backend() {
 }
 
 #[tokio::test]
-async fn create_memory_unknown_backend_defaults_to_sqlite() {
+async fn create_memory_unknown_backend_is_rejected() {
     let tmp = tempfile::TempDir::new().unwrap();
     let config = MemoryConfig {
         backend: "redis".to_string(),
         ..Default::default()
     };
 
-    let mem = clawseed_memory::create_memory(&config, tmp.path(), None).unwrap();
-    assert_eq!(mem.name(), "sqlite");
+    let err = match clawseed_memory::create_memory(&config, tmp.path(), None) {
+        Ok(_) => panic!("unknown backend 'redis' should be rejected"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("not implemented"));
 }
 
 #[tokio::test]

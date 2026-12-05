@@ -223,8 +223,10 @@ mod tests {
     fn unimplemented_backends_are_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         for backend in ["lucid", "postgres", "qdrant", "markdown", "custom", "bogus"] {
-            let mut config = MemoryConfig::default();
-            config.backend = backend.into();
+            let config = MemoryConfig {
+                backend: backend.into(),
+                ..Default::default()
+            };
             let err = match create_memory(&config, dir.path(), None) {
                 Ok(_) => panic!("{backend} should be rejected"),
                 Err(e) => e,
@@ -240,8 +242,10 @@ mod tests {
     fn implemented_backends_are_accepted() {
         let dir = tempfile::TempDir::new().unwrap();
         for backend in ["sqlite", "none", ""] {
-            let mut config = MemoryConfig::default();
-            config.backend = backend.into();
+            let config = MemoryConfig {
+                backend: backend.into(),
+                ..Default::default()
+            };
             assert!(
                 create_memory(&config, dir.path(), None).is_ok(),
                 "{backend} should be accepted"
@@ -252,8 +256,10 @@ mod tests {
     #[tokio::test]
     async fn unimplemented_backends_rejected_with_storage_routes() {
         let dir = tempfile::TempDir::new().unwrap();
-        let mut config = MemoryConfig::default();
-        config.backend = "postgres".into();
+        let config = MemoryConfig {
+            backend: "postgres".into(),
+            ..Default::default()
+        };
         let providers = clawseed_config::schema::ProvidersConfig::default();
         let err = match create_memory_with_storage_and_routes(
             &config,

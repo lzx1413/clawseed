@@ -41,8 +41,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-        with:
-          lfs: true
 
       - uses: actions/setup-java@v4
         with:
@@ -79,25 +77,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Verify bundled embedding model
-        shell: bash
-        run: |
-          MODEL="clients/android/app/src/main/assets/models/gte-multilingual-base/model_int8.onnx"
-          TOKENIZER="clients/android/app/src/main/assets/models/gte-multilingual-base/tokenizer.json"
-
-          test -s "${MODEL}"
-          test -s "${TOKENIZER}"
-
-          MODEL_SIZE=$(wc -c < "${MODEL}")
-          TOKENIZER_SIZE=$(wc -c < "${TOKENIZER}")
-
-          if [[ "${MODEL_SIZE}" -lt 100000000 || "${TOKENIZER_SIZE}" -lt 1000000 ]]; then
-            echo "::error::Bundled embedding model files look too small. Git LFS files were likely not downloaded."
-            echo "model_int8.onnx=${MODEL_SIZE} bytes"
-            echo "tokenizer.json=${TOKENIZER_SIZE} bytes"
-            exit 1
-          fi
 
       - name: Install release signing key
         shell: bash

@@ -101,14 +101,12 @@ async fn registry_all_tools_instantiated() {
         "http_request",
         "knowledge",
         "linux_exec",
-        "llm_task",
         "memory_export",
         "memory_forget",
         "memory_purge",
         "memory_recall",
         "memory_store",
         "memory_update",
-        "model_routing_config",
         "pdf_read",
         "shell",
         "runtime_status",
@@ -116,6 +114,14 @@ async fn registry_all_tools_instantiated() {
         "web_search_tool",
     ] {
         assert!(names.contains(&expected), "missing tool: {expected}");
+    }
+    // Stub tools are intentionally NOT registered so the model never sees
+    // capabilities it cannot use (see registry.rs).
+    for absent in ["llm_task", "model_routing_config"] {
+        assert!(
+            !names.contains(&absent),
+            "stub tool should not be registered: {absent}"
+        );
     }
 }
 
@@ -941,51 +947,26 @@ async fn knowledge_tool_execute() {
 }
 
 #[tokio::test]
-async fn llm_task_tool_execute() {
+async fn llm_task_tool_not_registered() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "llm_task").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"prompt": "test"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
+    // execute() is a stub that always fails; the tool must stay unregistered
+    // until a real implementation lands.
     assert!(
-        !result.success,
-        "llm_task stub should report unavailability"
-    );
-    assert!(
-        result.error.as_ref().unwrap().contains("not available"),
-        "unexpected error: {:?}",
-        result.error
+        !tools.iter().any(|t| t.name() == "llm_task"),
+        "llm_task stub should not be exposed to the model"
     );
 }
 
 #[tokio::test]
-async fn model_routing_config_tool_execute() {
+async fn model_routing_config_tool_not_registered() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    let t = tools
-        .iter()
-        .find(|t| t.name() == "model_routing_config")
-        .unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"action": "get"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
+    // execute() is a stub that always fails; the tool must stay unregistered
+    // until a real implementation lands.
     assert!(
-        !result.success,
-        "model_routing_config stub should report unavailability"
-    );
-    assert!(
-        result.error.as_ref().unwrap().contains("not yet available"),
-        "unexpected error: {:?}",
-        result.error
+        !tools.iter().any(|t| t.name() == "model_routing_config"),
+        "model_routing_config stub should not be exposed to the model"
     );
 }
 

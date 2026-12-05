@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.4.0 — 2026-12-05
+
+### Android
+
+- The embedding model is no longer bundled in the APK. The app downloads it from ModelScope with SHA-256 verification, atomic installation, and HTTP Range resume, shows download status in memory settings, and prompts when the local model is missing.
+- Added the knowledge graph memory flow: knowledge store browsing, acceptance flow, and mobile validation.
+- Memory management: idle conversations are summarized automatically, memories are organized incrementally and grouped by persona and category, and the memory tab supports swiping.
+- Added custom model channels and ChatGPT sign-in. Chat and settings show the effective reasoning and vision settings, and personas can define model defaults and overrides.
+- Settings are grouped with a dedicated about screen. Refined themes, glass surfaces, and persona cards; improved the light theme and voice settings layout.
+- Chat shows live reasoning and tool progress, summarizes tool calls, and draws the streaming cursor inline. Scheduled task sessions are grouped.
+- Config backups preserve credentials and schedules; masked api_keys arrays from older backups are repaired before gateway startup.
+
+### Runtime and tools
+
+- Bumped the Rust workspace and embedded SDK version to 0.7.0.
+- Added the phase-one knowledge store with persisted outbox leases and learning-event recovery.
+- Unified reasoning effort controls and mapped them to model request parameters.
+- Bundled Git in the arm64 Linux runtime and exposed Linux tool availability.
+- Persisted remote tool artifacts and plugin assets locally, streamed rich media, and hardened scheduled runs and rich media delivery.
+- Security review fixes across config, gateway, memory, and security: public gateway binds now require explicit pairing or a public-bind allowance to start.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,597 workspace tests pass.
+- Android app and embedded SDK unit tests pass. The release APK builds as versionCode 23 / versionName 2.4.0 and contains no bundled embedding model assets.
+
 ## 2.3.0 — 2026-11-26
 
 - Android now bundles a Linux environment with Python and Node.js on arm64 devices. The Rust runtime 0.6.0 discovers and loads local CETP plugins.
@@ -53,3 +79,5 @@
 ## 2.0.0 — 2026-09-11
 
 - Added image and file conversations for Android, including PDF, DOCX, Markdown, text, and CSV attachments.
+
+> AI生成
