@@ -141,7 +141,10 @@ internal fun MemorySearchControls(state: SettingsUiState, viewModel: SettingsVie
     if (state.configToml.isBlank() || state.isLoading) return
     val config = remember(state.configToml) { Toml.parse(state.configToml) }
     if (config.hasErrors() || config.getString("memory.backend") == "none") return
-    val offer = remember(config) { shouldOfferMemoryDownload(config) }
+    val offer = remember(config, state.embeddingProvider, state.embeddingModelDownloaded) {
+        shouldOfferMemoryDownload(config) ||
+            (state.embeddingProvider == "local" && !state.embeddingModelDownloaded)
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val size = android.text.format.Formatter.formatShortFileSize(context,
         dev.clawseed.sdk.embedded.EmbeddingModelDownloader.defaultModelBytes)
