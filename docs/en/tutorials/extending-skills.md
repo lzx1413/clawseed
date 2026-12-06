@@ -21,7 +21,8 @@ Create a stateless tool with no external dependencies. Example: `CalculatorTool`
 
 ```rust
 use async_trait::async_trait;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
 use serde_json::{Value, json};
 
 pub struct CalculatorTool;
@@ -64,6 +65,7 @@ impl Tool for CalculatorTool {
                         success: false,
                         output: String::new(),
                         error: Some("Division by zero".into()),
+                        presentation: None,
                     });
                 }
                 a / b
@@ -73,6 +75,7 @@ impl Tool for CalculatorTool {
                     success: false,
                     output: String::new(),
                     error: Some(format!("Unknown function: {function}")),
+                    presentation: None,
                 });
             }
         };
@@ -81,6 +84,7 @@ impl Tool for CalculatorTool {
             success: true,
             output: result.to_string(),
             error: None,
+            presentation: None,
         })
     }
 }
@@ -98,7 +102,10 @@ File operation tools use `ToolContext`'s `workspace_dir()` to sandbox paths:
 
 ```rust
 use std::path::Path;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use async_trait::async_trait;
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
+use serde_json::{Value, json};
 
 pub struct FileReadTool;
 
@@ -128,6 +135,7 @@ impl Tool for FileReadTool {
                     success: false,
                     output: String::new(),
                     error: Some(format!("Cannot resolve path: {e}")),
+                    presentation: None,
                 });
             }
         };
@@ -140,11 +148,12 @@ impl Tool for FileReadTool {
                 success: false,
                 output: String::new(),
                 error: Some(format!("Path '{}' is outside workspace", path)),
+                presentation: None,
             });
         }
 
         let content = std::fs::read_to_string(&canonical)?;
-        Ok(ToolResult { success: true, output: content, error: None })
+        Ok(ToolResult { success: true, output: content, error: None, presentation: None })
     }
 }
 ```
@@ -160,8 +169,12 @@ impl Tool for FileReadTool {
 Tools that need runtime dependencies (Memory, Provider, etc.) receive them via constructor injection:
 
 ```rust
-use clawseed_api::{Tool, ToolResult, ToolContext};
-use clawseed_api::memory_traits::Memory;
+use std::sync::Arc;
+use async_trait::async_trait;
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
+use clawseed_api::memory_traits::{Memory, MemoryCategory};
+use serde_json::{Value, json};
 
 pub struct MyMemoryTool {
     memory: Arc<dyn Memory>,
@@ -199,6 +212,7 @@ impl Tool for MyMemoryTool {
             success: true,
             output: format!("Stored '{}'", key),
             error: None,
+            presentation: None,
         })
     }
 }
@@ -216,7 +230,8 @@ Tools are stateless singletons by design. When state is needed, use `Arc<Mutex<T
 ```rust
 use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
 use serde_json::{Value, json};
 
 pub struct CounterTool {
@@ -250,15 +265,16 @@ impl Tool for CounterTool {
         match action {
             "increment" => {
                 *count += 1;
-                Ok(ToolResult { success: true, output: count.to_string(), error: None })
+                Ok(ToolResult { success: true, output: count.to_string(), error: None, presentation: None })
             }
             "read" => {
-                Ok(ToolResult { success: true, output: count.to_string(), error: None })
+                Ok(ToolResult { success: true, output: count.to_string(), error: None, presentation: None })
             }
             _ => Ok(ToolResult {
                 success: false,
                 output: String::new(),
                 error: Some(format!("Unknown action: {action}")),
+                presentation: None,
             }),
         }
     }
@@ -270,7 +286,11 @@ impl Tool for CounterTool {
 Register new tools in the `all_tools()` function in `clawseed-tools/src/registry.rs`:
 
 ```rust
-pub fn all_tools(workspace_dir: PathBuf, config: &Config) -> Vec<Box<dyn Tool>> {
+pub fn all_tools(
+    workspace_dir: PathBuf,
+    config: &Config,
+    memory: Arc<dyn clawseed_api::memory_traits::Memory>,
+) -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
 
     // ... existing tools ...
@@ -305,26 +325,32 @@ max_items = 100
 Android clients register tools over WebSocket — no server-side code changes needed:
 
 ```kotlin
-val client = ClawseedClient(
-    gatewayUrl = "ws://localhost:3000/ws/chat",
-    tools = listOf(
-        ToolSpec(
-            "local_contacts",
-            "Query phone contacts",
-            contactsSchema  // JSONObject JSON Schema
-        ),
+// Create a session and register a remote tool (gateway default port 42617;
+// the SDK derives ws://…/ws/chat automatically)
+// connect() is a suspend function and must be called from a coroutine
+suspend fun setupContactsTool(): ClawSeedSession {
+    val session = ClawSeed.createSession(
+        ClawSeedConfig(gatewayUrl = "http://localhost:42617", authToken = null)
     )
-) { request ->
-    when (request.name) {
-        "local_contacts" -> ToolCallResult.Success(queryContacts(request.args))
-        else -> ToolCallResult.Failure("unknown tool")
+
+    // The String overload of register accepts a JSON Schema string;
+    // ToolSpec.parameters itself is a JsonObject
+    session.tools.register(
+        name = "local_contacts",
+        description = "Query phone contacts",
+        parameters = """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""",
+    ) { args ->
+        ToolResult.Success(queryContacts(args))
     }
+
+    // After connect the SDK sends register_tools automatically — no hand-written WebSocket protocol
+    session.connect()
+    return session
 }
-client.connect()
 ```
 
 Limitations of remote tools:
-- No `ToolContext` access (no server-side memory, security policy, etc.)
+- The client-side handler cannot access server-side memory, security policy, etc.; the gateway only uses `ToolContext.user_context()` for session identity, to persist media assets
 - 30-second execution timeout
 - Results transmitted over WebSocket
 
@@ -338,3 +364,5 @@ Limitations of remote tools:
 6. **Design for idempotency**: Tools should be idempotent where possible, avoiding unintended side effects
 7. **Wrap errors**: Return all errors through `ToolResult::error`, never panic
 8. **Prefer async**: Use async APIs like `tokio::fs` for IO operations
+
+> AI生成

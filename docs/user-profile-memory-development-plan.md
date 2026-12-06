@@ -1,7 +1,7 @@
 # 用户画像与记忆系统整合开发方案
 
-> 状态：Proposed
-> 日期：2026-09-08
+> 状态：部分实现（Phase 1–4 交付物大部分已落地，Phase 5 部分落地；逐项证据见 §18 标注，未勾选项为仍待实施）
+> 日期：2026-09-08（状态更新：2026-12-06）
 > 适用范围：`clawseed-api`、`clawseed-agent`、`clawseed-memory`、`clawseed-tools`、`clawseed-gateway`、Android 客户端
 > 核心结论：保留用户画像与长期记忆两种存储，统一知识写入、提示上下文、遗忘和对话式管理入口。
 
@@ -9,7 +9,7 @@
 
 本文档定义用户画像（User Profile）与长期记忆（Memory）的职责边界、已知问题、目标架构、数据迁移、接口设计、对话式管理、安全约束、实施阶段和验收标准。
 
-本文档用于指导后续开发和评审，不描述已经上线的最终行为。实施过程中若数据模型、删除语义或 Persona 隔离策略发生变化，应先更新本文档，再修改代码。
+本文档用于指导后续开发和评审；原文为设计方案，不全部描述已上线行为（实现状态见顶部状态行与 §5、§18 标注）。实施过程中若数据模型、删除语义或 Persona 隔离策略发生变化，应先更新本文档，再修改代码。
 
 ## 2. 背景与结论
 
@@ -92,6 +92,8 @@
 
 ## 4. 当前架构
 
+> 注：本节为方案制定时（2026-09-08）的架构快照，保留作设计史；当前实现状态见 §5 各项标注与 §18 勾选。
+
 ### 4.1 用户画像链路
 
 ```mermaid
@@ -142,6 +144,8 @@ flowchart LR
 
 ### 5.1 P0：namespace 中的同名 key 会互相覆盖
 
+> 状态：已解决。schema v3 采用 `UNIQUE(user_id, namespace, key)`（sqlite.rs:258），提供 scoped get/forget/recall（memory_traits.rs:412-532），同 key 跨 namespace 共存有回归测试（namespaced.rs:542）。
+
 当前 `memories.key` 使用全库 `UNIQUE` 约束，`store_with_metadata()` 又使用 `ON CONFLICT(key)` 更新 namespace。结果是两个 Persona 写入相同 key 时，后一条会覆盖前一条并把记录移动到新的 namespace。
 
 影响：
@@ -153,9 +157,13 @@ flowchart LR
 
 ### 5.2 P0：WebSocket 自动整合绕过 Persona memory
 
+> 状态：已解决。ws.rs 已无 `consolidate_turn` 直写；回合后学习由 KnowledgeCoordinator 使用 Agent 持有的 namespaced memory 执行（knowledge_coordinator.rs）。
+
 WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，但回合结束后的 `consolidate_turn()` 使用全局 `state.mem`。因此 Persona 会话产生的 Daily/Core 条目进入全局 namespace。
 
 ### 5.3 P1：不同传输路径的保存行为不一致
+
+> 状态：已解决。普通/流式 turn 共用 `begin_learning_turn()`（turn.rs:209,350）；固定 `user_msg` key 已移除；Gateway 不再直接向 brain.db 写入。
 
 - 普通 `turn()` 使用固定 key `user_msg`，新消息覆盖旧消息。
 - Webhook 在 Gateway 中预先保存一条随机 key，随后 Agent 可能再次保存 `user_msg`。
@@ -166,6 +174,8 @@ WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，�
 
 ### 5.4 P1：画像与 Core Memory 语义重复
 
+> 状态：已解决。KnowledgeRouter 统一路由（knowledge.rs:10）；ContextAssembler 做跨库去重与来源优先级（state.rs:38,118）；memory_store 描述已改为事件/项目知识并指向画像管理；联合遗忘走 forget-plans。
+
 系统提示仍要求 `memory_store` 保存用户事实和偏好；自动 Core 整合也可能保存这些信息。画像推断器同时提取 preference、goal、constraint 等条目。两套流程之间没有：
 
 - 统一分类器。
@@ -175,6 +185,8 @@ WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，�
 - 来源关联。
 
 ### 5.5 P1：召回先截断再过滤
+
+> 状态：已解决。recall_scoped 将 namespace/category/session/时间范围/min_relevance/exclude 全部下推到 SQL，在 limit 截断前过滤（sqlite.rs:1295 起）。
 
 当前召回先在全库取 `limit * 2`，然后才按 namespace 过滤。Agent 自动召回也是先获取少量混合类别结果，再过滤为 Core。
 
@@ -187,6 +199,8 @@ WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，�
 
 ### 5.6 P1：画像推断存在竞态覆盖
 
+> 状态：已解决。`upsert_inferred_if_allowed` 事务级条件写入（clawseed-memory/src/user_profile.rs:476），explicit/imported/rejected 不可被推断覆盖。
+
 推断流程先 `load()`，在 Agent 内判断是否允许替换，随后调用普通 `upsert()`。检查和写入不是同一个事务。
 
 可能发生：
@@ -198,6 +212,8 @@ WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，�
 这违反“推断不能覆盖用户手动设置”的产品语义。
 
 ### 5.7 P2：画像标签数量会持续膨胀
+
+> 状态：部分解决。ProfileKeyRegistry 规范键与别名归一化（clawseed-api/src/user_profile.rs:57,84-118）、类别上限与重复观察强化（with_governance、user_profile_observations 表）已落地；低价值标签淘汰仍待实施。
 
 除 Identity 和 Accessibility 的少数键外，推断器可以生成任意合法 key。当前缺少：
 
@@ -212,13 +228,19 @@ WebSocket 创建 Agent 时已经将共享记忆包装为 `NamespacedMemory`，�
 
 ### 5.8 P2：画像选择策略不代表重要性
 
+> 状态：已解决。ContextAssembler::select_profile_items 按来源等级（explicit > imported > inferred）与稳定排序选择提示条目（state.rs:118 起，含测试）。
+
 `load()` 按 category 和 key 排序，Agent 过滤后直接 `take(max_prompt_items)`。这会让字母顺序决定提示词内容，而不是来源、重要性、置信度、最近更新时间或类别配额。
 
 ### 5.9 P2：中文内容的整合和冲突检测较弱
 
+> 状态：部分解决。中文路由信号与回归测试（knowledge.rs:83）、中文偏好反转冲突测试（conflict.rs:571）、CJK 检索兜底（relevance.rs:68）已落地；Core 晋升的重要性评分仍依赖英文高信号关键词（importance.rs 无中文关键词），中文整合效果仍待评估。
+
 Core 晋升依赖英文高信号关键词，Jaccard/BM25 overlap 使用空白分词。对于中文的偏好、否定和变化表达，召回与冲突检测效果不稳定。新候选缺少 embedding 时，Combined 模式还会回退到 Jaccard。
 
 ### 5.10 P2：删除和隐私语义不完整
+
+> 状态：部分解决。联合遗忘（forget-plans 路由与 apply）已落地；导出隐私过滤（excludeSensitive 仍只覆盖配置/偏好）、明文导出与推断的本地化处理仍未解决。
 
 - 删除或拒绝画像不会删除同义 Core Memory。
 - 用户可能认为信息已不再影响回复，但它仍能通过记忆召回。
@@ -907,10 +929,12 @@ undo_retention_hours = 24
 
 ## 18. 分阶段实施
 
+> 以下勾选为 2026-12-06 按源码逐项核对的结果；证据行号为核对时位置。未勾选项保留原计划。
+
 ### Phase 0：特征测试与风险冻结
 
-- [ ] 为现有 bug 添加失败测试，不先改变行为。
-- [ ] 覆盖 namespace 同 key、WS Persona 整合、固定 `user_msg` 覆盖和 Webhook 重复写入。
+- [x] 为现有 bug 添加失败测试，不先改变行为。（已随修复落地为回归测试：namespaced.rs:451,542；sqlite.rs:2951；knowledge.rs:83；conflict.rs:571）
+- [ ] 覆盖 namespace 同 key、WS Persona 整合、固定 `user_msg` 覆盖和 Webhook 重复写入。（部分覆盖：namespace 同 key 回归测试已落地；WS Persona 整合/Webhook 重复写入的专项测试未见）
 - [ ] 记录当前数据库 schema 和迁移样本。
 - [ ] 确认备份/恢复路径可用于迁移回滚。
 
@@ -918,53 +942,53 @@ undo_retention_hours = 24
 
 ### Phase 1：Memory scope 正确性
 
-- [ ] 迁移为 `UNIQUE(namespace, key)`。
-- [ ] 增加 scoped get/forget/recall。
-- [ ] 将 namespace/category/session 过滤下推到查询。
-- [ ] 修复 top Core、export、purge 和冲突检测的 scope。
-- [ ] 修复 `config.memory.namespace` 的含义和调用。
+- [x] 迁移为 `UNIQUE(namespace, key)`。（实际落地为 `UNIQUE(user_id, namespace, key)`，schema v3：sqlite.rs:242,258）
+- [x] 增加 scoped get/forget/recall。（memory_traits.rs:412,449,500）
+- [x] 将 namespace/category/session 过滤下推到查询。（sqlite.rs recall_scoped:1295；min_relevance 一并下推）
+- [x] 修复 top Core、export、purge 和冲突检测的 scope。（top_core_memories_scoped:851、export namespace 过滤测试:3133、purge_namespace:1144；冲突检测经 Agent 持有的 namespaced memory 执行）
+- [x] 修复 `config.memory.namespace` 的含义和调用。（schema/mod.rs:319；agent.rs:799-802,874 消费并包装 NamespacedMemory）
 
 交付物：namespace 隔离在所有读写路径中成立。
 
 ### Phase 2：统一回合学习管线
 
-- [ ] 引入 CompletedTurn 和 KnowledgeCoordinator。
-- [ ] 普通/流式 turn 共用完成处理。
-- [ ] Gateway 移除对 brain.db 的直接自动写入。
-- [ ] 移除固定 `user_msg` 保存。
-- [ ] 明确 session history 与长期记忆边界。
-- [ ] 后台任务增加有界队列和关闭排空。
+- [x] 引入 CompletedTurn 和 KnowledgeCoordinator。（knowledge_coordinator.rs；回合数据实际命名为 Exchange/LearningJob）
+- [x] 普通/流式 turn 共用完成处理。（turn.rs:209,350 begin_learning_turn）
+- [x] Gateway 移除对 brain.db 的直接自动写入。（gateway/src 已无 consolidate_turn 调用）
+- [x] 移除固定 `user_msg` 保存。（clawseed-agent/src 已无 user_msg）
+- [x] 明确 session history 与长期记忆边界。（memory_store 描述改为跨会话知识；auto_save 不再复制原始消息。注：config 中 auto_save 字段注释仍为旧措辞，待源码侧同步）
+- [x] 后台任务增加有界队列和关闭排空。（VecDeque pending + shutdown_and_drain:158；BackgroundLimits 请求字节上限）
 
 交付物：所有传输入口产生一致且唯一的学习结果。
 
 ### Phase 3：画像治理与知识路由
 
-- [ ] 建立 ProfileKeyRegistry 和别名迁移。
-- [ ] 实现 KnowledgeRouter。
-- [ ] 实现事务级 inferred upsert。
-- [ ] 增加类别上限、候选强化和过期规则。
-- [ ] 从画像提取请求中移除助手回复。
-- [ ] 增加中文提取与冲突测试。
+- [x] 建立 ProfileKeyRegistry 和别名迁移。（clawseed-api/src/user_profile.rs:57；别名归一化 :84-118）
+- [x] 实现 KnowledgeRouter。（knowledge.rs:10，含中英文路由测试）
+- [x] 实现事务级 inferred upsert。（clawseed-memory/src/user_profile.rs:476）
+- [x] 增加类别上限、候选强化和过期规则。（agent.rs:712-717 with_governance：max_active_items_per_category、min_observations_for_implicit_fact、undo_retention_hours；user_profile_observations 表；change_plans.expires_at）
+- [x] 从画像提取请求中移除助手回复。（user_model.rs:23 PROFILE_RULES："Never derive facts from the assistant response"）
+- [x] 增加中文提取与冲突测试。（knowledge.rs:83 中文路由回归；conflict.rs:571 中文偏好反转冲突测试）
 
 交付物：新数据不会在 Profile 与 Memory 双写，标签数量可控。
 
 ### Phase 4：对话式管理
 
-- [ ] 实现 search、change plan、apply plan 和 undo。
-- [ ] ToolContext 提供认证 UserContext。
-- [ ] 增加批量事务、版本检查、TTL 和审计清理。
-- [ ] 实现只读总结和联合遗忘计划。
-- [ ] 增加结构化 ToolPresentation。
+- [x] 实现 search、change plan、apply plan 和 undo。（clawseed-tools/src/user_profile.rs 五个工具：search/change_plan/apply_plan/delete/undo；gateway lib.rs:837-858 路由）
+- [x] ToolContext 提供认证 UserContext。（tools/user_profile.rs:18 ctx.user_context()；UserContext 定义于 clawseed-api/src/user_profile.rs）
+- [x] 增加批量事务、版本检查、TTL 和审计清理。（change_plans.expected_version/expires_at；change_log 过期清理 user_profile.rs:1143）
+- [x] 实现只读总结和联合遗忘计划。（user_profile_search 只读并生成分类摘要；/api/users/me/knowledge/forget-plans 及 apply 路由 lib.rs:853-858）
+- [x] 增加结构化 ToolPresentation。（clawseed-api/src/tool.rs）
 
 交付物：用户可通过自然语言安全地查看、总结、修改、合并和批量删除画像。
 
 ### Phase 5：Prompt、存量整理与 Android
 
-- [ ] 实现 ContextAssembler 优先级与跨库去重。
-- [ ] 实现存量 Core 扫描报告。
-- [ ] Android 增加统一管理入口、筛选和多选。
-- [ ] Android 支持计划确认、冲突刷新和撤销。
-- [ ] 更新备份隐私行为与提示。
+- [x] 实现 ContextAssembler 优先级与跨库去重。（state.rs:38,118,448,493；测试 :1337-1372）
+- [x] 实现存量 Core 扫描报告。（/api/users/me/knowledge/legacy-report 路由；api/memory.rs:1203）
+- [x] Android 增加统一管理入口、筛选和多选。（"记忆管理"抽屉入口 strings.xml:371；UserProfileScreen 按 namespace/category 分组展示、selectedIds 多选与批量删除 :399-408；独立筛选控件未见）
+- [ ] Android 支持计划确认、冲突刷新和撤销。（Android 代码未调用 change-plans/undo 接口，仍待实施）
+- [ ] 更新备份隐私行为与提示。（excludeSensitive 仍只过滤配置/偏好）
 - [ ] 同步中英文用户文档。
 - [ ] 使用签名一致的 Release APK 在保留现有应用数据的前提下完成真机覆盖升级验收。
 
@@ -1194,3 +1218,5 @@ docs(memory): document profile and memory ownership
 - 已运行相关 crate 测试、Android 单元测试和 `./tools/ci-local.sh`。
 - 已按第 19.4 节完成 Release APK 真机覆盖安装，且安装前后的用户数据保持完整。
 - 非平凡提交包含变更原因和验证方式。
+
+> AI生成

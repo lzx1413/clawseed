@@ -95,7 +95,7 @@ pub enum HookResult {
 pub trait Memory: Send + Sync {
     fn name(&self) -> &str;
     async fn store(&self, key: &str, content: &str, category: MemoryCategory, session_id: Option<&str>) -> Result<()>;
-    async fn recall(&self, query: &str, limit: usize, session_id: Option<&str>, since: Option<&str>, until: Option<&str>) -> Result<Vec<MemoryEntry>>;
+    async fn recall(&self, query: &str, limit: usize, session_id: Option<&str>, since: Option<&str>, until: Option<&str>, search_mode: Option<SearchMode>) -> Result<Vec<MemoryEntry>>;
     async fn get(&self, key: &str) -> Result<Option<MemoryEntry>>;
     async fn list(&self, category: Option<&MemoryCategory>, session_id: Option<&str>) -> Result<Vec<MemoryEntry>>;
     async fn forget(&self, key: &str) -> Result<bool>;
@@ -112,12 +112,17 @@ pub trait ToolRegistry: Send + Sync {
     fn register(&self, tool: Box<dyn Tool>, source: ToolSource) -> bool;
     fn unregister(&self, name: &str) -> bool;
     fn get_tool(&self, name: &str) -> Option<Arc<dyn Tool>>;
+    fn get_tool_unfiltered(&self, name: &str) -> Option<Arc<dyn Tool>>;
     fn tool_specs(&self) -> Vec<ToolSpec>;
     fn get_entry(&self, name: &str) -> Option<ToolEntry>;
     fn tool_names(&self) -> Vec<String>;
+    fn all_tool_names(&self) -> Vec<String>;
+    fn is_tool_enabled(&self, name: &str) -> bool;
     fn register_or_replace(&self, tool: Box<dyn Tool>, source: ToolSource) -> Option<ToolEntry>;
+    fn unregister_by_source(&self, source: &ToolSource) -> usize;
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool;
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 ```
 
@@ -126,6 +131,10 @@ pub trait ToolRegistry: Send + Sync {
 - `get_tool()` — 按名称查找，返回 `Arc<dyn Tool>`（在 async 上下文中安全共享）
 - `tool_specs()` — 获取所有工具规格（带缓存），供 LLM 注册使用
 - `register_or_replace()` — 注册或替换同名工具（远程工具重连时使用）
+- `get_tool_unfiltered()` / `all_tool_names()` — 忽略过滤规则的查找与名称列表
+- `is_tool_enabled()` — 检查工具名是否通过当前过滤规则
+- `unregister_by_source()` — 按来源批量移除工具，返回移除数量
+- `as_any()` — 支持运行时类型下转
 
 ```rust
 /// 工具来源标识
@@ -133,6 +142,7 @@ pub enum ToolSource {
     BuiltIn,                        // 内置工具
     Mcp { server: String },         // MCP 服务器提供的工具
     Remote { session: String },     // 远程客户端注册的工具
+    Plugin { plugin_id: String },   // 本地 Linux 运行时插件提供的工具
 }
 
 /// 工具条目元数据
@@ -149,6 +159,7 @@ pub struct ToolEntry {
 pub struct ChatMessage {
     pub role: String,        // "system" / "user" / "assistant" / "tool"
     pub content: String,
+    pub files: Vec<FileAttachment>,  // 文件附件元数据
 }
 
 pub struct ChatResponse {
@@ -156,6 +167,7 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<TokenUsage>,
     pub reasoning_content: Option<String>,
+    pub stop_reason: StopReason,
 }
 ```
 
@@ -180,6 +192,7 @@ pub struct ToolResult {
     pub success: bool,
     pub output: String,
     pub error: Option<String>,
+    pub presentation: Option<ToolPresentation>,  // 供客户端展示的结构化数据，与 output 分离
 }
 
 pub struct ToolSpec {
@@ -207,3 +220,5 @@ pub struct ToolSpec {
 ## 用户图片附件
 
 `ChatMessage.attachments` 在旧记录中默认空列表。`ImageAttachment` 保存不透明 `id`、`mime_type`、`size_bytes`、`width` 和 `height`。`resolved_path` 仅供服务端解析后的请求使用，serde 不接受客户端传入，也不会将其持久化。图片内容和 Base64 不属于消息正文或 presentation 展示字段。
+
+> AI生成

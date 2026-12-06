@@ -73,16 +73,13 @@ Dependencies flow one-way, forming a clean layered architecture:
 ```
 clawseed-api (zero deps, trait definitions only)
     ↑
-    ├← clawseed-tools       (tool implementations)
-    ├← clawseed-memory       (storage backends)
-    ├← clawseed-providers    (LLM providers)
-    └← clawseed-agent        (agent core + runtime assembly)
-            ↑
-            └← clawseed-config   (config loading)
-                    ↑
-                    └← clawseed-gateway (HTTP/WS server + remote tool bridge)
-                            ↑
-                            └← clawseed (binary entry point)
+    ├← clawseed-config      (config loading)
+    ├← clawseed-providers   (LLM providers; also depends on config)
+    ├← clawseed-memory      (storage backends; also depends on config)
+    ├← clawseed-tools       (tool implementations; also depends on config, memory)
+    ├← clawseed-agent       (agent core + runtime assembly; depends on config/providers/memory/tools)
+    ├← clawseed-gateway     (HTTP/WS server + remote tool bridge; depends on all six crates above)
+    └← clawseed             (binary entry point; depends on gateway/agent/config/api)
 ```
 
 **Key rule**: `clawseed-api` is the only crate with broad dependencies, and it depends on no other crate. Core never imports extensions.
@@ -121,9 +118,9 @@ New tools can therefore come from Linux plugins, other Android apps, or remote c
 
 ## Agent Assembly & Loop
 
-`Agent::from_config_with_registry()` is the primary constructor for CLI/embedded use. It does runtime assembly — directly instantiates provider (via `ProviderFactoryRegistry`), memory (via `clawseed_memory::create_memory()`), and tools (via `clawseed_tools::registry::all_tools()`), then selects a dispatcher based on `provider.supports_native_tools()`. Tools depend on memory being constructed first; dispatcher depends on provider capabilities. All components are passed to `Agent::builder()` for final construction.
+`Agent::from_config_with_registry()` is the primary constructor for CLI/embedded use. It does runtime assembly — directly instantiates provider (via `ProviderFactoryRegistry`), memory (via `clawseed_memory::create_memory_with_storage_and_routes()`), and tools (via `clawseed_tools::registry::all_tools()`), then selects a dispatcher based on `provider.supports_native_tools()`. Tools depend on memory being constructed first; dispatcher depends on provider capabilities. All components are passed to `Agent::builder()` for final construction.
 
-`Agent::from_config_with_shared_components()` is the constructor for gateway use. It accepts pre-built `Arc<dyn Provider>`, `Arc<dyn Memory>`, `Arc<dyn Observer>`, model name, temperature, and `shared_builtin_tools: Arc<[Arc<dyn Tool>]>` from `AppState` — these shared components are reused across all WebSocket/webhook connections. BuiltIn tools are no longer re-created per connection; the shared `Arc<dyn Tool>` instances are registered into each agent's per-connection `DefaultToolRegistry` via `register_all_arc()`. HookRunner remains per-connection (SecurityPolicy rate limits and remote tools must be isolated). The provider field is `Arc<dyn Provider>` (not `Box`); `AgentBuilder.provider()` wraps `Box→Arc`, and `shared_provider()` accepts `Arc` directly.
+`Agent::from_config_with_shared_components()` is the constructor for gateway use. It accepts pre-built `Arc<dyn Provider>`, `Arc<dyn Memory>`, `Arc<dyn Observer>`, model name, temperature, and `shared_builtin_tools: Arc<[Arc<dyn Tool>]>` from `AppState` — these shared components are reused across all WebSocket/webhook connections. BuiltIn tools are no longer re-created per connection; the shared `Arc<dyn Tool>` instances are registered into each agent's per-connection `DefaultToolRegistry` via `register_all_arc()`. HookRunner remains per-connection (SecurityPolicy rate limits and remote tools must be isolated). The provider field is `Arc<dyn Provider>` (not `Box`); `AgentBuilder.provider()` wraps `Box→Arc`, and `shared_provider()` accepts `Arc` directly. Gateway WebSocket/webhook connections actually call the `from_config_with_shared_components_and_sources()` variant, which preserves each shared tool's source metadata.
 
 The agent's core is a turn loop, triggered by each user message:
 
@@ -222,7 +219,7 @@ Implications:
 
 ## MCP Status (planned, not yet implemented)
 
-The `ToolSource::Mcp` enum variant and `McpConfig` schema exist, and `DefaultToolRegistry` supports per-server tool filtering. However, all MCP types in `crates/clawseed-agent/src/tools.rs` (`McpRegistry`, `DeferredMcpToolSet`, `McpToolWrapper`, `ToolSearchTool`) are **stubs** — they return empty collections or errors. There is no MCP protocol client library. The gateway has wiring that calls `McpRegistry::connect_all()`, but it returns immediately without connecting. Do not treat MCP as a usable capability.
+The `ToolSource::Mcp` enum variant and `McpConfig` schema exist, and `DefaultToolRegistry` supports per-server tool filtering. However, all MCP types in `crates/clawseed-agent/src/tools.rs` (`McpRegistry`, `DeferredMcpToolSet`, `McpToolWrapper`, `ToolSearchTool`) are **stubs** — they return empty collections or errors. There is no MCP protocol client library. The gateway has wiring that calls `McpRegistry::connect_all()`, but the method fails loudly (`anyhow::bail!("MCP support is not implemented…")`); the gateway catches the error, logs it, and skips MCP tool registration (non-fatal). Do not treat MCP as a usable capability.
 
 ## Runtime Init Chain
 
@@ -233,7 +230,7 @@ CLI (clawseed/src/main.rs)
   └→ Gateway: run_gateway() (clawseed-gateway/src/lib.rs)
        ├─ Creates AppState with shared provider, memory, observer, model, temperature, shared_builtin_tools, tool_registry
        └─ Each WebSocket connection (clawseed-gateway/src/ws.rs):
-            ├─ Agent::from_config_with_shared_components() — reuses shared components
+             ├─ Agent::from_config_with_shared_components_and_sources() — reuses shared components
             │    ├─ Reuses state.provider, state.mem, state.observer, state.model, state.temperature, state.shared_builtin_tools
             │    ├─ Creates per-connection hooks, dispatcher, skill index; BuiltIn tools use shared Arc instances
             │    └─ Agent::builder().build() — creates agent-local tool_registry (shared tool objects, per-connection filters)
@@ -241,7 +238,7 @@ CLI (clawseed/src/main.rs)
             └─ Message loop: agent.chat() / agent.run()
 
 Webhook (clawseed-gateway/src/handlers.rs)
-  └→ Agent::from_config_with_shared_components() — same shared components, per-request Agent
+  └→ Agent::from_config_with_shared_components_and_sources() — same shared components, per-request Agent
 
 Chat mode (clawseed/src/main.rs)
   └→ Agent::from_config() directly — creates own provider/memory, no gateway layer
@@ -285,7 +282,7 @@ Replaces the previous 300+ line match chain. Android/embedded scenarios can pass
 
 Each agent turn appends messages to a conversation history (`Vec<ChatMessage>`) that is sent to the LLM on every request. Unbounded history growth causes token overflow and cost escalation, so the agent applies automatic trimming:
 
-- **`trim_history()`** — Drops the oldest non-system messages when history exceeds `max_history` (default 50), always preserving the system prompt at position 0
+- **`trim_history()`** — Legacy message-count trimming. There is no `max_history` config field; the cap is `max_tool_iterations * 4` (default 25 × 4 = 100 messages). When exceeded, it drops the oldest non-system messages, always preserves system messages, and avoids leaving orphaned tool results at the head of the history. When `context_compaction_enabled` (default true) and either `context_compaction_trigger_tokens` or `context_window_tokens` is configured, this count-based trim is skipped entirely and history sizing is owned by token-aware compaction
 - **`truncate_tool_result()`** — Truncates oversized tool output to `max_chars`, keeping the head (2/3) and tail (1/3) with a `[... N characters truncated ...]` marker
 - **`estimate_history_tokens()`** — Rough token count estimation (`content.len() / 4 + 4` per message) for budget decisions
 - **Optional token-aware compaction** — Set `[agent].context_compaction_enabled = true` and configure either `context_window_tokens` or `context_compaction_trigger_tokens`. Once the threshold is reached, the oldest prefix is summarized in chunks while a recent raw tail is retained. The stable synthetic summary keeps the provider cache prefix from shifting on every trim.
@@ -357,7 +354,7 @@ Memory is backed by `clawseed-memory`, implementing the `Memory` trait from `cla
 Key features:
 - **Hybrid search**: Combines vector similarity (semantic) and BM25 (keyword) with configurable weights; controlled by `SearchMode` enum (`Hybrid` / `Embedding` / `Bm25`)
 - **Memory categories**: `Core` (persistent knowledge), `Daily` (ephemeral), `Conversation` (context), `Custom(String)` (user-defined)
-- **Consolidation**: Heuristic two-phase extraction after each agent turn — creates timestamped Daily entries and promotes high-importance content (≥ 0.6) to Core memory
+- **Consolidation**: Heuristic two-phase extraction after each agent turn — creates timestamped Daily entries and promotes high-importance content (≥ 0.8) to Core memory
 - **Hygiene**: Cadence-gated pruning (12-hour cycle) of stale Conversation/Daily entries; Core memories are never pruned
 - **Snapshot**: Exports Core memories to `MEMORY_SNAPSHOT.md` with auto-hydration on cold boot if `brain.db` is missing
 - **Conflict detection**: Jaccard similarity on word overlap to find contradictory Core entries; marks older as `[SUPERSEDED by 'newer_key']`
@@ -383,4 +380,6 @@ Key features:
 | `clawseed-memory` | SQLite-backed memory + vector search | yes | no |
 | `clawseed-config` | TOML config schema and loading | yes | no |
 | `clawseed-gateway` | Axum HTTP/WS server + remote tool bridge | yes | yes |
-| `clawseed` | Binary (CLI) | — | — |
+| `clawseed` | Binary (CLI); depends on gateway/agent/config/api | yes | yes |
+
+> AI生成

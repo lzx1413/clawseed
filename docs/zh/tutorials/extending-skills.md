@@ -21,7 +21,8 @@ pub trait Tool: Send + Sync {
 
 ```rust
 use async_trait::async_trait;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
 use serde_json::{Value, json};
 
 pub struct CalculatorTool;
@@ -64,6 +65,7 @@ impl Tool for CalculatorTool {
                         success: false,
                         output: String::new(),
                         error: Some("Division by zero".into()),
+                        presentation: None,
                     });
                 }
                 a / b
@@ -73,6 +75,7 @@ impl Tool for CalculatorTool {
                     success: false,
                     output: String::new(),
                     error: Some(format!("Unknown function: {function}")),
+                    presentation: None,
                 });
             }
         };
@@ -81,6 +84,7 @@ impl Tool for CalculatorTool {
             success: true,
             output: result.to_string(),
             error: None,
+            presentation: None,
         })
     }
 }
@@ -98,7 +102,10 @@ impl Tool for CalculatorTool {
 
 ```rust
 use std::path::Path;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use async_trait::async_trait;
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
+use serde_json::{Value, json};
 
 pub struct FileReadTool;
 
@@ -128,6 +135,7 @@ impl Tool for FileReadTool {
                     success: false,
                     output: String::new(),
                     error: Some(format!("Cannot resolve path: {e}")),
+                    presentation: None,
                 });
             }
         };
@@ -140,11 +148,12 @@ impl Tool for FileReadTool {
                 success: false,
                 output: String::new(),
                 error: Some(format!("Path '{}' is outside workspace", path)),
+                presentation: None,
             });
         }
 
         let content = std::fs::read_to_string(&canonical)?;
-        Ok(ToolResult { success: true, output: content, error: None })
+        Ok(ToolResult { success: true, output: content, error: None, presentation: None })
     }
 }
 ```
@@ -160,8 +169,12 @@ impl Tool for FileReadTool {
 需要运行时依赖（Memory、Provider 等）的工具通过构造函数注入获取：
 
 ```rust
-use clawseed_api::{Tool, ToolResult, ToolContext};
-use clawseed_api::memory_traits::Memory;
+use std::sync::Arc;
+use async_trait::async_trait;
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
+use clawseed_api::memory_traits::{Memory, MemoryCategory};
+use serde_json::{Value, json};
 
 pub struct MyMemoryTool {
     memory: Arc<dyn Memory>,
@@ -199,6 +212,7 @@ impl Tool for MyMemoryTool {
             success: true,
             output: format!("已存储 '{}'", key),
             error: None,
+            presentation: None,
         })
     }
 }
@@ -216,7 +230,8 @@ impl Tool for MyMemoryTool {
 ```rust
 use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
-use clawseed_api::{Tool, ToolResult, ToolContext};
+use clawseed_api::tool::{Tool, ToolResult};
+use clawseed_api::tool_context::ToolContext;
 use serde_json::{Value, json};
 
 pub struct CounterTool {
@@ -250,15 +265,16 @@ impl Tool for CounterTool {
         match action {
             "increment" => {
                 *count += 1;
-                Ok(ToolResult { success: true, output: count.to_string(), error: None })
+                Ok(ToolResult { success: true, output: count.to_string(), error: None, presentation: None })
             }
             "read" => {
-                Ok(ToolResult { success: true, output: count.to_string(), error: None })
+                Ok(ToolResult { success: true, output: count.to_string(), error: None, presentation: None })
             }
             _ => Ok(ToolResult {
                 success: false,
                 output: String::new(),
                 error: Some(format!("Unknown action: {action}")),
+                presentation: None,
             }),
         }
     }
@@ -270,7 +286,11 @@ impl Tool for CounterTool {
 在 `clawseed-tools/src/registry.rs` 的 `all_tools()` 函数中注册新工具：
 
 ```rust
-pub fn all_tools(workspace_dir: PathBuf, config: &Config) -> Vec<Box<dyn Tool>> {
+pub fn all_tools(
+    workspace_dir: PathBuf,
+    config: &Config,
+    memory: Arc<dyn clawseed_api::memory_traits::Memory>,
+) -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
 
     // ... 现有工具 ...
@@ -305,26 +325,31 @@ max_items = 100
 Android 客户端通过 WebSocket 注册工具，无需修改服务端代码：
 
 ```kotlin
-val client = ClawseedClient(
-    gatewayUrl = "ws://localhost:3000/ws/chat",
-    tools = listOf(
-        ToolSpec(
-            "local_contacts",
-            "Query phone contacts",
-            contactsSchema  // JSONObject JSON Schema
-        ),
+// 创建会话并注册远程工具（网关默认端口 42617，SDK 自动推导 ws://…/ws/chat）
+// connect() 是 suspend 函数，需在协程中调用
+suspend fun setupContactsTool(): ClawSeedSession {
+    val session = ClawSeed.createSession(
+        ClawSeedConfig(gatewayUrl = "http://localhost:42617", authToken = null)
     )
-) { request ->
-    when (request.name) {
-        "local_contacts" -> ToolCallResult.Success(queryContacts(request.args))
-        else -> ToolCallResult.Failure("unknown tool")
+
+    // register 的 String 重载接受 JSON Schema 字符串；
+    // ToolSpec.parameters 本身是 JsonObject
+    session.tools.register(
+        name = "local_contacts",
+        description = "Query phone contacts",
+        parameters = """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""",
+    ) { args ->
+        ToolResult.Success(queryContacts(args))
     }
+
+    // 连接后 SDK 自动发送 register_tools，无需手写 WebSocket 协议
+    session.connect()
+    return session
 }
-client.connect()
 ```
 
 远程工具的限制：
-- 不使用 `ToolContext`（无法访问服务端记忆、安全策略等）
+- 客户端 handler 无法访问服务端记忆、安全策略等；网关侧仅使用 `ToolContext.user_context()` 获取会话身份，用于媒体资产落库
 - 执行超时 30 秒
 - 结果通过 WebSocket 传输
 
@@ -338,3 +363,5 @@ client.connect()
 6. **幂等设计**：工具应尽量幂等，避免副作用
 7. **错误封装**：所有错误通过 `ToolResult::error` 返回，不要 panic
 8. **异步优先**：IO 操作使用 `tokio::fs` 等异步 API
+
+> AI生成

@@ -18,6 +18,8 @@ tests/
 └── agent_system.rs       # 系统级测试
 ```
 
+共享设施只在集成测试内部可用：在测试文件顶部声明 `mod common;`，再通过 `use common::…` 引用（见 `tests/agent_integration.rs`）。它们不是 `clawseed_agent` 的公开模块，`clawseed_agent::tests::…` 路径不存在。
+
 ## Mock Provider
 
 ### MockProvider — 脚本化响应
@@ -25,8 +27,12 @@ tests/
 按 FIFO 顺序返回预定义的响应：
 
 ```rust
-use clawseed_agent::tests::common::mock_provider::{MockProvider, text_response, tool_response};
-use clawseed_api::{ChatResponse, ToolCall};
+// 集成测试文件（tests/xxx.rs）顶部
+mod common;
+
+use common::mock_provider::MockProvider;
+use common::helpers::{text_response, tool_response};
+use clawseed_api::provider::{ChatResponse, ToolCall};
 
 // 创建返回一系列响应的 Mock Provider
 let provider = Box::new(MockProvider::new(vec![
@@ -46,13 +52,11 @@ let provider = Box::new(MockProvider::new(vec![
 除了返回脚本化响应，还记录所有收到的请求，用于断言：
 
 ```rust
-use clawseed_agent::tests::common::mock_provider::RecordingProvider;
+use common::mock_provider::RecordingProvider;
 
-let recorded = Arc::new(Mutex::new(Vec::new()));
-let provider = Box::new(RecordingProvider::new(
-    vec![text_response("Hello")],
-    recorded.clone(),
-));
+// new 返回 (provider, 记录句柄)；句柄记录每次请求的消息列表 Vec<ChatMessage>
+let (provider, recorded) = RecordingProvider::new(vec![text_response("Hello")]);
+let provider = Box::new(provider);
 
 // ... 执行测试 ...
 
@@ -62,6 +66,8 @@ assert_eq!(requests.len(), 1);
 ```
 
 ### 辅助函数
+
+位于 `tests/common/helpers.rs`：
 
 ```rust
 // 创建纯文本响应
@@ -86,7 +92,7 @@ impl Tool for EchoTool {
     fn parameters_schema(&self) -> Value { json!({ "type": "object", "properties": { "message": { "type": "string" } } }) }
     async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
-        Ok(ToolResult { success: true, output: msg.to_string(), error: None })
+        Ok(ToolResult { success: true, output: msg.to_string(), error: None, presentation: None })
     }
 }
 ```
@@ -132,7 +138,7 @@ pub struct FailingTool;
 impl Tool for FailingTool {
     fn name(&self) -> &str { "failing" }
     async fn execute(&self, _args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
-        Ok(ToolResult { success: false, output: String::new(), error: Some("Intentional failure".into()) })
+        Ok(ToolResult { success: false, output: String::new(), error: Some("Intentional failure".into()), presentation: None })
     }
 }
 ```
@@ -142,7 +148,7 @@ impl Tool for FailingTool {
 ### 基本构建
 
 ```rust
-use clawseed_agent::tests::common::helpers::build_agent;
+use common::helpers::build_agent;
 
 let agent = build_agent(provider, vec![Box::new(EchoTool)]);
 ```
@@ -152,7 +158,7 @@ let agent = build_agent(provider, vec![Box::new(EchoTool)]);
 ### 带 SQLite 记忆
 
 ```rust
-use clawseed_agent::tests::common::helpers::build_agent_with_sqlite_memory;
+use common::helpers::build_agent_with_sqlite_memory;
 
 let temp_dir = tempfile::tempdir().unwrap();
 let agent = build_agent_with_sqlite_memory(provider, vec![Box::new(EchoTool)], temp_dir.path());
@@ -192,7 +198,7 @@ async fn test_single_tool_call() {
         text_response("Echo: hello"),
     ]));
 
-    let agent = build_agent(provider, vec![Box::new(EchoTool)]);
+    let mut agent = build_agent(provider, vec![Box::new(EchoTool)]);
     let response = agent.turn("run echo with hello").await.unwrap();
 
     assert!(response.contains("Echo: hello"));
@@ -213,7 +219,7 @@ async fn test_multiple_tool_calls() {
         text_response("Done"),
     ]));
 
-    let agent = build_agent(provider, vec![Box::new(CountingTool::new(count.clone()))]);
+    let mut agent = build_agent(provider, vec![Box::new(CountingTool::new(count.clone()))]);
     agent.turn("run counter twice").await.unwrap();
 
     assert_eq!(*count.lock().unwrap(), 2);
@@ -234,7 +240,7 @@ async fn test_tool_failure_handling() {
         text_response("Tool failed, but I recovered"),
     ]));
 
-    let agent = build_agent(provider, vec![Box::new(FailingTool)]);
+    let mut agent = build_agent(provider, vec![Box::new(FailingTool)]);
     let response = agent.turn("run failing tool").await.unwrap();
 
     assert!(response.contains("recovered"));
@@ -258,8 +264,17 @@ async fn test_hook_cancels_tool() {
     let mut hook_runner = HookRunner::new();
     hook_runner.register(Box::new(CancelEchoHook)); // 取消 echo 工具的 Hook
 
-    let mut agent = build_agent(provider, vec![Box::new(EchoTool)]);
-    agent.set_hook_runner(hook_runner);
+    // hook_runner 只能在构建期注入，不存在 set_hook_runner 方法
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .tools(vec![Box::new(EchoTool)])
+        .memory(Arc::new(NoneMemory))
+        .observer(Arc::new(NoopObserver))
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::env::temp_dir())
+        .hook_runner(Some(Arc::new(hook_runner)))
+        .build()
+        .unwrap();
 
     let response = agent.turn("run echo").await.unwrap();
     assert!(response.contains("cancelled"));
@@ -281,7 +296,7 @@ async fn test_memory_store_and_recall() {
         text_response("Stored"),
     ]));
 
-    let agent = build_agent_with_sqlite_memory(provider, memory_tools(), temp_dir.path());
+    let mut agent = build_agent_with_sqlite_memory(provider, memory_tools(), temp_dir.path());
     let response = agent.turn("store a memory").await.unwrap();
 
     assert!(response.contains("Stored"));
@@ -394,8 +409,10 @@ lto = "thin"
 codegen-units = 16
 ```
 
-CI 中建议使用：
+CI 的构建阶段使用该 profile（`cargo build --profile ci --locked`）；测试阶段则通过 nextest 运行全工作区测试：
 
 ```bash
-cargo test --profile ci
+cargo nextest run --locked --workspace
 ```
+
+> AI生成

@@ -36,7 +36,7 @@ ClawSeed 与 Anthropic 的多轮对话**缓存命中率约为 0%**，原因是�
 [2024-06-14 15:42:00 CST] 今天天气怎么样？
 ```
 
-Gateway 和 CLI 都在发送给 agent 之前为每条用户消息添加 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀。这保持了时间上下文可用，而无需将其注入系统提示词。
+该前缀在 Agent turn 内部添加（`crates/clawseed-agent/src/agent/turn.rs` 的 `prepare_turn()`）：每条用户消息写入历史前被富化为 `[YYYY-MM-DD HH:MM:SS TZ] 消息内容`。Gateway 和 CLI 本身不做时间前缀处理。这保持了时间上下文可用，而无需将其注入系统提示词。
 
 **收益**：
 - 整个系统消息在所有轮次中字节完全一致 → 100% 稳定前缀
@@ -179,6 +179,8 @@ Anthropic 限制每个请求最多 4 个断点。Phase 2 不增加断点数量�
 2. `cargo test -p clawseed-api` — ChatMessage serde 往返、system_partitioned
 3. `cargo test -p clawseed-providers` — Anthropic/Bedrock 分区转换、DeepSeekAnthropicFactory
 4. `cargo build` — 整个工作空间编译
-5. `./tools/ci_local.sh` — fmt/clippy/test 通过
+5. `./tools/ci-local.sh` — fmt/clippy/test 通过
 6. 手动：`clawseed chat` 对 Anthropic，2 轮 → 第 2 轮 `cache_read_input_tokens > 0`
 7. 手动：`clawseed chat` 对 DeepSeek-anthropic → `cache_read_input_tokens > 0`
+
+> AI生成

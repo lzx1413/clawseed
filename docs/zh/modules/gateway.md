@@ -17,7 +17,7 @@
 │        │               │                         │
 │  ┌─────┴───────────────┴──────────────────────┐ │
 │  │           中间件层                           │ │
-│  │  CORS · 请求体限制(64KB) · 超时(30s)       │ │
+│  │  CORS · 请求体限制(64KB) · 超时(300s)      │ │
 │  │  追踪 · 速率限制 · 认证                     │ │
 │  └─────────────────────────────────────────────┘ │
 │                                                   │
@@ -40,7 +40,7 @@
 
 主要通信通道，支持以下消息类型：
 
-每个 WebSocket 连接通过 `Agent::from_config_with_shared_components()` 创建独立的 Agent 实例，复用 `AppState` 中的共享 provider、memory、observer、model、temperature 和 BuiltIn 工具实例。每连接组件（hooks、dispatcher、skill index）仍独立创建；BuiltIn 工具通过 `register_all_arc()` 注册共享的 `Arc<dyn Tool>` 实例。运行时初始化链路详见[架构概览](../architecture.md)。
+每个 WebSocket 连接通过 `Agent::from_config_with_shared_components_and_sources()` 创建独立的 Agent 实例，复用 `AppState` 中的共享 provider、memory、observer、model、temperature 和 BuiltIn 工具实例，并保留每个工具的来源元数据（`SharedToolBundle`）。每连接组件（hooks、dispatcher、skill index）仍独立创建；BuiltIn 工具通过 `register_all_arc()` 注册共享的 `Arc<dyn Tool>` 实例。运行时初始化链路详见[架构概览](../architecture.md)。
 
 **客户端 → 服务器**：
 - `{"type": "message", "content": "..."}` — 发送聊天消息
@@ -90,6 +90,7 @@
 - `GET /api/memory` — 列出记忆
 - `POST /api/memory` — 存储新记忆
 - `DELETE /api/memory/{key}` — 删除记忆
+- `POST /api/memory/organize` — 对已持久化记忆执行本地维护（organize）
 
 #### 用户画像
 - `GET /api/users/me/profile` — 获取当前已认证本地用户的画像
@@ -116,6 +117,15 @@
 显式设置并恢复为生效状态。
 导入条目的来源统一标记为 `imported`，并保留置信度、状态、证据会话和过期时间元数据。
 
+#### 知识图谱
+- `POST /api/users/me/knowledge` — 手动捕获实体和证据
+- `POST /api/users/me/knowledge/search` — 检索实体
+- `POST /api/users/me/knowledge/relate` — 关联实体
+- `GET /api/users/me/knowledge/stats` — 统计可见图谱
+- `GET /api/users/me/knowledge/entities/{entity_id}/relations` — 展开实体的一跳关系
+- `GET /api/users/me/knowledge/evidence/{evidence_id}` — 读取单条证据
+- `GET /api/users/me/knowledge/outbox` — outbox 记录统计
+
 #### 定时任务
 - `GET /api/cron` — 列出任务
 - `POST /api/cron` — 添加任务
@@ -131,6 +141,10 @@
 - `GET /api/config` — 获取 TOML 配置
 - `PUT /api/config` — 更新配置（返回警告：provider/model/memory 变更需要重启网关）
 - `GET /api/provider/models` — 通过网关代理获取可用模型列表
+- `GET /api/personas` — 列出分身（命名 Agent 克隆）
+- `GET /api/personas/{name}` — 读取单个分身
+- `PUT /api/personas/{name}` — 创建或更新分身（保留已有 API 密钥）
+- `DELETE /api/personas/{name}` — 删除分身
 
 #### Webhook
 - `POST /webhook` — Webhook 接收（消息持久化到会话存储，返回 session_id）
@@ -182,8 +196,8 @@ impl Tool for RemoteTool {
 | 常量 | 值 | 说明 |
 |------|-----|------|
 | `MAX_BODY_SIZE` | 64KB | 请求体大小限制 |
-| `REQUEST_TIMEOUT_SECS` | 30 | 请求超时（可通过 `CLAWSEED_GATEWAY_TIMEOUT_SECS` 环境变量覆盖；Android 默认：300s） |
-| `REMOTE_TOOL_TIMEOUT` | 30s | 远程工具执行超时 |
+| `REQUEST_TIMEOUT_SECS` | 30 | 请求超时常量（`gateway_request_timeout_secs()` 的兜底值）。路由超时层按 `CLAWSEED_GATEWAY_TIMEOUT_SECS` 环境变量 > `[gateway] timeout_secs` 配置解析；配置默认 300s，全平台生效 |
+| `REMOTE_TOOL_TIMEOUT_SECS` | 30s | 远程工具执行超时 |
 
 ## 图片附件协议
 
@@ -199,3 +213,5 @@ impl Tool for RemoteTool {
 元数据位于 `gateway/sessions.db`，持久图片位于 `gateway/images`。未发送附件 24 小时后可回收，后台每 5 分钟及上传、删除会话时触发清理；仍被消息引用的文件不会被清理。附件失效明确报错。`image_context` WebSocket 事件通过 `omitted_ids` 通知本轮预算排除的历史图片，历史预览仍可读取。
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](../android-file-attachments.md)。
+
+> AI生成

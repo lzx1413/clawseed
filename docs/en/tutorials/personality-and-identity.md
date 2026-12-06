@@ -7,7 +7,7 @@ ClawSeed supports a dual-format identity system that lets you customize the agen
 - **OpenClaw** (default) — Markdown files placed in the workspace directory
 - **AIEOS** — Structured JSON identity following the AI Entity Object Specification v1.1
 
-Both formats are loaded at prompt-build time and injected into the system prompt via the modular `SystemPromptBuilder` pipeline.
+Identity sources are loaded at prompt-build time and injected into the system prompt via the modular `SystemPromptBuilder` pipeline. The sources are **mutually exclusive** — exactly one is picked by priority (see "Source Priority" below).
 
 ## OpenClaw Mode (Markdown Files)
 
@@ -186,9 +186,16 @@ The AIEOS loader handles multiple JSON shapes:
 
 Both shapes are normalized to the same internal representation. Missing or empty sections are gracefully skipped.
 
-## Dual Mode
+## Source Priority (Mutually Exclusive)
 
-When AIEOS is configured, the agent loads **both** the AIEOS identity and any markdown personality files that exist. The AIEOS identity appears first in the prompt, followed by any OpenClaw markdown content. This allows you to use AIEOS for structured identity while still adding freeform instructions via markdown files.
+Identity sources are **mutually exclusive** — `IdentitySection` picks exactly one source by priority and never stacks them (source comment: "mutually exclusive — pick one, do not stack"):
+
+1. **AIEOS configured and rendered successfully** → use the AIEOS identity only; markdown personality files are not loaded
+2. **`identity.personality_dir` set** → load openclaw personality files from that subdirectory (relative to the workspace)
+3. **`agent.system_prompt` override set** → use that string directly as the soul
+4. **None of the above** → load openclaw personality files from the workspace root (global default)
+
+If a higher-priority source is configured but renders empty (e.g., the AIEOS render result is empty, or `personality_dir` contains no usable files), the next priority is tried.
 
 ## Prompt Pipeline Architecture
 
@@ -196,18 +203,26 @@ The identity system integrates with the modular `SystemPromptBuilder`:
 
 ```
 SystemPromptBuilder
-  ├── DateTimeSection       — Current date and time
-  ├── IdentitySection       — AIEOS + personality markdown files
+  ├── IdentitySection       — Identity (AIEOS / personality_dir / system_prompt / workspace files — mutually exclusive, pick one)
+  ├── PlatformSection       — Platform environment (OS/arch; available commands on Android)
   ├── WorkspaceSection      — Working directory path
   ├── ToolsSection          — Available tool descriptions
+  ├── MemorySection         — Long-term memory usage guidance
   ├── SafetySection         — Safety rules (autonomy-level-aware)
-  └── ToolHonestySection    — Tool honesty constraints
+  ├── ToolHonestySection    — Tool honesty constraints
+  ├── SkillsIndexSection    — Skills index
+  ├── UserProfileSection    — User profile (authoritative current state of identity/preferences/goals)
+  ├── StableMemorySection   — Lookup keys for stable core memories
+  └── ActiveSkillsSection   — Currently active skills
 ```
 
-The `IdentitySection` is a `PromptSection` implementation that:
-1. Checks if AIEOS is configured → loads and renders the AIEOS identity
-2. Loads personality files from the workspace directory
-3. Appends both to the prompt
+> `DateTimeSection` has been removed: the current time is now prefixed to each user message as `[YYYY-MM-DD HH:MM:SS TZ]`, keeping the system prompt 100% stable for provider prefix caching.
+
+The `IdentitySection` is a `PromptSection` implementation that picks a single identity source by the priority above (mutually exclusive, never stacked):
+1. AIEOS configured and rendered successfully → return the AIEOS identity only
+2. Otherwise `personality_dir` set with non-empty files → return that subdirectory's personality files
+3. Otherwise a non-empty `system_prompt` override → return that string
+4. Otherwise → load personality files from the workspace root
 
 Custom prompt sections can be added via `SystemPromptBuilder::add_section()`.
 
@@ -227,6 +242,11 @@ aieos_path = "identity.json"
 [identity]
 format = "aieos"
 aieos_inline = '{"identity":{"names":{"first":"Nova"}}}'
+
+# OpenClaw mode, loading personality files from a subdirectory (relative to workspace)
+[identity]
+format = "openclaw"
+personality_dir = "personas/nova"
 ```
 
 ### Config Struct
@@ -236,6 +256,7 @@ pub struct IdentityConfig {
     pub format: String,             // "openclaw" (default) or "aieos"
     pub aieos_path: Option<String>, // Path to AIEOS JSON file
     pub aieos_inline: Option<String>, // Inline AIEOS JSON string
+    pub personality_dir: Option<String>, // Subdirectory (relative to workspace_dir) for openclaw personality files; None = workspace root
 }
 ```
 
@@ -267,3 +288,5 @@ pub struct IdentityConfig {
 | `crates/clawseed-agent/src/prompt.rs` | System prompt builder with `IdentitySection` |
 | `crates/clawseed-config/src/schema/mod.rs` | `IdentityConfig` struct definition |
 | `crates/clawseed-config/src/lib.rs` | First-run `SOUL.md` seeding logic |
+
+> AI生成

@@ -34,6 +34,8 @@ pub enum HookResult {
 }
 ```
 
+Note: `clawseed_api::provider` also defines a `ToolCall` with the same name (its `arguments` is a JSON string), used for tool calls in LLM responses. The Hook pipeline uses `hook::ToolCall` (`arguments` is `serde_json::Value`) — they are different types.
+
 ## Hook Execution Flow
 
 ```
@@ -58,7 +60,7 @@ Hook 1: after_tool_call()   → Continue ──→ Hook 2: after_tool_call()   �
 Log all tool calls:
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use log::info;
 
 pub struct AuditHook;
@@ -86,7 +88,7 @@ impl Hook for AuditHook {
 Require approval for dangerous operations:
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use std::collections::HashSet;
 
 pub struct ApprovalHook {
@@ -129,7 +131,7 @@ impl Hook for ApprovalHook {
 Modify arguments before tool execution:
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use serde_json::Value;
 
 pub struct PathPrefixHook {
@@ -170,7 +172,7 @@ impl Hook for PathPrefixHook {
 Limit tool call frequency:
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -218,7 +220,7 @@ impl Hook for RateLimitHook {
 Detect sensitive information in tool output:
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use regex::Regex;
 
 pub struct RedactionHook {
@@ -262,7 +264,7 @@ impl Hook for RedactionHook {
 Hooks are registered during Agent construction:
 
 ```rust
-use clawseed_agent::Agent;
+use clawseed_agent::agent::Agent;
 use clawseed_agent::hooks::HookRunner;
 
 let mut hook_runner = HookRunner::new();
@@ -289,10 +291,6 @@ enabled = true
 
 [[hooks.chain]]
 type = "security_policy"
-
-[[hooks.chain]]
-type = "audit_log"
-config = { level = "info" }
 ```
 
 This relies on the `HookFactory` trait and `HookFactoryRegistry`:
@@ -310,6 +308,8 @@ pub struct HookFactoryRegistry {
 
 `Agent::from_config()` iterates over `hooks.chain` during construction, using registered factories to create Hook instances and add them to the pipeline.
 
+**The only built-in factory is currently `SecurityPolicyHookFactory`** (`hook_type = "security_policy"`). Declaring any other type (e.g., `"audit_log"`) logs `Unknown hook type in config, skipping` during `from_config()` construction and is skipped — it **does not take effect**. Such hooks must be registered in code via `HookRunner` (see "Registering Hooks" above).
+
 ## Hooks vs. SecurityPolicy
 
 `SecurityPolicy` intercepts all tool calls by implementing the `Hook` trait directly, rather than being injected as a Capability:
@@ -318,8 +318,8 @@ pub struct HookFactoryRegistry {
 |-------|----------|
 | Autonomy level (ReadOnly blocks all writes) | `before_tool_call()` |
 | Rate limiting (`max_actions_per_hour`) | `before_tool_call()` |
-| Command allowlists (shell/exec tools) | `before_tool_call()` |
-| Path guards (`/etc/passwd`, etc.) | `before_tool_call()` |
+| Command allowlists (shell / exec / background_run / linux_exec) | `before_tool_call()` |
+| Path guards (`/etc/passwd`, etc.; same four command entry points) | `before_tool_call()` |
 | Action counting | `after_tool_call()` |
 
 ```rust
@@ -331,14 +331,18 @@ impl Hook for SecurityPolicy {
         if self.is_rate_limited() {
             return HookResult::Cancel("Action rate limit exceeded".into());
         }
-        if call.name == "shell" || call.name == "exec" {
-            if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
-                if let Some(forbidden) = self.forbidden_path_argument(cmd) {
-                    return HookResult::Cancel(format!("Forbidden path: {forbidden}"));
-                }
-                if !self.is_command_allowed(cmd) {
-                    return HookResult::Cancel(format!("Command not allowed: {cmd}"));
-                }
+        // All shell execution entry points share the same command policy
+        if (call.name == "shell"
+            || call.name == "exec"
+            || call.name == "background_run"
+            || call.name == "linux_exec")
+            && let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str())
+        {
+            if let Some(forbidden) = self.forbidden_path_argument(cmd) {
+                return HookResult::Cancel(format!("Forbidden path in command: {forbidden}"));
+            }
+            if !self.is_command_allowed(cmd) {
+                return HookResult::Cancel(format!("Command not allowed by policy: {cmd}"));
             }
         }
         HookResult::Continue
@@ -370,3 +374,5 @@ In `from_config()`, SecurityPolicy is always auto-registered as the first hook i
 4. **Use after_tool_call for auditing**: Record execution results with after, not before
 5. **Register security hooks first**: Ensure security-related hooks execute first
 6. **Keep after_tool_call as Continue**: Unless you have a specific need, after hooks should always return Continue
+
+> AI生成

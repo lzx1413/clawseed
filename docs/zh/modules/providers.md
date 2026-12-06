@@ -73,9 +73,10 @@ pub struct CompatibleProvider {
 }
 
 pub enum AuthStyle {
-    Bearer,       // Authorization: Bearer <key>
-    XApiKey,      // x-api-key: <key>
-    None,         // 无认证（如 Ollama）
+    Bearer,          // Authorization: Bearer <key>
+    XApiKey,         // x-api-key: <key>（部分中国区提供商使用）
+    Custom(String),  // 自定义 header 名称
+    ZhipuJwt,        // 智谱/GLM JWT：凭证为 id.secret，每请求生成短时效 JWT（HMAC-SHA256，3.5 分钟过期）
 }
 ```
 
@@ -85,9 +86,12 @@ pub enum AuthStyle {
 
 ```rust
 pub struct ReliableProvider {
-    primary: Box<dyn Provider>,
-    fallback: Option<Box<dyn Provider>>,
-    max_retries: usize,
+    providers: Vec<(String, Box<dyn Provider>)>,
+    max_retries: u32,
+    base_backoff_ms: u64,
+    api_keys: Vec<String>,
+    key_index: AtomicUsize,
+    model_fallbacks: HashMap<String, Vec<String>>,
 }
 ```
 
@@ -155,7 +159,7 @@ pub fn create_resilient_provider_with_registry(
 | `options.rs` | 提供者运行时选项 |
 | `auth/` | OAuth 和凭证处理 |
 | `aliases.rs` | 提供者名称别名 |
-| `models_dev.rs` | 开发用模型定义 |
+| `models_dev.rs` | models.dev 目录 stub，返回空列表 |
 
 ## 令牌用量
 
@@ -210,3 +214,5 @@ provider_backoff_ms = 500
 `/api/status.image_attachments.model_support` 区分 `supported`、`unsupported` 和
 `unknown`。会话握手返回当前分身的实际能力；状态接口的
 `image_attachments.supported` 仍表示图片存储能力。
+
+> AI生成

@@ -61,16 +61,18 @@ Tool Protocol（CETP）暴露自身能力；ClawSeed 发现这些工具后，将
 ## 架构
 
 ```
-clawseed-api (traits only, no impls)
-  ← clawseed-agent (orchestration + runtime assembly)
-    ← clawseed-tools (25+ built-in tools)
-    ← clawseed-providers (LLM backends)
-    ← clawseed-memory (SQLite + vector/keyword search)
-      ← clawseed-gateway (Axum HTTP/WS server, remote tool bridge)
+clawseed-api (traits only, no impls) — depended on by every crate
   ← clawseed-config (TOML config)
-  ← clawseed (CLI binary)
+  ← clawseed-providers (LLM backends; also depends on config)
+  ← clawseed-memory (SQLite + vector/keyword search; also depends on config)
+  ← clawseed-tools (25+ built-in tools; also depends on config + memory)
+  ← clawseed-agent (orchestration + runtime assembly; depends on config/providers/memory/tools)
+    ← clawseed-gateway (Axum HTTP/WS server, remote tool bridge; depends on all six crates)
+      ← clawseed (CLI binary; also depends on agent/config/api)
 
 clients/android (Kotlin/Compose demo app)
 ```
 
 - [Android 离线 Linux、Node.js 和 Python](android-linux-runtime.md)
+
+> AI生成

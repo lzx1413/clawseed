@@ -73,21 +73,18 @@ ClawSeed 的方式：**运行时提供稳定的 trait crate，应用自己组装
 ```
 clawseed-api（零依赖，仅 trait 定义）
     ↑
-    ├← clawseed-tools      （工具实现）
-    ├← clawseed-memory      （存储后端）
-    ├← clawseed-providers   （LLM 提供商）
-    └← clawseed-agent       （Agent 核心 + 运行时装配）
-            ↑
-            └← clawseed-config  （配置加载）
-                    ↑
-                    └← clawseed-gateway（HTTP/WS 服务器 + 远程工具桥接）
-                            ↑
-                            └← clawseed（二进制入口）
+    ├← clawseed-config      （配置加载）
+    ├← clawseed-providers   （LLM 提供商；另依赖 config）
+    ├← clawseed-memory      （存储后端；另依赖 config）
+    ├← clawseed-tools       （工具实现；另依赖 config、memory）
+    ├← clawseed-agent       （Agent 核心 + 运行时装配；依赖 config/providers/memory/tools）
+    ├← clawseed-gateway     （HTTP/WS 服务器 + 远程工具桥接；依赖上述全部六个 crate）
+    └← clawseed             （二进制入口；依赖 gateway/agent/config/api）
 ```
 
 **关键规则**：`clawseed-api` 是唯一被广泛依赖的 crate，且它自身不依赖任何其他 crate。核心永远不导入扩展。
 
-> **注意：** 上图箭头表示 crate 级别的导入方向。运行时，`Agent::from_config_with_registry()` 直接从各自 crate 实例化 provider、memory 和 tools——agent crate 不只是纯编排层，还承担运行时装配职责。
+> **注意：** 上图箭头表示 crate 级别的导入方向。运行时，`Agent::from_config_with_registry()` 直接从各自 crate 实例化 provider、memory 和 tools——agent crate 不只是纯编排层，还承担运行时装配职责。网关使用 `Agent::from_config_with_shared_components()` 在各连接间复用共享的 `AppState` 组件（provider、memory、observer），而不是每连接新建。
 
 ## 核心抽象
 
@@ -121,7 +118,9 @@ Linux Runtime 和 CETP 将变化快、依赖复杂或属于其他应用的能力
 
 ## Agent 装配与循环
 
-`Agent::from_config_with_registry()` 是主要构造函数。它执行运行时装配——直接实例化 provider（通过 `ProviderFactoryRegistry`）、memory（通过 `clawseed_memory::create_memory()`）和 tools（通过 `clawseed_tools::registry::all_tools()`），然后根据 `provider.supports_native_tools()` 选择调度器。tools 依赖 memory 先构造完成；调度器依赖 provider 能力。所有组件最终传入 `Agent::builder()` 完成构建。
+`Agent::from_config_with_registry()` 是主要构造函数。它执行运行时装配——直接实例化 provider（通过 `ProviderFactoryRegistry`）、memory（通过 `clawseed_memory::create_memory_with_storage_and_routes()`）和 tools（通过 `clawseed_tools::registry::all_tools()`），然后根据 `provider.supports_native_tools()` 选择调度器。tools 依赖 memory 先构造完成；调度器依赖 provider 能力。所有组件最终传入 `Agent::builder()` 完成构建。
+
+`Agent::from_config_with_shared_components()` 是网关场景的构造函数。它从 `AppState` 接收预先构建的 `Arc<dyn Provider>`、`Arc<dyn Memory>`、`Arc<dyn Observer>`、模型名、温度与 `shared_builtin_tools: Arc<[Arc<dyn Tool>]>`——这些共享组件在所有 WebSocket/webhook 连接间复用。BuiltIn 工具不再按连接重复创建；共享的 `Arc<dyn Tool>` 实例通过 `register_all_arc()` 注册进每个 Agent 的连接级 `DefaultToolRegistry`。HookRunner 保持每连接独立（SecurityPolicy 速率限制和远程工具需要隔离）。provider 字段是 `Arc<dyn Provider>`（不是 `Box`）；`AgentBuilder.provider()` 内部做 `Box→Arc` 包装，`shared_provider()` 直接接受 `Arc`。网关的 WebSocket/webhook 连接实际调用保留工具来源元数据的 `from_config_with_shared_components_and_sources()` 变体。
 
 Agent 的核心是一个 turn 循环，每次用户消息触发一次：
 
@@ -220,7 +219,7 @@ let specs = registry.tool_specs();  // 带缓存的 ToolSpec 列表
 
 ## MCP 状态（已规划，尚未实现）
 
-`ToolSource::Mcp` 枚举变体和 `McpConfig` schema 已存在，`DefaultToolRegistry` 也支持按服务器过滤。然而，`crates/clawseed-agent/src/tools.rs` 中的所有 MCP 类型（`McpRegistry`、`DeferredMcpToolSet`、`McpToolWrapper`、`ToolSearchTool`）都是 **stub**——返回空集合或错误。没有 MCP 协议客户端库。Gateway 中的代码会调用 `McpRegistry::connect_all()`，但它立即返回而不建立连接。请勿将 MCP 视为可用能力。
+`ToolSource::Mcp` 枚举变体和 `McpConfig` schema 已存在，`DefaultToolRegistry` 也支持按服务器过滤。然而，`crates/clawseed-agent/src/tools.rs` 中的所有 MCP 类型（`McpRegistry`、`DeferredMcpToolSet`、`McpToolWrapper`、`ToolSearchTool`）都是 **stub**——返回空集合或错误。没有 MCP 协议客户端库。Gateway 中的代码会调用 `McpRegistry::connect_all()`，但该方法显式报错（`anyhow::bail!("MCP support is not implemented…")`）；Gateway 捕获该错误、记录日志并跳过 MCP 工具注册（非致命）。请勿将 MCP 视为可用能力。
 
 ## 运行时初始化链路
 
@@ -231,12 +230,15 @@ CLI (clawseed/src/main.rs)
   └→ Gateway: run_gateway() (clawseed-gateway/src/lib.rs)
        ├─ 创建 AppState，包含共享 provider、memory、observer、model、temperature、shared_builtin_tools、tool_registry
        └─ 每个 WebSocket 连接 (clawseed-gateway/src/ws.rs):
-            ├─ Agent::from_config_with_shared_components() — 复用共享组件
+            ├─ Agent::from_config_with_shared_components_and_sources() — 复用共享组件
             │    ├─ 复用 state.provider、state.mem、state.observer、state.model、state.temperature、state.shared_builtin_tools
             │    ├─ 创建连接级 hooks、dispatcher、skill index；BuiltIn 工具使用共享 Arc 实例
             │    └─ Agent::builder().build() — 创建 Agent 本地 tool_registry（共享工具对象、连接级过滤）
             ├─ 远程工具：注册到共享注册表 + 注入 Agent
             └─ 消息循环：agent.chat() / agent.run()
+
+Webhook (clawseed-gateway/src/handlers.rs)
+  └→ Agent::from_config_with_shared_components_and_sources() — 同一套共享组件，每请求独立 Agent
 
 Chat 模式 (clawseed/src/main.rs)
   └→ 直接 Agent::from_config() — 创建自己的 provider/memory，无网关层
@@ -280,7 +282,7 @@ Agent::from_config_with_registry(&config, Some(Arc::new(reg))).await?;
 
 每次 agent turn 都会向对话历史（`Vec<ChatMessage>`）追加消息，并在每次请求时发送给 LLM。无限增长的历史会导致 token 溢出和成本失控，因此 agent 会自动裁剪：
 
-- **`trim_history()`** — 当历史消息数超过 `max_history`（默认 50）时，删除最早的非 system 消息，始终保留位置 0 的 system prompt
+- **`trim_history()`** — 旧版按消息数裁剪。没有 `max_history` 配置字段；上限为 `max_tool_iterations * 4`（默认 25 × 4 = 100 条）。超过上限时删除最早的非 system 消息，始终保留 system 消息，并避免让历史开头留下孤立的工具结果。当 `context_compaction_enabled`（默认 true）且配置了 `context_compaction_trigger_tokens` 或 `context_window_tokens` 时，这条按条数裁剪的路径被整体跳过，历史规模改由 token-aware compaction 管理
 - **`truncate_tool_result()`** — 将过大的工具输出截断到 `max_chars`，保留头部（2/3）和尾部（1/3），中间插入 `[... N characters truncated ...]` 标记
 - **`estimate_history_tokens()`** — 粗略估算 token 数（每条消息 `content.len() / 4 + 4`），用于预算决策
 - **token-aware compaction（可选）** — 设置 `[agent]` 的 `context_compaction_enabled = true`，并配置 `context_window_tokens` 或 `context_compaction_trigger_tokens` 后，在达到阈值时把最早的对话按 chunk 做摘要，再保留最近消息原文。摘要以稳定的合成消息放在历史前缀中，避免每轮因为简单截断而让 provider cache 前缀整体失效。
@@ -351,7 +353,7 @@ System prompt（始终保留）
 核心特性：
 - **混合检索**：向量相似度（语义）与 BM25（关键词）加权融合，由 `SearchMode` 枚举控制（`Hybrid` / `Embedding` / `Bm25`）
 - **记忆分类**：`Core`（持久化知识）、`Daily`（临时信息）、`Conversation`（对话上下文）、`Custom(String)`（用户自定义）
-- **整合**：每次 agent turn 后的启发式两阶段提取——自动创建带时间戳的 Daily 条目，将高重要性内容（≥ 0.6）晋升为 Core 记忆
+- **整合**：每次 agent turn 后的启发式两阶段提取——自动创建带时间戳的 Daily 条目，将高重要性内容（≥ 0.8）晋升为 Core 记忆
 - **卫生**：基于节奏控制的定期清理（12 小时周期），修剪过期的 Conversation/Daily 条目；Core 记忆永不被修剪
 - **快照**：将 Core 记忆导出到 `MEMORY_SNAPSHOT.md`，冷启动时若 `brain.db` 缺失可自动水合恢复
 - **冲突检测**：基于词重叠的 Jaccard 相似度检测矛盾的 Core 条目，将较旧条目标记为 `[SUPERSEDED by 'newer_key']`
@@ -377,4 +379,6 @@ System prompt（始终保留）
 | `clawseed-memory` | SQLite 存储 + 向量搜索 | yes | no |
 | `clawseed-config` | TOML 配置加载 | yes | no |
 | `clawseed-gateway` | Axum HTTP/WS 服务器 + 远程工具桥 | yes | yes |
-| `clawseed` | 二进制（CLI） | — | — |
+| `clawseed` | 二进制（CLI）；依赖 gateway/agent/config/api | yes | yes |
+
+> AI生成

@@ -95,14 +95,19 @@ pub trait Memory: Send + Sync {
     async fn purge_namespace(&self, namespace: &str) -> Result<usize>;
     async fn purge_session(&self, session_id: &str) -> Result<usize>;
     async fn count(&self) -> Result<usize>;
-    async fn export(&self, filter: Option<MemoryExportFilter>) -> Result<Vec<MemoryEntry>>;
+    async fn export(&self, filter: &ExportFilter) -> Result<Vec<MemoryEntry>>;
     async fn health_check(&self) -> bool;
     // 默认实现：
     async fn top_core_memories(&self, limit: usize) -> Result<Vec<MemoryEntry>>;  // SqliteMemory 覆写
-    async fn reindex(&self) -> Result<usize>;
-    async fn backfill_embeddings(&self, batch_size: usize) -> Result<usize>;
+    async fn top_core_memories_scoped(&self, namespace: &str, limit: usize) -> Result<Vec<MemoryEntry>>;
+    fn semantic_search_status(&self) -> &'static str;  // 默认 "keyword"
+    async fn organize(&self) -> Result<MaintenanceStats>;  // 默认返回不支持错误
+    fn accessible_namespaces(&self) -> Vec<String>;  // 默认 vec!["default"]
+    async fn recall_scoped_with_embeddings(&self, query: MemoryQuery<'_>) -> Result<Vec<MemoryEntry>>;  // 默认委托 recall_scoped
 }
 ```
+
+`reindex()` 与 `backfill_embeddings(batch_size)` 不是 Memory trait 方法，而是 `SqliteMemory` 的固有方法（[sqlite.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-memory/src/sqlite.rs)）。
 
 ### sqlite.rs — SQLite 后端
 
@@ -166,7 +171,7 @@ pub trait Memory: Send + Sync {
 **嵌入提供者解析**（`resolve_embedding_provider`）：
 
 优先级顺序：
-1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding`（需 `local-embedding` feature）。模型文件缺失时自动从 HuggingFace 下载。
+1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding`（需 `local-embedding` feature）。模型文件缺失时，默认 INT8 `gte-multilingual-base` 自动从 ModelScope 下载；仅 FP32 `gte-multilingual-base-full` 变体走 HuggingFace。Android 上 Rust 侧不自动下载，而是报错引导在应用内“记忆管理”下载。
 2. `memory.embedding_provider = "openai" | "openrouter" | "custom:URL"` → `OpenAiEmbedding` 远程 API。默认模型：`text-embedding-3-small`，默认维度：1536。
 3. `providers.embedding_routes` 非空（旧版路径） → 从第一条路由创建 `OpenAiEmbedding`。
 4. 以上均无 → `NoopEmbedding`（纯关键词模式，向后兼容）。
@@ -254,7 +259,7 @@ pub struct CurateReport {
 Feature 门控模块（`local-embedding`），管理本地嵌入模型文件：
 
 - **模型目录**：`{workspace_dir}/models/{model_name}/`
-- **自动下载**：模型文件缺失时，从 HuggingFace 仓库下载
+- **自动下载**：模型文件缺失时，默认 INT8 `gte-multilingual-base` 从 ModelScope 下载；仅 FP32 `gte-multilingual-base-full` 变体从 HuggingFace 下载。Android 上不自动下载，而是报错引导在应用内“记忆管理”下载
 - **支持的模型**：`gte-multilingual-base`（INT8 量化，默认）、`gte-multilingual-base-full`（FP32）
 - **ONNX Runtime**：桌面端将 `libonnxruntime.so` 下载到模型目录并通过 `ort::util::preload_dylib()` 预加载。Android 端将 .so 打包在 `jniLibs/` 中，gateway 设置 `ORT_DYLIB_PATH` 环境变量。
 - **幂等性**：仅在文件缺失时下载；已存在时跳过
@@ -399,7 +404,7 @@ embedding_dims = 768                      # 向量维度（可选，local 自动
 embedding_cache_max = 10000               # 嵌入缓存大小（默认：10000）
 backfill_on_startup = false               # 启动时批量回填 NULL 嵌入（默认：false）
 auto_recall = true                        # 每轮自动召回相关记忆（默认：true）
-auto_recall_limit = 5                     # 每轮最大召回条目数（默认：5）
+auto_recall_limit = 3                     # 每轮最大召回条目数（默认：3）
 stable_memory_in_system_prompt = true     # 将 Core 记忆注入系统提示（默认：auto_recall 时 true）
 # 分类保留量守卫（默认：无守卫）
 # min_retention_floor = 50                # 全分类 floor
@@ -408,3 +413,5 @@ stable_memory_in_system_prompt = true     # 将 Core 记忆注入系统提示（
 ```
 
 **常驻记忆索引**：启用 `stable_memory_in_system_prompt` 时，系统只放排序后的 Core 查询键及历史记录说明，不再常驻完整事件正文。索引中的条目仍可在相关问题中召回。用户画像与记忆索引位于固定工具/安全/技能目录说明之后，减少变化对公共前缀的影响。历史对话中的正文不改写。
+
+> AI生成

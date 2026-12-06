@@ -34,6 +34,8 @@ pub enum HookResult {
 }
 ```
 
+注意：`clawseed_api::provider` 中也有一个同名 `ToolCall`（其 `arguments` 是 JSON 字符串），用于描述 LLM 响应中的工具调用；Hook 管线使用的是 `hook::ToolCall`（`arguments` 为 `serde_json::Value`），两者不是同一类型。
+
 ## Hook 执行流程
 
 ```
@@ -58,7 +60,7 @@ Hook 1: after_tool_call()   → Continue ──→ Hook 2: after_tool_call()   �
 记录所有工具调用的日志：
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use log::info;
 
 pub struct AuditHook;
@@ -86,7 +88,7 @@ impl Hook for AuditHook {
 对危险操作要求审批：
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use std::collections::HashSet;
 
 pub struct ApprovalHook {
@@ -129,7 +131,7 @@ impl Hook for ApprovalHook {
 在工具执行前修改参数：
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use serde_json::Value;
 
 pub struct PathPrefixHook {
@@ -170,7 +172,7 @@ impl Hook for PathPrefixHook {
 限制工具调用频率：
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -218,7 +220,7 @@ impl Hook for RateLimitHook {
 在工具输出中脱敏敏感信息：
 
 ```rust
-use clawseed_api::{Hook, HookResult, ToolCall, ToolExecutionResult};
+use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
 use regex::Regex;
 
 pub struct RedactionHook {
@@ -262,7 +264,7 @@ impl Hook for RedactionHook {
 Hook 在 Agent 构建时注册：
 
 ```rust
-use clawseed_agent::Agent;
+use clawseed_agent::agent::Agent;
 use clawseed_agent::hooks::HookRunner;
 
 let mut hook_runner = HookRunner::new();
@@ -289,10 +291,6 @@ enabled = true
 
 [[hooks.chain]]
 type = "security_policy"
-
-[[hooks.chain]]
-type = "audit_log"
-config = { level = "info" }
 ```
 
 这依赖 `HookFactory` trait 和 `HookFactoryRegistry`：
@@ -310,6 +308,8 @@ pub struct HookFactoryRegistry {
 
 `Agent::from_config()` 在构建时会遍历 `hooks.chain`，通过注册的工厂创建 Hook 实例并加入管线。
 
+**当前内置工厂仅有 `SecurityPolicyHookFactory`**（`hook_type = "security_policy"`）。声明其他类型（如 `"audit_log"`）会在 `from_config()` 构建时输出 `Unknown hook type in config, skipping` 警告并被跳过，**不会生效**。此类 Hook 需通过代码方式用 `HookRunner` 注册（见上文“注册 Hook”）。
+
 ## Hook 与 SecurityPolicy 的关系
 
 `SecurityPolicy` 通过实现 `Hook` trait 统一拦截所有工具调用，不再作为 Capability 注入：
@@ -318,8 +318,8 @@ pub struct HookFactoryRegistry {
 |--------|---------|
 | 自主等级（ReadOnly 阻止所有写操作） | `before_tool_call()` |
 | 速率限制（`max_actions_per_hour`） | `before_tool_call()` |
-| 命令白名单（shell/exec 工具） | `before_tool_call()` |
-| 路径守卫（`/etc/passwd` 等） | `before_tool_call()` |
+| 命令白名单（shell / exec / background_run / linux_exec） | `before_tool_call()` |
+| 路径守卫（`/etc/passwd` 等；同上四个命令入口） | `before_tool_call()` |
 | 操作计数 | `after_tool_call()` |
 
 ```rust
@@ -331,14 +331,18 @@ impl Hook for SecurityPolicy {
         if self.is_rate_limited() {
             return HookResult::Cancel("Action rate limit exceeded".into());
         }
-        if call.name == "shell" || call.name == "exec" {
-            if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
-                if let Some(forbidden) = self.forbidden_path_argument(cmd) {
-                    return HookResult::Cancel(format!("Forbidden path: {forbidden}"));
-                }
-                if !self.is_command_allowed(cmd) {
-                    return HookResult::Cancel(format!("Command not allowed: {cmd}"));
-                }
+        // 所有 shell 执行入口共享同一命令策略
+        if (call.name == "shell"
+            || call.name == "exec"
+            || call.name == "background_run"
+            || call.name == "linux_exec")
+            && let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str())
+        {
+            if let Some(forbidden) = self.forbidden_path_argument(cmd) {
+                return HookResult::Cancel(format!("Forbidden path in command: {forbidden}"));
+            }
+            if !self.is_command_allowed(cmd) {
+                return HookResult::Cancel(format!("Command not allowed by policy: {cmd}"));
             }
         }
         HookResult::Continue
@@ -370,3 +374,5 @@ impl Hook for SecurityPolicy {
 4. **审计用 after_tool_call**：记录执行结果时用 after 而非 before
 5. **安全 Hook 优先注册**：确保安全相关的 Hook 最先执行
 6. **after_tool_call 保持 Continue**：除非有特殊需求，after hook 总是返回 Continue
+
+> AI生成

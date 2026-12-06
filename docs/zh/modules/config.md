@@ -78,11 +78,13 @@ pub struct ProvidersConfig {
 }
 
 pub struct ModelProviderConfig {
+    pub vision: VisionMode,        // auto（默认）/ enabled / disabled
     pub api_key: Option<String>,
     pub name: Option<String>,
     pub base_url: Option<String>,
     pub api_path: Option<String>,
     pub model: Option<String>,
+    pub models: Vec<String>,       // 从提供商 /models 端点发现的模型缓存列表
     pub temperature: Option<f64>,
     pub timeout_secs: Option<u64>,
     pub extra_headers: HashMap<String, String>,
@@ -150,7 +152,11 @@ pub struct GatewayConfig {
 ```rust
 pub struct MemoryConfig {
     pub backend: String,           // "sqlite" / "none"
+    pub provider: Option<String>,  // 后台学习提供商；None 跟随当前对话提供商
+    pub model: Option<String>,     // 后台学习模型；None 使用当前对话模型
     pub auto_save: bool,
+    pub auto_organize: bool,       // 在 Gateway 内运行增量记忆维护（默认 false）
+    pub organize_interval_days: u8, // 维护间隔天数，1–7（默认 7）
     pub min_relevance_score: f64,
     pub response_cache_enabled: bool,
     pub response_cache_ttl_minutes: u64,
@@ -325,6 +331,7 @@ pub struct IdentityConfig {
     pub format: String,               // "openclaw"（默认）或 "aieos"
     pub aieos_path: Option<String>,   // AIEOS JSON 文件路径（相对于工作区）
     pub aieos_inline: Option<String>, // 内联 AIEOS JSON 字符串
+    pub personality_dir: Option<String>, // openclaw 人格文件目录（相对于工作区）；None 从工作区根目录加载，仅 format = "openclaw" 时生效
 }
 ```
 
@@ -334,3 +341,5 @@ OpenClaw 模式（默认）使用工作区目录中的 Markdown 文件（`SOUL.m
 
 - `secrets.rs` — 密钥加密/解密
 - 配置文件中的 API 密钥支持 `${ENV_VAR}` 语法引用环境变量，避免明文存储
+
+> AI生成

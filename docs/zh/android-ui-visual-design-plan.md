@@ -72,6 +72,8 @@ object ClawSeedShapes {
 }
 ```
 
+以上为早期设计草图：实际实现中 `ClawSeedColors` 对象已删除，颜色集中在 `ui/theme/AppColors.kt`；形状、间距、尺寸与阴影令牌位于 `ui/theme/DesignTokens.kt`。
+
 使用 4dp 间距基线，页面主要边距为 16dp，顶部胶囊和建议入口的间距为 12–16dp。输入栏外边距为水平 12–16dp、底部 12–16dp，单行输入栏高度为 56dp 左右，多行内容再向上扩展。主要操作使用 `Accent`，成功、警告、危险和等待状态分别使用 `Positive`、`Warning`、`Danger` 与图标和文字组合。
 
 这些颜色先映射到 Material 3 的 `ColorScheme`，再由组件读取语义角色。不要在页面中直接散落颜色值。Persona 自定义颜色继续保留，但必须经过现有的可读性处理，不能覆盖主要文字和错误状态颜色。
@@ -231,7 +233,7 @@ Ask User 保持原时间线位置，作为局部阻塞卡片。顶部显示“�
 
 顶部不使用一个承载所有操作的完整导航块。当前首页使用独立的浮动元素：
 
-- 侧边栏：独立圆形按钮，至少 52dp；
+- 侧边栏：独立圆形按钮，统一 48dp（`ClawSeedSizes.TouchTarget`）；
 - 会话标题：单独的半圆胶囊；短标题按文字宽度收缩，长标题使用最大宽度和省略号；
 - Persona：独立圆形按钮，只显示 Persona 图标；Persona 颜色作为整个按钮底色，图标接近填满按钮；
 - 新会话：独立圆形按钮，和侧边栏按钮使用相同尺寸、Surface、边框和阴影；
@@ -241,7 +243,7 @@ Ask User 保持原时间线位置，作为局部阻塞卡片。顶部显示“�
 
 ### 11.2 Surface、透明度和阴影
 
-Material `Surface` 的 `shadowElevation` 和 `Modifier.shadow` 的扩散结果不同。顶部浮动控件和输入栏统一使用 Material `Surface` 绘制阴影，默认 4dp；圆形按钮和标题胶囊使用同一套边框颜色和阴影参数。
+Material `Surface` 的 `shadowElevation` 和 `Modifier.shadow` 的扩散结果不同。当前实现统一使用 `Modifier.dropShadow` 绘制居中光晕，避免 elevation 阴影随屏幕位置偏移：顶部浮动控件使用 `ClawSeedShadows.FloatingControl`（半径 4dp、12% 黑），输入栏使用 `ClawSeedShadows.FloatingInput`（半径 2dp、8% 黑）；圆形按钮和标题胶囊通过 `ClawSeedFloatingSurface` 共用同一套形状与阴影参数。
 
 半透明只用于需要透出 Canvas 的标题胶囊、输入栏等 Elevated Surface。菜单和新会话按钮使用不透明 Surface，避免后方 backdrop 透过按钮形成内外两种颜色或多边形叠色。Persona 按钮使用单一 Persona 主色，不叠加白色内圆。
 
@@ -270,7 +272,7 @@ Material `Surface` 的 `shadowElevation` 和 `Modifier.shadow` 的扩散结果�
 
 已完成：
 
-- ClawSeed 颜色、形状和 `GlassSurface` 基础令牌；
+- 颜色（`ui/theme/AppColors.kt`）、形状、间距、尺寸、阴影令牌和 `GlassSurface` 基础组件（早期方案的 `ClawSeedColors` 对象已删除）；
 - 单层浮动输入栏、半圆端点、垂直居中文本和发送/停止状态；
 - 独立菜单、标题、Persona 和新会话顶部元素；
 - Persona 图标铺满圆形按钮，菜单和新会话按钮统一为纯圆 Surface；
@@ -285,3 +287,5 @@ Material `Surface` 的 `shadowElevation` 和 `Modifier.shadow` 的扩散结果�
 4. 补齐 Android 11 降级、TalkBack、键盘焦点和长对话性能验收。
 
 每次视觉改动必须经过 `compileReleaseKotlin`、`testDebugUnitTest` 或对应测试、`assembleRelease`，并在真实设备上覆盖安装后截图复核。截图必须确认当前前台确实是 ClawSeed，避免把其他应用画面作为 UI 验收依据。
+
+> AI生成

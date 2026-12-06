@@ -36,7 +36,7 @@ This achieved Anthropic prefix caching, but required per-turn dynamic rebuilds a
 [2024-06-14 15:42:00 CST] What is the weather today?
 ```
 
-The gateway and CLI both prepend this `[YYYY-MM-DD HH:MM:SS TZ]` prefix to every user message before sending it to the agent. This keeps time context available to the model without injecting it into the system prompt.
+The prefix is added inside the Agent turn (`prepare_turn()` in `crates/clawseed-agent/src/agent/turn.rs`): each user message is enriched to `[YYYY-MM-DD HH:MM:SS TZ] <message>` before being appended to history. The gateway and CLI do not add time prefixes themselves. This keeps time context available to the model without injecting it into the system prompt.
 
 **Benefits**:
 - The entire system message is byte-identical across all turns → 100% stable prefix
@@ -180,6 +180,8 @@ Anthropic caps at 4 breakpoints per request. Phase 2 does not increase the count
 2. `cargo test -p clawseed-api` — ChatMessage serde roundtrip, system_partitioned
 3. `cargo test -p clawseed-providers` — Anthropic/Bedrock partitioned conversion, DeepSeekAnthropicFactory
 4. `cargo build` — full workspace compiles
-5. `./tools/ci_local.sh` — fmt/clippy/test pass
+5. `./tools/ci-local.sh` — fmt/clippy/test pass
 6. Manual: `clawseed chat` against Anthropic, 2 turns → Turn 2 `cache_read_input_tokens > 0`
 7. Manual: `clawseed chat` against DeepSeek-anthropic → `cache_read_input_tokens > 0`
+
+> AI生成

@@ -95,7 +95,7 @@ pub enum HookResult {
 pub trait Memory: Send + Sync {
     fn name(&self) -> &str;
     async fn store(&self, key: &str, content: &str, category: MemoryCategory, session_id: Option<&str>) -> Result<()>;
-    async fn recall(&self, query: &str, limit: usize, session_id: Option<&str>, since: Option<&str>, until: Option<&str>) -> Result<Vec<MemoryEntry>>;
+    async fn recall(&self, query: &str, limit: usize, session_id: Option<&str>, since: Option<&str>, until: Option<&str>, search_mode: Option<SearchMode>) -> Result<Vec<MemoryEntry>>;
     async fn get(&self, key: &str) -> Result<Option<MemoryEntry>>;
     async fn list(&self, category: Option<&MemoryCategory>, session_id: Option<&str>) -> Result<Vec<MemoryEntry>>;
     async fn forget(&self, key: &str) -> Result<bool>;
@@ -112,12 +112,17 @@ pub trait ToolRegistry: Send + Sync {
     fn register(&self, tool: Box<dyn Tool>, source: ToolSource) -> bool;
     fn unregister(&self, name: &str) -> bool;
     fn get_tool(&self, name: &str) -> Option<Arc<dyn Tool>>;
+    fn get_tool_unfiltered(&self, name: &str) -> Option<Arc<dyn Tool>>;
     fn tool_specs(&self) -> Vec<ToolSpec>;
     fn get_entry(&self, name: &str) -> Option<ToolEntry>;
     fn tool_names(&self) -> Vec<String>;
+    fn all_tool_names(&self) -> Vec<String>;
+    fn is_tool_enabled(&self, name: &str) -> bool;
     fn register_or_replace(&self, tool: Box<dyn Tool>, source: ToolSource) -> Option<ToolEntry>;
+    fn unregister_by_source(&self, source: &ToolSource) -> usize;
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool;
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 ```
 
@@ -126,6 +131,10 @@ pub trait ToolRegistry: Send + Sync {
 - `get_tool()` — Look up by name, returns `Arc<dyn Tool>` (safe to share across async contexts)
 - `tool_specs()` — Get all tool specs (cached) for LLM registration
 - `register_or_replace()` — Register or replace a tool with the same name (used for remote tool reconnection)
+- `get_tool_unfiltered()` / `all_tool_names()` — Lookup and name listing that ignore filter rules
+- `is_tool_enabled()` — Check whether a tool name passes the current filter rules
+- `unregister_by_source()` — Remove all tools matching a source, returning the removed count
+- `as_any()` — Downcast support for runtime type inspection
 
 ```rust
 /// Provenance of a registered tool
@@ -133,6 +142,7 @@ pub enum ToolSource {
     BuiltIn,                        // Built-in tool
     Mcp { server: String },         // Tool from an MCP server
     Remote { session: String },     // Tool registered by a remote client
+    Plugin { plugin_id: String },   // Tool from a local Linux runtime plugin
 }
 
 /// Tool entry metadata
@@ -149,6 +159,7 @@ pub struct ToolEntry {
 pub struct ChatMessage {
     pub role: String,        // "system" / "user" / "assistant" / "tool"
     pub content: String,
+    pub files: Vec<FileAttachment>,  // File attachment metadata
 }
 
 pub struct ChatResponse {
@@ -156,6 +167,7 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<TokenUsage>,
     pub reasoning_content: Option<String>,
+    pub stop_reason: StopReason,
 }
 ```
 
@@ -180,6 +192,7 @@ pub struct ToolResult {
     pub success: bool,
     pub output: String,
     pub error: Option<String>,
+    pub presentation: Option<ToolPresentation>,  // Structured client-facing data, separate from output
 }
 
 pub struct ToolSpec {
@@ -207,3 +220,5 @@ Only depends on:
 ## User image attachments
 
 `ChatMessage.attachments` defaults to an empty list for older records. Each `ImageAttachment` holds an opaque `id`, `mime_type`, `size_bytes`, `width`, and `height`. `resolved_path` is server-local request state: serde neither accepts it from clients nor writes it into history. Image bytes and Base64 are not message text or presentation data.
+
+> AI生成

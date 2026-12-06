@@ -1,6 +1,6 @@
 # Android 定时任务的分身、会话与运行记录
 
-状态为设计提案，基线为 ClawSeed v2.3.0。本文覆盖 Android 端定时 AI 任务的创建、执行和查看。闹钟和自动备份继续由各自的服务处理。Rust cron 拥有独立的任务存储与调度入口，同一手机任务只交给 Android 调度一次。
+状态：核心设计已在 ClawSeed v2.4.0 实现——三种会话模式与执行分身（[ScheduledTask.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/scheduled/ScheduledTask.kt) 的 `TaskSessionMode`/`persona`）、运行记录 `TaskRun`、幂等领取 `claimRun`（由 [ScheduledTaskStore.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/scheduled/ScheduledTaskStore.kt) 原子调用）与旧记录迁移 `migrateBinding`。本文保留设计过程与分阶段规划。闹钟和自动备份继续由各自的服务处理。Rust cron 拥有独立的任务存储与调度入口，同一手机任务只交给 Android 调度一次。
 
 ## 用户创建任务时决定什么
 
@@ -18,7 +18,7 @@
 
 ## 与 v2.3.0 的衔接
 
-当前聊天工具创建任务时保存当前会话 ID；任务页创建的 AI 任务首次执行时生成并回写 ID。后台服务每次建立 WebSocket 连接后发送任务指令。网关优先使用会话已经绑定的分身，在有持久化历史时恢复消息。因此旧记录中的同一个字段既可能指向用户聊天，也可能指向任务运行时生成的聊天。[创建工具](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ui/chat/ChatViewModel.kt) · [后台执行](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt) · [网关会话绑定](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-gateway/src/ws.rs)
+v2.3.0 中，聊天工具创建任务时保存当前会话 ID；任务页创建的 AI 任务首次执行时生成并回写 ID。后台服务每次建立 WebSocket 连接后发送任务指令。网关优先使用会话已经绑定的分身，在有持久化历史时恢复消息。因此旧记录中的同一个字段既可能指向用户聊天，也可能指向任务运行时生成的聊天。[创建工具](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ui/chat/ChatViewModel.kt) · [后台执行](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt) · [网关会话绑定](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-gateway/src/ws.rs)
 
 | 旧记录 | 升级后的处理 |
 | --- | --- |

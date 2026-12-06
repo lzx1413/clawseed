@@ -60,16 +60,18 @@ and the boundary between read-only CETP v1 tools and alert-management extensions
 ## Architecture
 
 ```
-clawseed-api (traits only, no impls)
-  ← clawseed-agent (orchestration + runtime assembly)
-    ← clawseed-tools (25+ built-in tools)
-    ← clawseed-providers (LLM backends)
-    ← clawseed-memory (SQLite + vector/keyword search)
-      ← clawseed-gateway (Axum HTTP/WS server, remote tool bridge)
+clawseed-api (traits only, no impls) — depended on by every crate
   ← clawseed-config (TOML config)
-  ← clawseed (CLI binary)
+  ← clawseed-providers (LLM backends; also depends on config)
+  ← clawseed-memory (SQLite + vector/keyword search; also depends on config)
+  ← clawseed-tools (25+ built-in tools; also depends on config + memory)
+  ← clawseed-agent (orchestration + runtime assembly; depends on config/providers/memory/tools)
+    ← clawseed-gateway (Axum HTTP/WS server, remote tool bridge; depends on all six crates)
+      ← clawseed (CLI binary; also depends on agent/config/api)
 
 clients/android (Kotlin/Compose demo app)
 ```
 
 - [Offline Linux, Node.js and Python on Android](android-linux-runtime.md)
+
+> AI生成

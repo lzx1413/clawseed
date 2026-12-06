@@ -10,7 +10,8 @@
 class FinanceToolProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        // 可选：验证调用方身份（包名识别仅用于 Provider 自主授权策略）
+        // 可选：验证调用方身份（包名识别仅用于 Provider 自主授权策略，
+        // 非系统级可信认证）
         val callingUid = Binder.getCallingUid()
         val callerPackage = context!!.packageManager
             .getPackagesForUid(callingUid)?.firstOrNull()
@@ -184,7 +185,8 @@ private fun executeGetHoldings(argsJson: String): Bundle {
     <permission
         android:name="com.clawseed.permission.ACCESS_TOOLS"
         android:protectionLevel="normal"
-        android:label="ClawSeed Tool Access" />
+        android:label="ClawSeed Tool Access"
+        android:description="@string/permission_desc" />
 
     <application ...>
 
@@ -250,3 +252,5 @@ class BootReceiver : BroadcastReceiver() {
 2. 检查注册工具列表，应出现 `finance__get_portfolio_holdings` 等工具
 3. 在聊天中让 Agent 调用工具，验证数据返回正确
 4. 测试 AUTH_REQUIRED 流程：在 Provider App 中撤销授权，再次调用应返回授权提示
+
+> AI生成

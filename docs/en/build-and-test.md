@@ -63,16 +63,16 @@ Use `tools/build-clawseed-android.sh` for Android cross-compilation:
 | Arch Argument | Rust Target | Android ABI |
 |---------------|-------------|-------------|
 | `aarch64` | `aarch64-linux-android` | `arm64-v8a` |
-| `x86_64` | `x86_64-linux-linux` | `x86_64` |
+| `x86_64` | `x86_64-linux-android` | `x86_64` |
 | `armv7` | `armv7-linux-androideabi` | `armeabi-v7a` |
 
 ### NDK Configuration
 
-The script auto-discovers the Android NDK:
+The script resolves the NDK root in the following order, with no version scanning — it always appends the fixed `ndk/29.0.14206865`:
 
-1. First: `ANDROID_NDK_ROOT` environment variable
-2. Then: latest version under `ANDROID_HOME/ndk/`
-3. Default path: `$HOME/Android/Sdk/ndk/29.0.14206865`
+1. First: `ANDROID_NDK_ROOT` environment variable (used directly as the NDK root)
+2. Then: `ANDROID_HOME/ndk/29.0.14206865`
+3. If `ANDROID_HOME` is unset, the fallback root is `/home/zuoxin/Android/Sdk`, i.e. `/home/zuoxin/Android/Sdk/ndk/29.0.14206865`
 
 Required NDK components:
 - NDK clang compilers (API level 21+)
@@ -81,25 +81,31 @@ Required NDK components:
 
 ### Build Output
 
-The binary is automatically copied to the Android project's jniLibs directory:
+The binary is automatically copied to the Android project's jniLibs directory. The build script also extracts `libonnxruntime.so` from the official ONNX Runtime AAR into the matching ABI directory (loaded at runtime by the local-embedding load-dynamic mode):
 
 ```
 clients/android/app/src/main/jniLibs/
 ├── arm64-v8a/
-│   └── libclawseed.so
+│   ├── libclawseed.so
+│   └── libonnxruntime.so
 ├── armeabi-v7a/
-│   └── libclawseed.so
+│   ├── libclawseed.so
+│   └── libonnxruntime.so
 └── x86_64/
-    └── libclawseed.so
+    ├── libclawseed.so
+    └── libonnxruntime.so
 ```
+
+If the AAR lacks `libonnxruntime.so` for the ABI, the script warns and skips it; embedding on that device falls back to keyword-only search.
 
 ### Feature Flags
 
-Android builds use `--no-default-features --features android`.
+Android builds use `--no-default-features --features android,local-embedding` (`FEATURES="android,local-embedding"` in the script).
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
-| `clawseed` | `android` | yes | Android platform adaptation |
+| `clawseed` | `android` | no | Android platform adaptation (explicitly enabled by the build script) |
+| `clawseed` | `local-embedding` | yes | Local embedding (explicitly enabled by the build script) |
 | `clawseed-agent` | `cron-engine` | yes | Cron scheduling engine |
 | `clawseed-gateway` | `channel-nostr` | no | Nostr channel |
 | `clawseed-gateway` | `observability-prometheus` | no | Prometheus metrics |
@@ -121,17 +127,88 @@ cd clients/android
 # app/build/outputs/apk/release/app-release.apk
 ```
 
+To configure an online PRoot runtime manifest for the Android app, pass HTTPS addresses at build time:
+
+```bash
+./gradlew \
+  -PprootRuntimeManifestUrl=https://example.com/clawseed/proot/manifest.json \
+  -PprootRuntimePublisherKeyId=release-2026 \
+  -PprootRuntimePublisherKey='<base64-ed25519-public-key>' \
+  assembleDebug
+```
+
+Without a configured manifest, no runtime is downloaded automatically; an already-installed local runtime can still be used by the execution backend.
+For development testing you can explicitly add `-PprootRuntimeAllowUnsigned=true` to use unsigned fixtures; this mode also allows validating the install flow via local HTTP manifest/archive. Production builds must not enable this option — production runtimes must use HTTPS and signed manifests.
+
+### PRoot App Development Fixture (adb preinstall)
+
+The first app test build does not depend on a download server. After generating the fixture, the script installs the Debug APK and writes the runtime generation into the app's private directory via `run-as`:
+
+```bash
+./tools/install-proot-runtime-fixture-adb.sh \
+  clients/android/app/build/outputs/apk/debug/app-debug.apk \
+  <adb-serial>
+```
+
+If `adb` is not on PATH, you can set:
+
+```bash
+ADB_BIN=/root/Android/Sdk/platform-tools/adb \
+  ./tools/install-proot-runtime-fixture-adb.sh \
+  clients/android/app/build/outputs/apk/debug/app-debug.apk \
+  <adb-serial>
+```
+
+The fixture's `proot` is a host-shell launcher; it only validates generation, status, timeouts, output limits, and tool routing, and provides no real Linux userspace or security isolation. After installing, call `runtime_status` and `linux_exec` in a conversation; real PRoot acceptance must replace it with an official or self-built arm64 runtime bundle. Downloads, resumable transfers, and formal signed releases are not part of the first-test path.
+
+### Real PRoot Bundle
+
+Generate an offline arm64 bundle containing Ubuntu Base, Node.js/npm, and Python/pip (full workflow in [Android offline Linux runtime](android-linux-runtime.md)):
+
+```bash
+./tools/build-proot-runtime.sh arm64-v8a build/proot-runtime-arm64
+python3 tools/build-tawcroot.py --ndk "$ANDROID_HOME/ndk/28.2.13676358"
+./tools/package-proot-bootstrap.sh
+```
+
+The artifacts include `proot`, `proot-loader`, `proot-libs/`, and a `rootfs/` with interpreters; DSH is not included. Gradle packages the resources from the packaged directory into the APK, preferring offline install in Settings. Legacy tar.gz bundles can also be preinstalled via ADB:
+
+```bash
+ADB_BIN=/mnt/c/Users/Lenovo/AppData/Local/Android/Sdk/platform-tools/adb.exe \
+./tools/install-proot-runtime-bundle-adb.sh \
+  /tmp/clawseed-real-proot/clawseed-proot-runtime-arm64-v8a.tar.gz \
+  /tmp/clawseed-real-proot/manifest.json \
+  clients/android/app/build/outputs/apk/debug/app-debug.apk \
+  <adb-serial>
+```
+
+Execution of the real bundle is still the PRoot userspace compatibility layer; it provides no Android root or kernel-level isolation. Node.js and Python are included in the offline package; Git and compiler toolchains are not yet included.
+
+Real-launch acceptance has been completed on a physical `arm64-v8a` device (Android API 36):
+
+- The PRoot ELF executed successfully from the app's private directory;
+- `PROOT_LOADER`, `LD_LIBRARY_PATH`, `PROOT_TMP_DIR`, and `PROOT_L2S_DIR` took effect;
+- `/etc/lsb-release` in the Ubuntu Base rootfs was readable by a real guest shell;
+- Gateway logs reported the real runtime generation as `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb` (historical record; this runtime has been superseded by proot 5.1.107.104 (r4));
+- `/api/tools` registered `runtime_status` and `linux_exec`.
+
+SHA-256 of the bundle used in this test:
+
+```text
+2806f30a2aeef86be418e66adaf2457208b2c6516cfb4997dd625836cab96e61
+```
+
 ## Other Cross-Compilation Targets
 
-The project configures multiple cross-compilation targets in `.cargo/config.toml`:
+The project configures multiple cross-compilation targets in `.cargo/config.toml`. Note: the musl/Windows targets only set rustflags and do not configure a linker (the environment must provide one, e.g. musl-gcc); only `aarch64-unknown-linux-gnu` has an explicit linker; the Android target's linker is injected by the build script via the `CARGO_TARGET_*_LINKER` environment variable:
 
-| Target | Use Case | Linker |
+| Target | Use Case | .cargo/config.toml configuration |
 |--------|----------|--------|
-| `x86_64-unknown-linux-musl` | Linux static linking | musl-gcc |
-| `aarch64-unknown-linux-gnu` | ARM64 Linux (Graviton) | aarch64-linux-gnu-gcc |
-| `aarch64-unknown-linux-musl` | ARM64 static linking | musl-gcc |
-| `x86_64-pc-windows-msvc` | Windows | MSVC |
-| `aarch64-linux-android` | Android | NDK clang |
+| `x86_64-unknown-linux-musl` | Linux static linking | rustflags only: `-C link-arg=-static` |
+| `aarch64-unknown-linux-gnu` | ARM64 Linux (Graviton) | linker = `aarch64-linux-gnu-gcc` |
+| `aarch64-unknown-linux-musl` | ARM64 static linking | rustflags only: `-static` + 8MB stack |
+| `x86_64-pc-windows-msvc` | Windows | rustflags only: `/STACK:8388608` |
+| `aarch64-linux-android` | Android | rustflags: 8MB stack; linker injected by the build script env (NDK clang) |
 
 ```bash
 # Build Linux static binary
@@ -154,7 +231,7 @@ cargo test -p clawseed-agent
 cargo test -p clawseed-tools
 
 # Run a specific test
-cargo test -p clawseed-agent test_single_tool_call
+cargo test -p clawseed-agent e2e_single_tool_call_cycle
 
 # Using cargo-nextest (parallel execution, faster)
 cargo nextest run --locked --workspace
@@ -204,23 +281,18 @@ cargo test -- --ignored
 ### Flow Diagram
 
 ```
-┌─────────┐     ┌──────────────────────────────────┐     ┌──────────────┐
-│  Lint    │────→│           Build + Check           │────→│    Test      │
-│ (15 min) │     │  ┌─────────┐    ┌──────────────┐ │     │  (30 min)    │
-│          │     │  │  Build  │    │    Check     │ │     │  nextest     │
-│  fmt     │     │  │ Linux   │    │ all-features │ │     │  --locked    │
-│  clippy  │     │  │ macOS   │    │ no-default   │ │     │  --workspace │
-└─────────┘     │  └─────────┘    └──────────────┘ │     └──────┬───────┘
-                └──────────────────────────────────┘            │
-                                                                ↓
-┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐
-│  Security    │  │  Coverage    │  │      ADF Guard           │
-│  (15 min)    │  │  (30 min)    │  │      (5 min)             │
-│  cargo-deny  │  │  llvm-cov    │  │  File size check         │
-│  licenses    │  │  HTML + LCOV │  │  >1000 lines: warn       │
-│  advisories  │  │              │  │  >3 files: error         │
-└──────────────┘  └──────────────┘  └──────────────────────────┘
+┌─────────┐     ┌──────────────────────────────────────────────────┐     ┌───────────────────┐
+│  Lint   │────→│        Build / Check / Test (all parallel)        │────→│ CI Required Gate  │
+│ (15 min)│     │  ┌──────────┐  ┌──────────────┐  ┌────────────┐  │     │  if: always()     │
+│         │     │  │  Build   │  │    Check     │  │    Test    │  │     │  any failure /    │
+│  fmt    │     │  │  x86_64  │  │ all-features │  │  nextest   │  │     │  cancelled → fail │
+│  clippy │     │  │  Linux   │  │ no-default   │  │  --locked  │  │     └───────────────────┘
+│         │     │  │ (40 min) │  │ (20 min)     │  │ (30 min)   │  │
+└─────────┘     │  └──────────┘  └──────────────┘  └────────────┘  │
+                └──────────────────────────────────────────────────┘
 ```
+
+All five jobs run on ubuntu-latest with Rust 1.95.0. Lint is the fast gate; Build, Check, and Test each depend only on Lint and run in parallel; Gate aggregates all results.
 
 ### Stage Details
 
@@ -228,52 +300,37 @@ cargo test -- --ignored
 
 - Rust 1.95.0 + rustfmt + clippy
 - `cargo fmt --all -- --check`
-- `cargo clippy -- -D warnings` (all warnings as errors)
+- `cargo clippy --workspace --all-targets -- -D warnings` (all warnings as errors)
 - Uses rust-cache for speed
 
 #### Stage 2: Build (40-minute timeout, gated on Lint)
 
-- **Parallel builds for two platforms**:
-  - `x86_64-unknown-linux-gnu` (ubuntu-latest)
-  - `aarch64-apple-darwin` (macos-14)
-- Installs mold linker on Linux
-- `cargo build --profile ci --locked --target`
+- Build matrix has a single target: `x86_64-unknown-linux-gnu` (ubuntu-latest)
+- Installs mold linker (clang + `-C link-arg=-fuse-ld=mold`)
+- `cargo build --profile ci --locked --target x86_64-unknown-linux-gnu`
 
-#### Stage 2b: Check (20-minute timeout, parallel with Build)
+#### Stage 2b: Check (20-minute timeout, parallel with Build, gated on Lint)
 
 - Feature matrix checks:
   - `--all-features`
   - `--no-default-features`
 - `cargo check --locked`
 
-#### Stage 3: Test (30-minute timeout, gated on Lint)
+#### Stage 3: Test (30-minute timeout, gated on Lint, parallel with Build/Check)
 
 - Uses **cargo-nextest** for parallel execution
 - `cargo nextest run --locked --workspace`
-- Installs mold linker on Linux
+- Installs mold linker (clang + `-C link-arg=-fuse-ld=mold`)
 
-#### Stage 4: Security (15-minute timeout, parallel with Test)
+#### Stage 4: CI Required Gate (`if: always()`)
 
-- **cargo-deny** checks licenses, sources, and advisories
-- `cargo deny check`
-- Configuration: `.cargo/audit.toml`
-
-#### Stage 5: Coverage (30-minute timeout, parallel)
-
-- **cargo-llvm-cov** generates coverage
-- HTML + LCOV reports
-- Uploads `lcov.info` as artifact
-
-#### Stage 6: ADF Guard (5-minute timeout, parallel)
-
-- Checks Rust file sizes
-- >1000 lines: warning
-- >3 files exceeding 1000 lines: error
+- Aggregates results of the lint/build/check/test jobs
+- Fails if any job result is `failure` or `cancelled`
 
 ### Concurrency Control
 
-- New pushes automatically cancel in-progress builds on the same branch
-- All stages must pass for success
+- Concurrency group `ci-<PR number or commit SHA>` with `cancel-in-progress: true`: new pushes automatically cancel in-progress builds in the same group
+- All jobs must pass for success
 
 ## Code Quality Tools
 
@@ -297,3 +354,5 @@ cargo audit
 # Build with release-fast profile + samply profiler
 ./tools/profile.sh
 ```
+
+> AI生成

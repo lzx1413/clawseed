@@ -4,7 +4,7 @@
 
 `clawseed-agent` 是 Agent 的核心 crate，负责工具调度、Hook 执行、安全策略、定时任务等。它是连接 Provider、Tool、Memory、Hook 的枢纽。
 
-> **注意：** 除了编排，此 crate 还承担**运行时装配**职责。`Agent::from_config_with_registry()` 直接实例化 provider（通过 `ProviderFactoryRegistry`）、memory（通过 `clawseed_memory::create_memory()`）和 tools（通过 `clawseed_tools::registry::all_tools()`），然后根据 `provider.supports_native_tools()` 选择调度器。tools 依赖 memory 先构造完成；调度器依赖 provider 能力。
+> **注意：** 除了编排，此 crate 还承担**运行时装配**职责。`Agent::from_config_with_registry()` 直接实例化 provider（通过 `ProviderFactoryRegistry`）、memory（通过 `clawseed_memory::create_memory_with_storage_and_routes()`）和 tools（通过 `clawseed_tools::registry::all_tools()`），然后根据 `provider.supports_native_tools()` 选择调度器。tools 依赖 memory 先构造完成；调度器依赖 provider 能力。
 
 ## 核心结构
 
@@ -12,12 +12,11 @@
 
 ```rust
 pub struct Agent {
-    provider: Box<dyn Provider>,
+    provider: Arc<dyn Provider>,
     tool_registry: Arc<dyn ToolRegistry>,
     memory: Arc<dyn Memory>,
     observer: Arc<dyn Observer>,
     tool_dispatcher: Box<dyn ToolDispatcher>,
-    capabilities: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     workspace_dir: PathBuf,
     // ...
 }
@@ -27,11 +26,14 @@ Agent 是一个**注册中心**，通过 `ToolRegistry` trait 统一管理所有
 
 > **MCP 注意事项：** `crates/clawseed-agent/src/tools.rs` 中的所有 MCP 类型（`McpRegistry`、`DeferredMcpToolSet`、`McpToolWrapper`、`ToolSearchTool`）都是 **stub**——返回空集合或错误。`ToolSource::Mcp` 枚举变体和 `McpConfig` schema 已存在，但没有实际的 MCP 协议客户端。请勿将 MCP 视为可用能力。
 
+> **provider 字段说明：** `provider` 字段是 `Arc<dyn Provider>` 而非 `Box`。这使网关连接可以跨所有 WebSocket/webhook 会话共享同一个 provider 实例（及其 HTTP 连接池）。`AgentBuilder.provider()` 接受 `Box<dyn Provider>` 并包装为 `Arc`；`shared_provider()` 直接接受 `Arc<dyn Provider>`，供网关使用。
+
 ### AgentBuilder — 构建器
 
 ```rust
 let agent = Agent::builder()
-    .provider(provider)
+    .provider(provider)              // Box<dyn Provider> → 包装为 Arc
+    .shared_provider(arc_provider)   // Arc<dyn Provider> 直传（网关场景）
     .tools(tools)                    // 方式一：传入工具列表，自动构建 DefaultToolRegistry
     .tool_registry(registry)         // 方式二：传入预构建的 ToolRegistry（优先级更高）
     .memory(memory)
@@ -109,17 +111,24 @@ let agent = Agent::from_config_with_registry(&config, Some(provider_factory_regi
 ```rust
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
-    capabilities: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    knowledge_namespace: String,
+    image_attachments: Vec<ImageAttachment>,
+    user_context: Option<UserContext>,
+    turn_id: Option<String>,
+    tool_call_id: Option<String>,
 }
 
 impl ToolContext for AgentToolContext {
     fn workspace_dir(&self) -> &Path { &self.workspace_dir }
-    fn get<T: 'static>(&self) -> Option<&T> {
-        self.capabilities.get(&TypeId::of::<T>())
-            .and_then(|arc| arc.downcast_ref::<T>())
-    }
+    fn user_context(&self) -> Option<&UserContext> { self.user_context.as_ref() }
+    fn knowledge_namespace(&self) -> &str { &self.knowledge_namespace }
+    fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
+    fn tool_call_id(&self) -> Option<&str> { self.tool_call_id.as_deref() }
+    fn image_attachments(&self) -> &[ImageAttachment] { &self.image_attachments }
 }
 ```
+
+`AgentToolContext` 以显式字段持有工具执行上下文，没有 `capabilities` 映射。[ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) 也没有泛型 `get<T>()` 能力查找：除 `workspace_dir()` 为必需方法外，`user_context()`、`knowledge_namespace()`、`turn_id()`、`tool_call_id()` 和 `image_attachments()` 均带默认实现，由 `AgentToolContext` 逐一覆写。
 
 ### hooks.rs — Hook 运行器
 
@@ -190,12 +199,13 @@ SystemPromptBuilder::with_defaults()
   ├── IdentitySection       — AIEOS 身份 + 人格 Markdown 文件
   ├── PlatformSection       — 平台和环境信息
   ├── WorkspaceSection      — 工作目录路径
-  ├── StableMemorySection   — 注入系统提示的 Core 记忆
   ├── ToolsSection          — 可用工具描述
   ├── MemorySection         — 记忆系统指令
   ├── SafetySection         — 安全规则（感知自主等级）
   ├── ToolHonestySection    — 工具诚实性约束
   ├── SkillsIndexSection    — 可用技能定义
+  ├── UserProfileSection    — 当前用户画像条目（可变个人上下文，置于可复用指令之后）
+  ├── StableMemorySection   — 注入系统提示的 Core 记忆
   └── ActiveSkillsSection   — 当前激活的技能
 ```
 
@@ -242,8 +252,10 @@ SystemPromptBuilder::with_defaults()
 
 ## 回合后学习与上下文组装
 
-`turn` 与 `turn_streamed` 只在最终回复成功后各创建一次 `CompletedTurn`。失败、取消和截断续写的中间结果不会触发学习。`KnowledgeCoordinator` 通过有界、非阻塞队列接收完成回合，并可在关闭时排空已接收任务；Gateway 传输层不再进行第二次记忆写入。
+`turn` 与 `turn_streamed` 开始时调用 `begin_learning_turn()` 递增学习代数并取消上一轮空闲计时，只在最终回复成功后调用 `complete_turn()`，把本轮交换（`Exchange`）与学习任务（`LearningJob`）提交给会话级 `KnowledgeCoordinator::submit()`。失败、取消和截断续写的中间结果不会触发学习。Coordinator 维护待处理交换队列，并启动会话级空闲计时 worker（默认静默 180 秒后总结）；新回合会取消旧计时，关闭时 `shutdown_and_drain()` 排空已接收任务。Gateway 传输层不再进行第二次记忆写入。
 
 `KnowledgeRouter` 确定性地将用户文本分配给画像、记忆或丢弃。画像推断只接收用户文本，默认关闭，过滤敏感类别，并且不能覆盖 explicit、imported 或 rejected 值。画像 key 注册表规范化内置 key，并在保留恢复快照后迁移别名。
 
-`ContextAssembler` 将 active 且未过期的画像值视为用户属性权威来源，按类别优先级、来源、置信度、更新时间和类别配额选择。稳定 Core 与动态 Core 都排除和画像 key 相同或值完全相同的条目；动态召回还会在最终截断前排除已经进入稳定 Core 区的条目。
+`ContextAssembler` 将 active 且未过期的画像值视为用户属性权威来源，按类别优先级、来源、置信度、更新时间和类别配额选择。稳定 Core 与动态 Core 都排除和画像 key 相同或值完全相同的条目。稳定区索引与动态召回不做互斥去重：系统提示稳定区只包含查询键而非记录正文，因此动态召回传入空的 `exclude_ids`/`exclude_keys`，索引中的条目仍可按相关性召回。
+
+> AI生成

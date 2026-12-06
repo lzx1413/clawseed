@@ -4,7 +4,7 @@
 
 `clawseed-agent` is the core agent crate, responsible for tool dispatch, hook execution, security policy, cron scheduling, and more. It is the hub connecting Provider, Tool, Memory, and Hook.
 
-> **Note:** Beyond orchestration, this crate also owns **runtime assembly**. `Agent::from_config_with_registry()` directly instantiates provider (via `ProviderFactoryRegistry`), memory (via `clawseed_memory::create_memory()`), and tools (via `clawseed_tools::registry::all_tools()`), then selects a dispatcher based on `provider.supports_native_tools()`. Tools depend on memory being constructed first; dispatcher depends on provider capabilities.
+> **Note:** Beyond orchestration, this crate also owns **runtime assembly**. `Agent::from_config_with_registry()` directly instantiates provider (via `ProviderFactoryRegistry`), memory (via `clawseed_memory::create_memory_with_storage_and_routes()`), and tools (via `clawseed_tools::registry::all_tools()`), then selects a dispatcher based on `provider.supports_native_tools()`. Tools depend on memory being constructed first; dispatcher depends on provider capabilities.
 
 ## Core Structures
 
@@ -17,7 +17,6 @@ pub struct Agent {
     memory: Arc<dyn Memory>,
     observer: Arc<dyn Observer>,
     tool_dispatcher: Box<dyn ToolDispatcher>,
-    capabilities: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     workspace_dir: PathBuf,
     // ...
 }
@@ -118,17 +117,24 @@ Multi-format tool call parsing supporting 12+ LLM output formats:
 ```rust
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
-    capabilities: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    knowledge_namespace: String,
+    image_attachments: Vec<ImageAttachment>,
+    user_context: Option<UserContext>,
+    turn_id: Option<String>,
+    tool_call_id: Option<String>,
 }
 
 impl ToolContext for AgentToolContext {
     fn workspace_dir(&self) -> &Path { &self.workspace_dir }
-    fn get<T: 'static>(&self) -> Option<&T> {
-        self.capabilities.get(&TypeId::of::<T>())
-            .and_then(|arc| arc.downcast_ref::<T>())
-    }
+    fn user_context(&self) -> Option<&UserContext> { self.user_context.as_ref() }
+    fn knowledge_namespace(&self) -> &str { &self.knowledge_namespace }
+    fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
+    fn tool_call_id(&self) -> Option<&str> { self.tool_call_id.as_deref() }
+    fn image_attachments(&self) -> &[ImageAttachment] { &self.image_attachments }
 }
 ```
+
+`AgentToolContext` holds the tool execution context in explicit fields; there is no `capabilities` map. The [ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) has no generic `get<T>()` capability lookup either: besides the required `workspace_dir()`, `user_context()`, `knowledge_namespace()`, `turn_id()`, `tool_call_id()`, and `image_attachments()` all have default implementations, which `AgentToolContext` overrides one by one.
 
 ### hooks.rs — Hook Runner
 
@@ -199,12 +205,13 @@ SystemPromptBuilder::with_defaults()
   ├── IdentitySection       — AIEOS identity + personality markdown files
   ├── PlatformSection       — Platform and environment info
   ├── WorkspaceSection      — Working directory path
-  ├── StableMemorySection   — Core memories injected into system prompt
   ├── ToolsSection          — Available tool descriptions
   ├── MemorySection         — Memory system instructions
   ├── SafetySection         — Safety rules (autonomy-level-aware)
   ├── ToolHonestySection    — Tool honesty constraints
   ├── SkillsIndexSection    — Available skill definitions
+  ├── UserProfileSection    — Active user-profile entries (mutable personal context, placed after reusable instructions)
+  ├── StableMemorySection   — Core memories injected into system prompt
   └── ActiveSkillsSection   — Currently active skills
 ```
 
@@ -253,8 +260,10 @@ See [Personality & Identity Tutorial](../tutorials/personality-and-identity.md) 
 
 ## Post-Turn Learning and Context Assembly
 
-Both `turn` and `turn_streamed` create one `CompletedTurn` only after a final successful response. Failed, cancelled, and intermediate truncated responses do not learn. `KnowledgeCoordinator` accepts completed turns through a bounded non-blocking queue and can drain accepted work during shutdown. Gateway transports do not perform a second memory write.
+Both `turn` and `turn_streamed` call `begin_learning_turn()` at the start to bump the learning generation and cancel the previous idle timer, and call `complete_turn()` only after a final successful response, submitting the exchange (`Exchange`) and learning job (`LearningJob`) to the session-scoped `KnowledgeCoordinator::submit()`. Failed, cancelled, and intermediate truncated responses do not learn. The coordinator keeps a pending-exchange queue and spawns a session-level idle-timer worker (summarizing after 180 idle seconds by default); a new turn cancels the old timer, and `shutdown_and_drain()` drains accepted work during shutdown. Gateway transports do not perform a second memory write.
 
 `KnowledgeRouter` deterministically assigns user text to profile, memory, or drop. Profile inference receives only user text, remains disabled by default, filters sensitive categories, and cannot replace explicit, imported, or rejected values. The profile key registry canonicalizes built-in keys and migrates aliases while retaining recovery snapshots.
 
-`ContextAssembler` treats active, unexpired profile values as authoritative for user attributes. It selects them by category priority, provenance, confidence, recency, and per-category quota. Stable and dynamic Core memory exclude matching profile keys or exact values; dynamic recall also excludes entries already present in the stable Core section before applying the final limit.
+`ContextAssembler` treats active, unexpired profile values as authoritative for user attributes. It selects them by category priority, provenance, confidence, recency, and per-category quota. Stable and dynamic Core memory exclude matching profile keys or exact values. The stable index and dynamic recall are not mutually exclusive: the stable system-prompt section contains lookup keys rather than record bodies, so dynamic recall passes empty `exclude_ids`/`exclude_keys`, and indexed entries remain eligible for relevance-based recall.
+
+> AI生成

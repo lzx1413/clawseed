@@ -35,6 +35,18 @@ and their release notes remain available in
 - **Cross-app tools** are discovered through CETP and bridged into every active tool
   registry. The [Jiucaihua integration](integrations/jiucaihua.md) demonstrates the
   complete flow with real investment data.
+- **Custom model channels** (2.4.0) add user-defined providers in LLM settings, editing
+  base URL, model, API key, wire API and context window (channel editing in
+  `ui/settings/SettingsViewModel.kt`).
+- **ChatGPT sign-in** (2.4.0) completes OAuth login for a ChatGPT subscription account in
+  the browser, creating the `chatgpt-subscription` channel and fetching its models
+  (`ui/settings/ChatGptSignIn.kt`).
+- **Unified reasoning effort** (2.4.0) adjusts reasoning effort with a slider whose levels
+  adapt to each model (`ui/components/ReasoningEffortSlider.kt`).
+- **In-app embedding model download** (2.4.0): the APK no longer bundles an embedding
+  model. On first use the app downloads `gte-multilingual-base` (~340MB) from ModelScope
+  with SHA-256 verification and resumable transfers
+  (`sdk/embedded/EmbeddingModelDownloader.kt`).
 
 ## Architecture Overview
 
@@ -52,14 +64,14 @@ and their release notes remain available in
 │  │  │  - Built-in tool execution                 │  │  │
 │  │  │  - Remote tool bridge                      │  │  │
 │  │  └────────────────────────────────────────────┘  │  │
-│  │         ↑ ProcessBuilder launch                   │  │
+│  │         ↑ EmbeddedGateway launch                  │  │
 │  │         ↓ /health polling for readiness           │  │
 │  └──────────────────────────────────────────────────┘  │
 │                      ↕ WebSocket                        │
 │  ┌──────────────────────────────────────────────────┐  │
 │  │  MainActivity (Compose UI)                        │  │
 │  │  ┌────────────────────────────────────────────┐  │  │
-│  │  │  ClawseedClient (SDK Library)              │  │  │
+│  │  │  ClawSeed SDK (core/android)               │  │  │
 │  │  │  - OkHttp WebSocket connection             │  │  │
 │  │  │  - Tool registration (device_info, etc.)   │  │  │
 │  │  │  - Tool call handling                      │  │  │
@@ -89,99 +101,148 @@ API so the live SQLite database is updated atomically without restarting the app
 
 ```
 clients/android/
-├── lib/                          # ClawSeed SDK Library
-│   ├── build.gradle.kts
-│   └── src/main/kotlin/dev/clawseed/client/
-│       ├── ClawseedClient.kt     # WebSocket client
-│       └── ClawseedMessages.kt   # Message protocol types
+├── sdk/                          # ClawSeed SDK (three Gradle modules)
+│   ├── core/                     # Pure Kotlin core, package dev.clawseed.sdk.core
+│   │   └── src/main/kotlin/dev/clawseed/sdk/core/
+│   │       ├── ClawSeed.kt       # createSession entry point
+│   │       ├── ClawSeedConfig.kt # Gateway URL, auth and reconnect policy
+│   │       ├── ClawSeedSession.kt # Session interface
+│   │       ├── client/           # ChatClient (WebSocket), GatewayClient (REST)
+│   │       ├── model/            # ChatEvent and other protocol models
+│   │       └── tool/             # ToolRegistry, ToolSpec, ToolResult
+│   ├── android/                  # Android integration, package dev.clawseed.sdk.android
+│   │   └── src/main/kotlin/dev/clawseed/sdk/android/
+│   │       ├── ClawSeedAndroid.kt # App-scoped singleton entry
+│   │       ├── SessionManager.kt # Session pool management
+│   │       └── cetp/             # CETP cross-app tool bridge
+│   └── embedded/                 # Embedded gateway, package dev.clawseed.sdk.embedded
+│       └── src/main/kotlin/dev/clawseed/sdk/embedded/
+│           ├── EmbeddedGateway.kt      # Gateway process launch and health checks
+│           ├── GatewayConfigManager.kt # Config initialization and patching
+│           └── EmbeddingModelDownloader.kt # Embedding model download
 ├── app/                          # Demo Application
 │   ├── build.gradle.kts
 │   └── src/main/kotlin/dev/clawseed/demo/
 │       ├── MainActivity.kt       # Compose UI
-│       └── ClawseedService.kt    # Foreground service (Gateway process manager)
-└── settings.gradle.kts
+│       └── ClawseedService.kt    # Foreground service (holds EmbeddedGateway)
+└── settings.gradle.kts           # include(":sdk:core", ":sdk:android", ":sdk:embedded", ":app")
 ```
 
-### lib — SDK Library
+### sdk — SDK Library
 
 | Class | Responsibility |
 |-------|---------------|
-| `ClawseedClient` | WebSocket connection management, tool registration, message send/receive |
-| `ToolSpec` | Tool specification (name, description, JSON Schema parameters) |
-| `ToolCallRequest` | Tool invocation request from the server |
-| `ToolCallResult` | Tool call result (Success / Failure) |
-| `IncomingMessage` | Sealed class for all server-to-client message types |
-| `ToolCallHandler` | Tool call handler interface (functional interface) |
+| `ClawSeed` | SDK entry point; `createSession(ClawSeedConfig)` creates a session |
+| `ClawSeedConfig` | Gateway URL, bearer token provider, reconnect policy |
+| `ClawSeedSession` | One chat session: connect/disconnect, messaging, event flow, tool registry and REST client |
+| `ChatClient` | Internal WebSocket transport: protocol parsing, auto-reconnect, tool call dispatch |
+| `GatewayClient` | REST client bound to the same gateway configuration |
+| `ToolRegistry` | Client tool registration: `register(tool)` or `register(name, description, parameters, handler)` |
+| `ToolSpec` | Tool specification (name, description, JSON Schema parameters; `parameters: JsonObject`) |
+| `ToolResult` | Sealed tool result class (`Success` / `Failure`) |
+| `ChatEvent` | Sealed class for all server events (including `ToolCallRequested`) |
+| `ClawSeedAndroid` | Android singleton entry: `SessionManager`, `GatewayClient`, CETP bridge |
+| `EmbeddedGateway` | Embedded gateway process launch, health checks and state flow |
 
 ### app — Demo Application
 
 | Class | Responsibility |
 |-------|---------------|
 | `MainActivity` | Compose UI, connection/message/tool registration entry point |
-| `ClawseedService` | Foreground service, manages Gateway process lifecycle, scheduled task execution |
+| `ClawseedService` | Foreground service; holds the SDK `EmbeddedGateway` instance for gateway lifecycle, scheduled task execution |
 
-## ClawseedClient — WebSocket Client
+## ClawSeed SDK — Sessions and Tool Calls
 
-### Builder Pattern
+### Creating a Session and Registering Tools
 
 ```kotlin
-val client = ClawseedClient.builder("ws://127.0.0.1:42617/ws/chat")
-    .authToken("optional-token")
-    .registerTool(ToolSpec(
-        name = "device_info",
-        description = "Get Android device information",
-        parameters = """{"type":"object","properties":{},"required":[]}"""
-    ))
-    .toolCallHandler { request ->
-        when (request.name) {
-            "device_info" -> ToolCallResult.Success(queryDeviceInfo())
-            else -> ToolCallResult.Failure("unknown tool")
-        }
-    }
-    .onConnected { /* Connected */ }
-    .onDisconnected { /* Disconnected */ }
-    .onChunk { text -> /* Streaming text chunk */ }
-    .onThinking { text -> /* Thinking process */ }
-    .onDone { finalText -> /* Turn complete */ }
-    .onToolCall { id, name, args -> /* Tool call notification */ }
-    .onToolResult { id, name, output -> /* Tool result notification */ }
-    .onAborted { /* Turn aborted */ }
-    .onError { message -> /* Error */ }
-    .build()
+val session = ClawSeed.createSession(
+    ClawSeedConfig(
+        gatewayUrl = "http://127.0.0.1:42617",
+        authToken = null, // or supply a bearer token dynamically via authTokenProvider
+    )
+)
 
-client.connect()           // Establish WebSocket connection
-client.sendMessage("Hello") // Send user message
-client.disconnect()         // Disconnect
+session.tools.register(
+    name = "device_info",
+    description = "Get Android device information",
+    parameters = """{"type":"object","properties":{},"required":[]}""",
+) { args ->
+    ToolResult.Success(queryDeviceInfo())
+}
+
+// connect()/disconnect() are suspend functions; call them from a coroutine
+runBlocking {
+    session.connect()            // Establish WebSocket; pass sessionId to resume, persona to bind
+    session.sendMessage("Hello") // Send user message
+    session.disconnect()         // Disconnect
+}
 ```
 
-### Connection Flow
+`ToolRegistry.register` takes `parameters` as a JSON Schema string (parsed into a `JsonObject` internally); the handler is `suspend (JsonObject) -> ToolResult`. You can also register an instance implementing the `ClawSeedTool` interface directly.
 
-1. OkHttp establishes WebSocket connection (readTimeout=0 for streaming)
-2. `onOpen` callback automatically sends `register_tools` message
-3. Server confirms tool registration (`tools_registered`)
-4. Connection is ready for messages
+### Event Flow
 
-### Tool Call Handling
+Server messages are parsed into the `ChatEvent` sealed class and collected from `session.events` (a `SharedFlow`):
 
 ```kotlin
-// When a tool_call_request message is received
-private fun dispatchToolCall(request: ToolCallRequest) {
-    val handler = toolCallHandler ?: run {
-        webSocket?.send(ToolCallResult.Failure("No handler").toJson(request.id).toString())
-        return
-    }
-    executor.execute {
-        val result = runCatching { handler.handleToolCall(request) }
-            .getOrElse { ToolCallResult.Failure(it.message ?: "Exception") }
-        webSocket?.send(result.toJson(request.id).toString())
+scope.launch {
+    session.events.collect { event ->
+        when (event) {
+            is ChatEvent.TextChunk -> { /* Streaming text chunk */ }
+            is ChatEvent.ThinkingChunk -> { /* Thinking process */ }
+            is ChatEvent.Done -> { /* Turn complete (fullResponse) */ }
+            is ChatEvent.ToolCallRequested -> { /* Dispatched automatically by the SDK */ }
+            is ChatEvent.Error -> { /* Error */ }
+            else -> { /* session_start, tools_registered, aborted, etc. */ }
+        }
     }
 }
 ```
 
+### Connection Flow
+
+1. OkHttp establishes the WebSocket connection (readTimeout=0 for streaming); the URL carries optional `session_id` and `persona` parameters
+2. The `onOpen` callback sends the `connect` handshake and the `register_tools` message
+3. The server returns `session_start` and confirms tool registration (`tools_registered`)
+4. The connection is ready for messages; tools registered after connecting automatically re-send `register_tools`
+5. Unexpected disconnects reconnect according to `ReconnectPolicy` (exponential backoff by default); on resume the gateway ignores `persona` and uses the stored binding
+
+### Tool Call Handling
+
+```kotlin
+// ChatClient dispatches automatically on tool_call_request (ChatEvent.ToolCallRequested)
+private fun dispatchToolCall(id: String, name: String, args: JsonObject) {
+    val tool = toolRegistry.get(name)
+    if (tool == null) {
+        sendToolError(id, "Unknown tool: $name")
+        return
+    }
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+        val result = try {
+            tool.execute(args)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ToolResult.Failure(error.message ?: "Handler threw exception")
+        }
+        when (result) {
+            is ToolResult.Success -> sendToolResult(id, result.output, result.presentation, result.assets)
+            is ToolResult.Failure -> sendToolError(id, result.error)
+        }
+    }
+    activeToolCalls.put(id, job)?.cancel()
+    job.invokeOnCompletion { activeToolCalls.remove(id, job) }
+    job.start()
+}
+```
+
 **Key points**:
-- Single-threaded executor for tool call handling to avoid race conditions
-- Exceptions are caught and wrapped as `ToolCallResult.Failure`
-- Results are sent back to the server immediately via WebSocket
+- Each tool call runs in its own coroutine (IO dispatcher); handlers are suspend functions — no single-threaded executor
+- Unregistered tools return `tool_error` ("Unknown tool: <name>")
+- Exceptions are caught and wrapped as `ToolResult.Failure`; cancellation propagates normally
+- A repeated request with the same id cancels the previous job; abort or disconnect cancels all active tool calls
+- Results are sent back immediately via WebSocket as `tool_result` / `tool_error`
 
 ## Message Protocol
 
@@ -236,6 +297,8 @@ Client                                  Server
 
 ## ClawseedService — Foreground Service
 
+`ClawseedService` holds an SDK `EmbeddedGateway` instance ([ClawseedService.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt)); binary location, `ensureConfig()`, the `ProcessBuilder` launch and environment injection all happen inside `start()` in [EmbeddedGateway.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/EmbeddedGateway.kt).
+
 ### Lifecycle
 
 ```
@@ -244,20 +307,20 @@ onCreate()
   └── startForeground("Starting clawseed gateway...")
 
 onStartCommand()
-  └── scope.launch { startGateway() }
-        ├── Extract libclawseed.so binary
-        ├── ensureConfig() — configuration initialization
+  └── scope.launch { gateway.start() }   // gateway is the SDK EmbeddedGateway instance
+        ├── ensurePortIsFree() — kill stale processes occupying the port
+        ├── GatewayConfigManager.ensureConfig() — configuration initialization
         ├── ProcessBuilder launches Gateway process
-        │     Env: HOME, XDG_CONFIG_HOME, XDG_DATA_HOME
+        │     Env: HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, CLAWSEED_API_KEY, etc.
         │     Args: gateway --port 42617
         │     API Key: loaded from .clawseed/api_key
         └── waitUntilReady()
               └── Poll http://127.0.0.1:42617/health
-                    Every 500ms, max 40 attempts (20 seconds)
+                    Every 500ms, 300-second total timeout (allows first-run model download)
 
 onDestroy()
   ├── Cancel coroutines
-  ├── Destroy Gateway process
+  ├── gateway.stop() — destroy Gateway process
   └── Cleanup resources
 ```
 
@@ -266,14 +329,21 @@ onDestroy()
 ```kotlin
 // useLegacyPackaging = true in build.gradle.kts
 // libclawseed.so is extracted to nativeLibraryDir
-val binary = File(applicationInfo.nativeLibraryDir, "libclawseed.so")
+val binary = File(context.applicationInfo.nativeLibraryDir, config.binaryName)
 
-// Launch as subprocess
-process = ProcessBuilder(binary.absolutePath, "gateway", "--port", "42617")
+// EmbeddedGateway.start() launches as subprocess
+process = ProcessBuilder(binary.absolutePath, "gateway", "--port", config.port.toString())
     .redirectErrorStream(true)
     .also { pb ->
         pb.environment()["HOME"] = filesDir.absolutePath
-        pb.environment()["CLAWSEED_API_KEY"] = apiKey
+        pb.environment()["XDG_CONFIG_HOME"] = filesDir.absolutePath
+        pb.environment()["XDG_DATA_HOME"] = filesDir.absolutePath
+        // Also injects CLAWSEED_PROOT_RUNTIME_DIR, CLAWSEED_LINUX_BACKEND,
+        // ORT_DYLIB_PATH and tawcroot/PRoot variables
+        val apiKeyFile = File(filesDir, ".clawseed/api_key")
+        if (apiKeyFile.exists()) {
+            pb.environment()["CLAWSEED_API_KEY"] = apiKeyFile.readText().trim()
+        }
     }
     .start()
 ```
@@ -282,20 +352,31 @@ process = ProcessBuilder(binary.absolutePath, "gateway", "--port", "42617")
 
 ### Configuration Management
 
-`ensureConfig()` handles initialization and patching:
+`GatewayConfigManager.ensureConfig()` (called by `EmbeddedGateway.start()`) handles initialization and patching:
 
 1. Creates `~/.clawseed/` and `workspace/` directories
 2. Generates initial config if `clawseed.toml` doesn't exist
-3. Patches missing fields if it does (workspace_dir, web feature enablement, etc.)
+3. Patches missing fields if it does (workspace_dir, missing `[gateway]`/`[memory]` sections and upgrade fields, etc.); only absent keys are added, user-set values are never overwritten
 4. Auto-enables `web_fetch`, `http_request`, `web_search`
-5. Adds `allowed_domains = ["*"]` for network tools
+5. Adds `allowed_domains = ["*"]` for network tools; adds `provider = "bing"` when `[web_search]` has no provider
 
-Initial config template:
+Initial config template (`INITIAL_CONFIG` in [GatewayConfigManager.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/GatewayConfigManager.kt)):
 
 ```toml
 workspace_dir = "{WORKSPACE_DIR}"
 
 [gateway]
+session_persistence = true
+session_ttl_hours = 0
+require_pairing = false
+
+[memory]
+merge_strategy = "rrf"
+defer_embedding = true
+stable_memory_in_system_prompt = true
+conflict_mode = "combined"
+min_retention_floor = 30
+backfill_on_startup = true
 
 [web_fetch]
 enabled = true
@@ -307,27 +388,34 @@ allowed_domains = ["*"]
 
 [web_search]
 enabled = true
-provider = "duckduckgo"
+provider = "bing"
 ```
 
 ### Readiness Detection
 
 ```kotlin
+// EmbeddedGateway.waitUntilReady()
 private suspend fun waitUntilReady() {
-    val healthUrl = "http://127.0.0.1:42617/health"
-    repeat(MAX_HEALTH_ATTEMPTS) {  // 40 attempts
-        val code = // HTTP GET healthUrl
+    val maxAttempts = (config.healthCheckTimeoutMs / config.healthCheckIntervalMs).toInt()
+    val healthUrl = "http://127.0.0.1:${config.port}/health"
+    var attempts = 0
+    while (attempts < maxAttempts) {
+        val code = // HTTP GET healthUrl (500ms connect/read timeout)
         if (code in 200..299) {
-            isReady = true
-            readyCallbacks.forEach { it() }  // Notify MainActivity
+            _state.value = GatewayState.Running(config.port)
             return
         }
-        delay(500)  // 500ms interval
+        delay(config.healthCheckIntervalMs)  // 500ms interval
+        attempts++
     }
-    // Timeout → stop service
-    stopSelf()
+    // Timeout: destroy the process and mark Failed
+    process?.destroy()
+    process = null
+    _state.value = GatewayState.Failed("Gateway did not become ready in time")
 }
 ```
+
+Defaults are `healthCheckTimeoutMs = 300_000` (300 seconds) and `healthCheckIntervalMs = 500`, allowing for the first-run local embedding model download (~340MB) ([EmbeddedGatewayConfig.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/EmbeddedGatewayConfig.kt)). On timeout the service no longer calls `stopSelf()`; the gateway process is destroyed and the state becomes `GatewayState.Failed`, which the UI surfaces as a failure.
 
 ## Network Security Configuration
 
@@ -358,7 +446,7 @@ Only localhost cleartext connections are allowed (Gateway runs locally on port 4
 | Item | Value |
 |------|-------|
 | minSdk | 26 (Android 8.0) |
-| targetSdk / compileSdk | 36 (Android 15) |
+| targetSdk / compileSdk | 37 |
 | Java version | 17 |
 | Compose BOM | 2026.04.01 |
 | OkHttp | 4.12.0 |
@@ -367,10 +455,10 @@ Only localhost cleartext connections are allowed (Gateway runs locally on port 4
 
 ## Steps to Customize the Demo
 
-1. **Add tools**: Define new `ToolSpec` and corresponding handler logic in `MainActivity.kt`
+1. **Add tools**: Call `session.tools.register(name, description, parameters, handler)` on the active `ClawSeedSession` (see `ChatViewModel.registerTools()` for demo examples)
 2. **Modify UI**: Adjust Compose layout
 3. **Add permissions**: Declare device capabilities (camera, location, etc.) in `AndroidManifest.xml`
-4. **Configure Gateway**: Modify `ClawseedService.INITIAL_CONFIG` to adjust defaults
+4. **Configure Gateway**: Modify `GatewayConfigManager.INITIAL_CONFIG` (sdk/embedded) to adjust defaults
 5. **API Key**: Place in `filesDir/.clawseed/api_key` file
 
 ## Scheduled Background Tasks
@@ -431,11 +519,13 @@ Colors are centralized in `ui/theme/AppColors.kt`: neutral gray surfaces, warm g
 
 ## Soul Customization
 
-The settings UI includes a dedicated Soul editor that reads and writes workspace personality files (SOUL.md, etc.) via the `/api/personality` API endpoint. Only files in the allowlist can be edited. The Gateway restarts automatically after saving to apply personality changes.
+Workspace personality files (SOUL.md, etc.) are read and written through the `/api/personality` API endpoint; only files in the allowlist can be edited. `PUT /api/personality` only writes the files — the Gateway does not restart. The app states that changes take effect in new sessions, so personality changes apply to newly created sessions.
+
+The actual Soul editing entry point is the persona editor (`PersonaManagerScreen`), where each persona can override its own Soul. The settings screen's `SoulEditor` component and `saveSoul()` logic remain in the codebase but currently have no call site.
 
 ## Profile and Memory Management
 
-Open Memory Management next to Personas in the drawer to view About Me, Memory, and Knowledge Graph. The settings button opens the learning controls and the same provider and model selector used by Personas. Leaving the overrides empty follows the current chat. About me supports category, inferred-source, and rejected-status filters; multi-select delete/reject; delete-all-inferred; expiring change previews; conflict refresh; and one-tap undo after apply. Pending plan identity is retained across activity recreation, but a plan is never applied automatically. Memory entries show category and namespace so persona scope remains visible.
+Open Memory Management next to Personas in the drawer to view About Me, Memory, and Knowledge Graph. The settings button opens the learning controls and the same provider and model selector used by Personas. Leaving the overrides empty follows the current chat. After a reply, the app stays idle for three minutes and then runs a single background summarization pass that extracts the enabled project memory and profile items. About me supports category, inferred-source, and rejected-status filters; multi-select delete/reject; delete-all-inferred; expiring change previews; conflict refresh; and one-tap undo after apply. Pending plan identity is retained across activity recreation, but a plan is never applied automatically. Memory entries show category and namespace so persona scope remains visible.
 
 Profile tool results in chat use the same structured preview and action controls instead of parsing model text. Destructive operations require confirmation.
 
@@ -445,7 +535,7 @@ On Android 16, the app requests `NEARBY_WIFI_DEVICES` before starting the embedd
 
 ## Image conversations
 
-Configure DeepSeek with model `deepseek-v4-flash-vision-exp`. In a connected chat, use the **attachment icon inside the input field** to choose up to four gallery images, inspect thumbnails, remove an image, or retry a failed upload. Send images alone or with text. Tap a sent image to open it and pinch to zoom. Older gateways report unsupported image uploads.
+Configure DeepSeek with model `deepseek-v4-flash-vision-exp`. In a connected chat, use the **attachment icon inside the input field** ("Add attachment") to choose up to four gallery images, inspect thumbnails, remove an image, or retry a failed upload. Send images alone or with text. Tap a sent image to open it and pinch to zoom. Older gateways report unsupported image uploads.
 
 Draft copies are stored in app files and scoped to the gateway URL and session. Orientation is corrected; large images are downscaled and encoded as PNG to preserve screenshot text where possible. GIF selection uses a still frame. Failed turns retain image drafts for retry, including after process restart. Sent image history is fetched with the session's gateway authentication and survives gateway/app restarts. When earlier images leave the model context, a chat notice asks you to attach them again if needed; they remain viewable.
 
@@ -463,3 +553,5 @@ images. The gateway sends this decision in `session_start`, including on resume,
 and enforces it when processing images. Persona changes apply on new connections.
 
 See [Android file attachments](android-file-attachments.md) for document metadata, budgets and client-side reading.
+
+> AI生成

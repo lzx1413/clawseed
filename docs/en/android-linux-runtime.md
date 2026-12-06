@@ -16,7 +16,7 @@ cd clients/android
   -PruntimeBundle=../../build/proot-runtime-arm64/clawseed-proot-runtime-arm64-v8a.tar.xz
 ```
 
-The recipe requires curl, GNU tar, ar, dpkg-deb, xz and Python 3.11+. Inputs are pinned by
+The recipe requires curl, GNU tar, ar, dpkg-deb, xz, Python 3.11+, Rust and the Android NDK. Inputs are pinned by
 version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.104, Node.js 24.22.1
 and CPython 3.12.15 from python-build-standalone 20261021. Git 2.43.0 and its HTTPS transport come from Ubuntu Noble ARM64 packages pinned in `tools/proot-git-arm64.lock`. No arm64 code runs on
 the build host. Generated files are ignored under `build/proot-runtime-arm64/` and `build/tawcroot/`.
@@ -101,6 +101,26 @@ SDK 37, whereas DSH Go uses 28: installation must pass the execution probe on an
 actual Android device. Also verify HTTPS pip/npm installs, workspace persistence,
 timeouts, removal protection and recovery after restarting the app. Tawcroot and PRoot
 run with the app UID and are userspace compatibility layers, not kernel security sandboxes.
+
+### Release device regression
+
+`LinuxRuntimeDeviceTest.installsBundledRuntimeAndCreatesBothVenvKinds` installs the
+runtime from the bundle inside the current APK, then creates both copied and symlinked
+venvs and verifies pip in each. It keeps the successfully installed runtime and does not
+clear the user workspace. Install the matching Release APK over the existing app before
+running it. When building the Release AndroidTest, if Gradle 9.3.1 hits a Binary store
+dependency serialization error, use an installed Gradle 9.8.1 to build the same test target.
+
+```bash
+cd clients/android
+./gradlew :app:assembleReleaseAndroidTest -PattachmentTestBuildType=release
+adb install -r -t app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+adb shell am instrument -w \
+  -e class dev.clawseed.demo.runtime.LinuxRuntimeDeviceTest \
+  dev.clawseed.demo.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Unified command execution on device
 
 The Android `CommandBackendsDeviceTest` runs the actual Rust tool implementations.
 Build its native probe with `tools/build-command-backends-probe-android.sh`, build

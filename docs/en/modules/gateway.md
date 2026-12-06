@@ -17,7 +17,7 @@
 │        │               │                         │
 │  ┌─────┴───────────────┴──────────────────────┐ │
 │  │           Middleware Layer                   │ │
-│  │  CORS · Body limit (64KB) · Timeout (30s)  │ │
+│  │  CORS · Body limit (64KB) · Timeout (300s) │ │
 │  │  Tracing · Rate limiting · Auth             │ │
 │  └─────────────────────────────────────────────┘ │
 │                                                   │
@@ -40,7 +40,7 @@
 
 The primary communication channel, supporting the following message types:
 
-Each WebSocket connection creates its own Agent via `Agent::from_config_with_shared_components()`, reusing the shared provider, memory, observer, model, temperature, and BuiltIn tool instances from `AppState`. Per-connection components (hooks, dispatcher, skill index) are still created fresh; BuiltIn tools reuse shared `Arc<dyn Tool>` instances registered via `register_all_arc()`. See [Architecture Overview](../architecture.md) for the runtime init chain.
+Each WebSocket connection creates its own Agent via `Agent::from_config_with_shared_components_and_sources()`, reusing the shared provider, memory, observer, model, temperature, and BuiltIn tool instances from `AppState` while preserving each tool's source metadata (`SharedToolBundle`). Per-connection components (hooks, dispatcher, skill index) are still created fresh; BuiltIn tools reuse shared `Arc<dyn Tool>` instances registered via `register_all_arc()`. See [Architecture Overview](../architecture.md) for the runtime init chain.
 
 **Client → Server**:
 - `{"type": "message", "content": "..."}` — Send a chat message
@@ -93,6 +93,7 @@ request/response shapes, or authentication behavior.
 - `GET /api/memory` — List memories
 - `POST /api/memory` — Store new memory
 - `DELETE /api/memory/{key}` — Delete memory
+- `POST /api/memory/organize` — Run local maintenance on persisted memories (organize)
 
 #### User Profile
 - `GET /api/users/me/profile` — Get the authenticated local user's profile
@@ -120,6 +121,15 @@ from replacing the same key. Editing an item makes it explicit and active.
 Imported items use the `imported` source while retaining their confidence, status,
 evidence session, and expiration metadata.
 
+#### Knowledge Graph
+- `POST /api/users/me/knowledge` — Manually capture entities and evidence
+- `POST /api/users/me/knowledge/search` — Search entities
+- `POST /api/users/me/knowledge/relate` — Relate entities
+- `GET /api/users/me/knowledge/stats` — Visible-graph statistics
+- `GET /api/users/me/knowledge/entities/{entity_id}/relations` — Expand an entity's one-hop relations
+- `GET /api/users/me/knowledge/evidence/{evidence_id}` — Read one evidence record
+- `GET /api/users/me/knowledge/outbox` — Outbox record statistics
+
 #### Cron Jobs
 - `GET /api/cron` — List jobs
 - `POST /api/cron` — Add job
@@ -135,6 +145,10 @@ evidence session, and expiration metadata.
 - `GET /api/config` — Get TOML configuration
 - `PUT /api/config` — Update configuration (returns warning: provider/model/memory changes require gateway restart)
 - `GET /api/provider/models` — Proxy fetch available models using configured API key
+- `GET /api/personas` — List personas (named agent clones)
+- `GET /api/personas/{name}` — Read one persona
+- `PUT /api/personas/{name}` — Create or update a persona (preserves the existing API key)
+- `DELETE /api/personas/{name}` — Delete a persona
 
 #### Webhook
 - `POST /webhook` — Webhook ingestion (persists messages to session store, returns session_id)
@@ -186,8 +200,8 @@ impl Tool for RemoteTool {
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `MAX_BODY_SIZE` | 64KB | Request body size limit |
-| `REQUEST_TIMEOUT_SECS` | 30 | Request timeout (overridable via `CLAWSEED_GATEWAY_TIMEOUT_SECS` env var; Android default: 300s) |
-| `REMOTE_TOOL_TIMEOUT` | 30s | Remote tool execution timeout |
+| `REQUEST_TIMEOUT_SECS` | 30 | Request timeout constant (fallback for `gateway_request_timeout_secs()`). The router timeout layer resolves `CLAWSEED_GATEWAY_TIMEOUT_SECS` env var > `[gateway] timeout_secs` config; the config default is 300s on all platforms |
+| `REMOTE_TOOL_TIMEOUT_SECS` | 30s | Remote tool execution timeout |
 
 ## Image attachment protocol
 
@@ -203,3 +217,5 @@ All image operations use gateway authentication and check session ownership. The
 Metadata lives in `gateway/sessions.db`; durable files live in `gateway/images`. Unsent uploads expire after 24 hours, with collection every five minutes, on upload, and after session deletion. Collection retains any image still referenced by a message. Unavailable images produce explicit errors. The `image_context` WebSocket event lists `omitted_ids` outside the current model image budget; their history previews remain available.
 
 See [Android file attachments](../android-file-attachments.md) for document metadata, budgets and client-side reading.
+
+> AI生成

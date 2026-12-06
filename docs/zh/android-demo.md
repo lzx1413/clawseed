@@ -30,6 +30,15 @@ Android 端体现了 ClawSeed 的动静结合模型：Rust Gateway、Agent、记
   CETP 外部工具。
 - **跨应用工具**通过 CETP 自动发现并桥接到当前工具注册表。[九财花联动](integrations/jiucaihua.md)
   展示了使用真实投资数据完成工具调用闭环的方式。
+- **自定义模型渠道**（2.4.0）在 LLM 设置中新增自定义渠道，可编辑 base URL、模型、API Key、
+  wire 协议与上下文窗口（`ui/settings/SettingsViewModel.kt` 的渠道编辑）。
+- **ChatGPT 登录**（2.4.0）通过浏览器完成 ChatGPT 订阅账号 OAuth 登录，自动建立
+  `chatgpt-subscription` 渠道并拉取可用模型（`ui/settings/ChatGptSignIn.kt`）。
+- **推理强度统一控制**（2.4.0）用滑块按模型适配的档位统一调节推理强度
+  （`ui/components/ReasoningEffortSlider.kt`）。
+- **embedding 模型应用内下载**（2.4.0）APK 不再内置 embedding 模型；首次使用时在应用内从
+  ModelScope 下载 `gte-multilingual-base`（约 340MB），带 SHA-256 校验与断点续传
+  （`sdk/embedded/EmbeddingModelDownloader.kt`）。
 
 ## 整体架构
 
@@ -47,14 +56,14 @@ Android 端体现了 ClawSeed 的动静结合模型：Rust Gateway、Agent、记
 │  │  │  - 内置工具执行                            │  │  │
 │  │  │  - 远程工具桥接                            │  │  │
 │  │  └────────────────────────────────────────────┘  │  │
-│  │         ↑ ProcessBuilder 启动                     │  │
+│  │         ↑ EmbeddedGateway 启动                    │  │
 │  │         ↓ /health 轮询就绪                        │  │
 │  └──────────────────────────────────────────────────┘  │
 │                      ↕ WebSocket                       │
 │  ┌──────────────────────────────────────────────────┐  │
 │  │  MainActivity (Compose UI)                        │  │
 │  │  ┌────────────────────────────────────────────┐  │  │
-│  │  │  ClawseedClient (SDK 库)                   │  │  │
+│  │  │  ClawSeed SDK (core/android)               │  │  │
 │  │  │  - OkHttp WebSocket 连接                   │  │  │
 │  │  │  - 工具注册 (device_info 等)              │  │  │
 │  │  │  - 工具调用处理                            │  │  │
@@ -83,99 +92,148 @@ Android 端体现了 ClawSeed 的动静结合模型：Rust Gateway、Agent、记
 
 ```
 clients/android/
-├── lib/                          # ClawSeed SDK 库
-│   ├── build.gradle.kts
-│   └── src/main/kotlin/dev/clawseed/client/
-│       ├── ClawseedClient.kt     # WebSocket 客户端
-│       └── ClawseedMessages.kt   # 消息协议类型
+├── sdk/                          # ClawSeed SDK（三个 Gradle 模块）
+│   ├── core/                     # 纯 Kotlin 核心，包 dev.clawseed.sdk.core
+│   │   └── src/main/kotlin/dev/clawseed/sdk/core/
+│   │       ├── ClawSeed.kt       # createSession 入口
+│   │       ├── ClawSeedConfig.kt # Gateway 地址、鉴权与重连策略
+│   │       ├── ClawSeedSession.kt # 会话接口
+│   │       ├── client/           # ChatClient（WebSocket）、GatewayClient（REST）
+│   │       ├── model/            # ChatEvent 等协议模型
+│   │       └── tool/             # ToolRegistry、ToolSpec、ToolResult
+│   ├── android/                  # Android 集成层，包 dev.clawseed.sdk.android
+│   │   └── src/main/kotlin/dev/clawseed/sdk/android/
+│   │       ├── ClawSeedAndroid.kt # 应用级单例入口
+│   │       ├── SessionManager.kt # 会话池管理
+│   │       └── cetp/             # CETP 跨应用工具桥接
+│   └── embedded/                 # 嵌入式 Gateway，包 dev.clawseed.sdk.embedded
+│       └── src/main/kotlin/dev/clawseed/sdk/embedded/
+│           ├── EmbeddedGateway.kt      # Gateway 进程启动与健康检查
+│           ├── GatewayConfigManager.kt # 配置初始化与修补
+│           └── EmbeddingModelDownloader.kt # embedding 模型下载
 ├── app/                          # Demo 应用
 │   ├── build.gradle.kts
 │   └── src/main/kotlin/dev/clawseed/demo/
 │       ├── MainActivity.kt       # Compose 主界面
-│       └── ClawseedService.kt    # 前台服务（Gateway 进程管理）
-└── settings.gradle.kts
+│       └── ClawseedService.kt    # 前台服务（持有 EmbeddedGateway）
+└── settings.gradle.kts           # include(":sdk:core", ":sdk:android", ":sdk:embedded", ":app")
 ```
 
-### lib — SDK 库
+### sdk — SDK 库
 
 | 类 | 职责 |
 |----|------|
-| `ClawseedClient` | WebSocket 连接管理、工具注册、消息收发 |
-| `ToolSpec` | 工具规格（名称、描述、JSON Schema 参数） |
-| `ToolCallRequest` | 服务端发来的工具调用请求 |
-| `ToolCallResult` | 工具调用结果（Success / Failure） |
-| `IncomingMessage` | 所有服务端消息的密封类 |
-| `ToolCallHandler` | 工具调用处理接口（函数式接口） |
+| `ClawSeed` | SDK 入口，`createSession(ClawSeedConfig)` 创建会话 |
+| `ClawSeedConfig` | Gateway URL、bearer token 提供者、重连策略 |
+| `ClawSeedSession` | 单个聊天会话：连接/断开、发送消息、事件流、工具注册表与 REST 客户端 |
+| `ChatClient` | 内部 WebSocket 传输：协议解析、自动重连、工具调用分发 |
+| `GatewayClient` | 绑定同一 Gateway 配置的 REST 客户端 |
+| `ToolRegistry` | 客户端工具注册：`register(tool)` 或 `register(name, description, parameters, handler)` |
+| `ToolSpec` | 工具规格（名称、描述、JSON Schema 参数，`parameters: JsonObject`） |
+| `ToolResult` | 工具结果密封类（`Success` / `Failure`） |
+| `ChatEvent` | 所有服务端事件的密封类（含 `ToolCallRequested` 工具调用请求） |
+| `ClawSeedAndroid` | Android 单例入口：`SessionManager`、`GatewayClient`、CETP 桥接 |
+| `EmbeddedGateway` | 嵌入式 Gateway 进程启动、健康检查与状态流 |
 
 ### app — Demo 应用
 
 | 类 | 职责 |
 |----|------|
 | `MainActivity` | Compose UI，连接/消息/工具注册入口 |
-| `ClawseedService` | 前台服务，管理 Gateway 进程生命周期，定时任务执行 |
+| `ClawseedService` | 前台服务，持有 SDK `EmbeddedGateway` 实例管理 Gateway 生命周期，定时任务执行 |
 
-## ClawseedClient — WebSocket 客户端
+## ClawSeed SDK — 会话与工具调用
 
-### 构建器模式
+### 创建会话与注册工具
 
 ```kotlin
-val client = ClawseedClient.builder("ws://127.0.0.1:42617/ws/chat")
-    .authToken("optional-token")
-    .registerTool(ToolSpec(
-        name = "device_info",
-        description = "获取Android设备信息",
-        parameters = """{"type":"object","properties":{},"required":[]}"""
-    ))
-    .toolCallHandler { request ->
-        when (request.name) {
-            "device_info" -> ToolCallResult.Success(queryDeviceInfo())
-            else -> ToolCallResult.Failure("unknown tool")
-        }
-    }
-    .onConnected { /* 连接成功 */ }
-    .onDisconnected { /* 连接断开 */ }
-    .onChunk { text -> /* 流式文本块 */ }
-    .onThinking { text -> /* 思考过程 */ }
-    .onDone { finalText -> /* 回合完成 */ }
-    .onToolCall { id, name, args -> /* 工具调用通知 */ }
-    .onToolResult { id, name, output -> /* 工具结果通知 */ }
-    .onAborted { /* 回合中止 */ }
-    .onError { message -> /* 错误 */ }
-    .build()
+val session = ClawSeed.createSession(
+    ClawSeedConfig(
+        gatewayUrl = "http://127.0.0.1:42617",
+        authToken = null, // 也可用 authTokenProvider 动态提供 bearer token
+    )
+)
 
-client.connect()   // 建立 WebSocket 连接
-client.sendMessage("你好")  // 发送用户消息
-client.disconnect() // 断开连接
+session.tools.register(
+    name = "device_info",
+    description = "获取Android设备信息",
+    parameters = """{"type":"object","properties":{},"required":[]}""",
+) { args ->
+    ToolResult.Success(queryDeviceInfo())
+}
+
+// connect()/disconnect() 为 suspend 函数，需在协程中调用
+runBlocking {
+    session.connect()            // 建立 WebSocket 连接；可传 sessionId 恢复会话、persona 绑定分身
+    session.sendMessage("你好")   // 发送用户消息
+    session.disconnect()          // 断开连接
+}
 ```
 
-### 连接流程
+`ToolRegistry.register` 的 `parameters` 是 JSON Schema 字符串（内部解析为 `JsonObject`），handler 为 `suspend (JsonObject) -> ToolResult`；也可以直接注册实现 `ClawSeedTool` 接口的实例。
 
-1. OkHttp 建立 WebSocket 连接（readTimeout=0，支持流式）
-2. `onOpen` 回调中自动发送 `register_tools` 消息
-3. 服务端确认工具注册（`tools_registered`）
-4. 连接就绪，可发送消息
+### 事件流
 
-### 工具调用处理
+服务端消息解析为 `ChatEvent` 密封类，通过 `session.events`（`SharedFlow`）收集：
 
 ```kotlin
-// 收到 tool_call_request 消息
-private fun dispatchToolCall(request: ToolCallRequest) {
-    val handler = toolCallHandler ?: run {
-        webSocket?.send(ToolCallResult.Failure("No handler").toJson(request.id).toString())
-        return
-    }
-    executor.execute {
-        val result = runCatching { handler.handleToolCall(request) }
-            .getOrElse { ToolCallResult.Failure(it.message ?: "Exception") }
-        webSocket?.send(result.toJson(request.id).toString())
+scope.launch {
+    session.events.collect { event ->
+        when (event) {
+            is ChatEvent.TextChunk -> { /* 流式文本块 */ }
+            is ChatEvent.ThinkingChunk -> { /* 思考过程 */ }
+            is ChatEvent.Done -> { /* 回合完成（fullResponse） */ }
+            is ChatEvent.ToolCallRequested -> { /* SDK 自动分发执行，无需手动处理 */ }
+            is ChatEvent.Error -> { /* 错误 */ }
+            else -> { /* session_start、tools_registered、aborted 等 */ }
+        }
     }
 }
 ```
 
+### 连接流程
+
+1. OkHttp 建立 WebSocket 连接（readTimeout=0，支持流式），URL 携带可选的 `session_id` 与 `persona` 参数
+2. `onOpen` 回调发送 `connect` 握手与 `register_tools` 消息
+3. 服务端返回 `session_start` 并确认工具注册（`tools_registered`）
+4. 连接就绪，可发送消息；连接后新注册的工具会自动补发 `register_tools`
+5. 意外断开按 `ReconnectPolicy`（默认指数退避）自动重连；恢复会话时 `persona` 参数被网关忽略，沿用已保存绑定
+
+### 工具调用处理
+
+```kotlin
+// ChatClient 收到 tool_call_request（ChatEvent.ToolCallRequested）后自动分发
+private fun dispatchToolCall(id: String, name: String, args: JsonObject) {
+    val tool = toolRegistry.get(name)
+    if (tool == null) {
+        sendToolError(id, "Unknown tool: $name")
+        return
+    }
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+        val result = try {
+            tool.execute(args)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ToolResult.Failure(error.message ?: "Handler threw exception")
+        }
+        when (result) {
+            is ToolResult.Success -> sendToolResult(id, result.output, result.presentation, result.assets)
+            is ToolResult.Failure -> sendToolError(id, result.error)
+        }
+    }
+    activeToolCalls.put(id, job)?.cancel()
+    job.invokeOnCompletion { activeToolCalls.remove(id, job) }
+    job.start()
+}
+```
+
 **要点**：
-- 使用单线程 executor 处理工具调用，避免竞态
-- 异常被捕获并包装为 `ToolCallResult.Failure`
-- 结果通过 WebSocket 立即发送回服务端
+- 每个工具调用在独立协程中执行（IO 调度器），handler 是 suspend 函数，不再使用单线程 executor
+- 未注册的工具返回 `tool_error`（"Unknown tool: <name>"）
+- 异常被捕获并包装为 `ToolResult.Failure`；取消异常正常传播
+- 同一 id 的重复请求会取消旧任务；abort 或断开连接会取消所有进行中的工具调用
+- 结果通过 WebSocket 立即以 `tool_result` / `tool_error` 发送回服务端
 
 ## 消息协议
 
@@ -230,6 +288,8 @@ private fun dispatchToolCall(request: ToolCallRequest) {
 
 ## ClawseedService — 前台服务
 
+`ClawseedService` 持有 SDK 的 `EmbeddedGateway` 实例（[ClawseedService.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/app/src/main/kotlin/dev/clawseed/demo/ClawseedService.kt)）；二进制定位、`ensureConfig()`、`ProcessBuilder` 启动与环境变量注入都在 [EmbeddedGateway.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/EmbeddedGateway.kt) 的 `start()` 中完成。
+
 ### 生命周期
 
 ```
@@ -238,20 +298,20 @@ onCreate()
   └── startForeground("启动 clawseed gateway...")
 
 onStartCommand()
-  └── scope.launch { startGateway() }
-        ├── 提取 libclawseed.so 二进制
-        ├── ensureConfig() — 配置初始化
+  └── scope.launch { gateway.start() }   // gateway 为 SDK EmbeddedGateway 实例
+        ├── ensurePortIsFree() — 清理占用端口的残留进程
+        ├── GatewayConfigManager.ensureConfig() — 配置初始化
         ├── ProcessBuilder 启动 Gateway 进程
-        │     环境: HOME, XDG_CONFIG_HOME, XDG_DATA_HOME
+        │     环境: HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, CLAWSEED_API_KEY 等
         │     参数: gateway --port 42617
         │     API Key: 从 .clawseed/api_key 加载
         └── waitUntilReady()
               └── 轮询 http://127.0.0.1:42617/health
-                    每 500ms，最多 40 次（20 秒）
+                    每 500ms，总超时 300 秒（为首次启动下载模型预留）
 
 onDestroy()
   ├── 取消协程
-  ├── 销毁 Gateway 进程
+  ├── gateway.stop() — 销毁 Gateway 进程
   └── 清理资源
 ```
 
@@ -260,14 +320,21 @@ onDestroy()
 ```kotlin
 // APK 打包时 useLegacyPackaging = true
 // libclawseed.so 被解压到 nativeLibraryDir
-val binary = File(applicationInfo.nativeLibraryDir, "libclawseed.so")
+val binary = File(context.applicationInfo.nativeLibraryDir, config.binaryName)
 
-// 作为子进程启动
-process = ProcessBuilder(binary.absolutePath, "gateway", "--port", "42617")
+// EmbeddedGateway.start() 作为子进程启动
+process = ProcessBuilder(binary.absolutePath, "gateway", "--port", config.port.toString())
     .redirectErrorStream(true)
     .also { pb ->
         pb.environment()["HOME"] = filesDir.absolutePath
-        pb.environment()["CLAWSEED_API_KEY"] = apiKey
+        pb.environment()["XDG_CONFIG_HOME"] = filesDir.absolutePath
+        pb.environment()["XDG_DATA_HOME"] = filesDir.absolutePath
+        // 还注入 CLAWSEED_PROOT_RUNTIME_DIR、CLAWSEED_LINUX_BACKEND、
+        // ORT_DYLIB_PATH 及 tawcroot/PRoot 相关变量
+        val apiKeyFile = File(filesDir, ".clawseed/api_key")
+        if (apiKeyFile.exists()) {
+            pb.environment()["CLAWSEED_API_KEY"] = apiKeyFile.readText().trim()
+        }
     }
     .start()
 ```
@@ -276,20 +343,31 @@ process = ProcessBuilder(binary.absolutePath, "gateway", "--port", "42617")
 
 ### 配置管理
 
-`ensureConfig()` 负责初始化和修补配置：
+`GatewayConfigManager.ensureConfig()`（由 `EmbeddedGateway.start()` 调用）负责初始化和修补配置：
 
 1. 创建 `~/.clawseed/` 和 `workspace/` 目录
 2. 若 `clawseed.toml` 不存在，生成初始配置
-3. 若存在，修补缺失字段（workspace_dir、web 功能启用等）
+3. 若存在，修补缺失字段（workspace_dir、缺失的 `[gateway]`/`[memory]` 段及升级字段等），只补缺失键，不覆盖用户已设置的值
 4. 自动启用 `web_fetch`、`http_request`、`web_search`
-5. 为网络工具添加 `allowed_domains = ["*"]`
+5. 为网络工具添加 `allowed_domains = ["*"]`；`[web_search]` 缺少 provider 时补 `provider = "bing"`
 
-初始配置模板：
+初始配置模板（[GatewayConfigManager.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/GatewayConfigManager.kt) 的 `INITIAL_CONFIG`）：
 
 ```toml
 workspace_dir = "{WORKSPACE_DIR}"
 
 [gateway]
+session_persistence = true
+session_ttl_hours = 0
+require_pairing = false
+
+[memory]
+merge_strategy = "rrf"
+defer_embedding = true
+stable_memory_in_system_prompt = true
+conflict_mode = "combined"
+min_retention_floor = 30
+backfill_on_startup = true
 
 [web_fetch]
 enabled = true
@@ -301,27 +379,34 @@ allowed_domains = ["*"]
 
 [web_search]
 enabled = true
-provider = "duckduckgo"
+provider = "bing"
 ```
 
 ### 就绪检测
 
 ```kotlin
+// EmbeddedGateway.waitUntilReady()
 private suspend fun waitUntilReady() {
-    val healthUrl = "http://127.0.0.1:42617/health"
-    repeat(MAX_HEALTH_ATTEMPTS) {  // 40 次
-        val code = // HTTP GET healthUrl
+    val maxAttempts = (config.healthCheckTimeoutMs / config.healthCheckIntervalMs).toInt()
+    val healthUrl = "http://127.0.0.1:${config.port}/health"
+    var attempts = 0
+    while (attempts < maxAttempts) {
+        val code = // HTTP GET healthUrl（500ms 连接/读取超时）
         if (code in 200..299) {
-            isReady = true
-            readyCallbacks.forEach { it() }  // 通知 MainActivity
+            _state.value = GatewayState.Running(config.port)
             return
         }
-        delay(500)  // 500ms 间隔
+        delay(config.healthCheckIntervalMs)  // 500ms 间隔
+        attempts++
     }
-    // 超时则停止服务
-    stopSelf()
+    // 超时：销毁进程并置为 Failed
+    process?.destroy()
+    process = null
+    _state.value = GatewayState.Failed("Gateway did not become ready in time")
 }
 ```
+
+默认 `healthCheckTimeoutMs = 300_000`（300 秒）、`healthCheckIntervalMs = 500`，为首次启动下载本地 embedding 模型（约 340MB）预留时间（[EmbeddedGatewayConfig.kt](https://github.com/lzx1413/clawseed/blob/main/clients/android/sdk/embedded/src/main/kotlin/dev/clawseed/sdk/embedded/EmbeddedGatewayConfig.kt)）。超时不再 `stopSelf()`，而是销毁 Gateway 进程并把状态置为 `GatewayState.Failed`，由 UI 按状态展示失败。
 
 ## 网络安全配置
 
@@ -352,7 +437,7 @@ private suspend fun waitUntilReady() {
 | 项目 | 值 |
 |------|-----|
 | minSdk | 26 (Android 8.0) |
-| targetSdk / compileSdk | 36 (Android 15) |
+| targetSdk / compileSdk | 37 |
 | Java 版本 | 17 |
 | Compose BOM | 2026.04.01 |
 | OkHttp | 4.12.0 |
@@ -361,10 +446,10 @@ private suspend fun waitUntilReady() {
 
 ## 自定义 Demo 的步骤
 
-1. **添加工具**：在 `MainActivity.kt` 中定义新的 `ToolSpec` 和对应的处理逻辑
+1. **添加工具**：在活动的 `ClawSeedSession` 上调用 `session.tools.register(name, description, parameters, handler)`（Demo 示例见 `ChatViewModel.registerTools()`）
 2. **修改 UI**：调整 Compose 布局
 3. **添加权限**：如需设备能力（相机、位置等），在 `AndroidManifest.xml` 中声明
-4. **配置 Gateway**：修改 `ClawseedService.INITIAL_CONFIG` 调整默认配置
+4. **配置 Gateway**：修改 `GatewayConfigManager.INITIAL_CONFIG`（sdk/embedded）调整默认配置
 5. **API Key**：放置在 `filesDir/.clawseed/api_key` 文件中
 
 ## 定时后台任务
@@ -425,7 +510,9 @@ private suspend fun waitUntilReady() {
 
 ## Soul 自定义
 
-设置界面包含专门的 Soul 编辑器，通过 `/api/personality` API 端点读写工作区人格文件（SOUL.md 等）。仅允许编辑白名单中的文件。保存后 Gateway 自动重启以应用人格变更。
+工作区人格文件（SOUL.md 等）通过 `/api/personality` API 端点读写，仅允许编辑白名单中的文件。`PUT /api/personality` 只写入文件，不会重启 Gateway；应用文案为“修改后需要新会话才能生效”，人格变更在新建会话时生效。
+
+Soul 的实际编辑入口在分身编辑页（`PersonaManagerScreen`），每个分身可以覆盖自己的 Soul。设置页保留了 `SoulEditor` 组件与 `saveSoul()` 逻辑，但当前没有调用入口。
 
 ## 画像与记忆管理
 
@@ -439,7 +526,7 @@ private suspend fun waitUntilReady() {
 
 ## 图片对话
 
-配置 DeepSeek，模型选择 `deepseek-v4-flash-vision-exp`。连接会话后点击“添加图片”，从相册选取最多 4 张，检查缩略图、移除或重试上传；支持纯图片及图文发送。点击已发送图片放大并双指缩放。旧 Gateway 会明确提示不支持图片上传。
+配置 DeepSeek，模型选择 `deepseek-v4-flash-vision-exp`。连接会话后点击输入栏内的“添加附件”图标，从相册选取最多 4 张，检查缩略图、移除或重试上传；支持纯图片及图文发送。点击已发送图片放大并双指缩放。旧 Gateway 会明确提示不支持图片上传。
 
 图片草稿副本保存在 App 文件目录，按 Gateway 地址和会话隔离。处理时校正方向，按需缩小并转成 PNG，尽量保留截图文字清晰度；GIF 使用静态帧。发送失败保留图片草稿，进程重启后也可重试。历史图片通过会话对应的 Gateway 认证读取，App 或 Gateway 重启后仍可恢复。旧图超出模型图片上下文时会提示重新附图，但历史仍可查看。
 
@@ -454,3 +541,5 @@ Gateway 在 `session_start`（包括恢复会话）返回这一判断，并在�
 分身修改在新建连接后生效。
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
+
+> AI生成

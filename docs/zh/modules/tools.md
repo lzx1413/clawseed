@@ -2,7 +2,7 @@
 
 ## 概述
 
-`clawseed-tools` 包含 25+ 内置工具的具体实现。所有工具仅依赖 `clawseed-api` 的 trait。需要运行时依赖（Memory 等）的工具通过构造函数注入获取。
+`clawseed-tools` 包含 25+ 内置工具的具体实现。工具接口基于 `clawseed-api` 的 trait，但本 crate 还依赖 `clawseed-config` 与 `clawseed-memory`（[Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)）；例如 `KnowledgeTool` 在注册时直接注入 `SqliteKnowledgeStore`（[registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)）。需要运行时依赖（Memory 等）的工具通过构造函数注入获取。
 
 ClawSeed 的动态工具也采用 CETP 语义：Linux Runtime 中的 Python/Node.js 插件使用 stdio 传输，Android 外部应用使用 ContentProvider 传输，远程客户端使用 WebSocket 传输。传输不同，但都转换为统一的 `Tool`/`ToolSpec`，由同一套注册、Hook、审批和安全策略处理。
 
@@ -68,6 +68,7 @@ HTML 提取会移除脚本、样式、导航、页脚、侧栏、表单和隐藏
 | `ShellTool` | `shell` | 选择 host/Linux 后端同步执行工作区命令 |
 | `BackgroundRunTool` | `background_run` | 选择 host/Linux 后端启动命令，立即返回作业 ID |
 | `LinuxExecTool` | `linux_exec` | `shell` 的 Linux 兼容入口，新调用使用 `shell` + `backend=linux` |
+| `RuntimeStatusTool` | `runtime_status` | 检查 Linux 运行时是否就绪，及其活动 manifest 列出的内置工具与版本（如 Python、Node.js、Git） |
 | `PluginCreateTool` | `plugin_create` | 生成 Python 或 Node.js CETP 插件脚手架 |
 | `PluginListTool` | `plugin_list` | 列出插件 manifest、校验状态和加载策略 |
 | `PluginValidateTool` | `plugin_validate` | 校验插件 manifest、入口和 CETP 握手 |
@@ -115,13 +116,13 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 |------|------|------|
 | `CalculatorTool` | `calculator` | 数学计算（25+ 函数） |
 | `JavaScriptTool` | `eval_javascript` | 沙箱化 QuickJS ES2020 执行，限制运行时间和输出大小 |
-| `LlmTaskTool` | `llm_task` | LLM 子任务 |
 | `KnowledgeTool` | `knowledge` | 手动捕获实体和证据、检索实体或一跳关系、关联实体、统计可见图谱 |
 | `AskUserTool` | `ask_user` | 请求当前用户确认、选择或输入短文本 |
+| `BackupTool` | `backup` | 备份管理 |
 
 `ask_user` 支持 `confirm`、`single_select`、`multi_select` 和 `text` 四类问题。Gateway 请求绑定会话、回合和工具调用 ID，只接受第一次有效回答。待回答问题五分钟后过期，并随 Agent 回合取消。工具拒绝索取密码、API Key、访问令牌和支付信息。交互式 CLI 使用终端输入，非交互入口返回 `interaction_unavailable`。
-| `ModelRoutingConfigTool` | `model_routing_config` | 模型路由配置 |
-| `BackupTool` | `backup` | 备份管理 |
+
+> `LlmTaskTool`（`llm_task`）与 `ModelRoutingConfigTool`（`model_routing_config`）目前是占位 stub，`execute()` 恒失败，因此注册表故意不注册它们（[registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs) 注释："intentionally NOT registered… so the model never sees capabilities it cannot use"），待真实实现落地后再注册。
 
 `csv_process` 的 `operation` 支持 `inspect`、`read`、`query`、`write` 和 `append`。读取与查询支持工作区相对路径、UTF-8（可带 BOM）、引号字段、字段内换行、自定义单字符分隔符和分页；`query` 还支持选择列、多个条件过滤以及按列排序。`write` 接受 `headers` 和数组或对象形式的 `rows` 并覆盖写入文件；`append` 读取现有文件表头并将数组或对象形式的 `rows` 追加到文件末尾。两种写入操作都只允许写入工作区，并使用原子替换和进程内串行保护；输入文件最多 20 MiB、20 万条记录，单次返回最多 1000 行且返回 JSON 不超过 1 MiB。
 
@@ -133,7 +134,7 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 pub fn all_tools(workspace_dir: PathBuf, config: &Config, memory: Arc<dyn Memory>) -> Vec<Box<dyn Tool>>
 ```
 
-> **注意：** `crates/clawseed-agent/src/tools.rs` 中有一个过渡性的 `all_tools_with_runtime()` 函数，签名臃肿（13 个参数，大多未使用），实际委托给本 crate 的 `all_tools()`。agent crate 的 `tools.rs` 是 stub/re-export 层——真正的实现在本 crate 中。
+> **注意：** `crates/clawseed-agent/src/tools.rs` 中有一个过渡性的 `all_tools_with_runtime()` 函数，签名臃肿（16 个参数，大多未使用），实际委托给本 crate 的 `all_tools()`。agent crate 的 `tools.rs` 是 stub/re-export 层——真正的实现在本 crate 中。
 
 1. 实例化所有内置工具
 2. 根据配置过滤条件启用/禁用
@@ -221,3 +222,5 @@ impl Tool for MemoryStoreTool {
 启用画像存储后，注册表会加入 `user_profile_search`、`user_profile_change_plan`、`user_profile_apply_plan` 和 `user_profile_undo`。搜索只读；写操作先返回结构化 `ContentBlock::Profile` 预览，包含变更前后值和确认动作。应用时校验身份、版本、TTL、条目上限和单次执行状态，成功后返回可撤销的 operation ID。
 
 这些工具不接受模型可控的 `user_id` 参数，而是从 `ToolContext` 读取认证 `UserContext`。结构化 presentation 只供客户端展示；普通 `ToolResult.output` 仍是提供给模型的结果。
+
+> AI生成

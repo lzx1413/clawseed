@@ -37,7 +37,7 @@ ClawSeed 的 Skill 系统让你可以定义可复用的工作流，LLM 可以按
 │     │    ├─ activate: 加载 + 权限检查 + 注入提示         │
 │     │    └─ deactivate: 移除 + 重建提示                  │
 │     │                                                    │
-│     └─ 其他 → tool_registry.find(name).execute()        │
+│     └─ 其他 → tool_registry.get_tool(name).execute()    │
 │                                                         │
 │  5. 格式化结果 → 追加到历史                              │
 │  6. 循环直到无 tool_calls 或达到最大迭代次数             │
@@ -50,7 +50,7 @@ ClawSeed 的 Skill 系统让你可以定义可复用的工作流，LLM 可以按
 ### Agent 初始化
 
 ```
-1. load_skill_index(workspace_dir, config)
+1. load_skill_index(workspace_dir)
      → 按优先级扫描 Skill 根目录
      → 读取每个 Skill 目录的 manifest.toml
      → 提取 name、description、triggers、permissions
@@ -238,3 +238,5 @@ You are an autonomous coding agent.
 | `action` | string | 否 | `"activate"`（默认）或 `"deactivate"` |
 
 Agent 在循环中拦截 Skill 工具调用。激活操作加载完整 Skill 内容、检查权限、重建系统提示。工具结果包含人类可读的确认信息 —— 不会向 LLM、Hooks 或 Observers 暴露内部 JSON。
+
+> AI生成

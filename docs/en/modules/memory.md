@@ -14,9 +14,11 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 `memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
 
+`memory.provider` and `memory.model` select the model for background profile inference. When both are unset, they follow the current chat; with a provider configured, its default model or a manually selected model is used. Project memory consolidation keeps the existing rules. Android's “Memory management” saves these settings through the existing gateway config-update and restart flow.
+
 ## Knowledge Graph Boundary
 
-The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the session idle coordinator, profile validation, and Core memory store. The graph does not duplicate conversational Evidence or run an independent lease worker.
+The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation. The graph does not duplicate conversational Evidence or run an independent lease worker.
 
 Knowledge backup and cross-device transfer reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool`. Do not add a second backup protocol for Knowledge.
 
@@ -93,14 +95,19 @@ pub trait Memory: Send + Sync {
     async fn purge_namespace(&self, namespace: &str) -> Result<usize>;
     async fn purge_session(&self, session_id: &str) -> Result<usize>;
     async fn count(&self) -> Result<usize>;
-    async fn export(&self, filter: Option<MemoryExportFilter>) -> Result<Vec<MemoryEntry>>;
+    async fn export(&self, filter: &ExportFilter) -> Result<Vec<MemoryEntry>>;
     async fn health_check(&self) -> bool;
     // Default implementations:
     async fn top_core_memories(&self, limit: usize) -> Result<Vec<MemoryEntry>>;  // SqliteMemory overrides
-    async fn reindex(&self) -> Result<usize>;
-    async fn backfill_embeddings(&self, batch_size: usize) -> Result<usize>;
+    async fn top_core_memories_scoped(&self, namespace: &str, limit: usize) -> Result<Vec<MemoryEntry>>;
+    fn semantic_search_status(&self) -> &'static str;  // Defaults to "keyword"
+    async fn organize(&self) -> Result<MaintenanceStats>;  // Default returns an unsupported error
+    fn accessible_namespaces(&self) -> Vec<String>;  // Defaults to vec!["default"]
+    async fn recall_scoped_with_embeddings(&self, query: MemoryQuery<'_>) -> Result<Vec<MemoryEntry>>;  // Default delegates to recall_scoped
 }
 ```
+
+`reindex()` and `backfill_embeddings(batch_size)` are not Memory trait methods; they are inherent methods of `SqliteMemory` ([sqlite.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-memory/src/sqlite.rs)).
 
 ### sqlite.rs — SQLite Backend
 
@@ -164,7 +171,7 @@ Three embedding provider implementations:
 **Embedding Provider Resolution** (in `resolve_embedding_provider`):
 
 Priority order:
-1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding` (requires `local-embedding` feature). Model files auto-downloaded from HuggingFace if missing.
+1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding` (requires `local-embedding` feature). If model files are missing, the default INT8 `gte-multilingual-base` is auto-downloaded from ModelScope; only the FP32 `gte-multilingual-base-full` variant uses HuggingFace. On Android the Rust side does not auto-download: it returns an error directing the user to download via the in-app memory settings.
 2. `memory.embedding_provider = "openai" | "openrouter" | "custom:URL"` → `OpenAiEmbedding` with remote API. Default model: `text-embedding-3-small`, default dims: 1536.
 3. `providers.embedding_routes` non-empty (legacy path) → `OpenAiEmbedding` from first route.
 4. None of the above → `NoopEmbedding` (keyword-only, backward compat).
@@ -252,7 +259,7 @@ Each chunk carries its heading context (`Rc<str>` for shared heading strings acr
 Feature-gated (`local-embedding`) module that manages local embedding model files:
 
 - **Model directory**: `{workspace_dir}/models/{model_name}/`
-- **Auto-download**: If model files are missing, downloads from HuggingFace repos
+- **Auto-download**: If model files are missing, the default INT8 `gte-multilingual-base` is downloaded from ModelScope; only the FP32 `gte-multilingual-base-full` variant is downloaded from HuggingFace. On Android there is no auto-download: an error directs the user to download via the in-app memory settings
 - **Supported models**: `gte-multilingual-base` (INT8, default), `gte-multilingual-base-full` (FP32)
 - **ONNX Runtime**: On desktop, `libonnxruntime.so` is downloaded to the model directory and preloaded via `ort::util::preload_dylib()`. On Android, the .so is bundled in `jniLibs/` and the gateway sets `ORT_DYLIB_PATH` environment variable.
 - **Idempotent**: Only downloads when files are missing; skips if already present
@@ -397,7 +404,7 @@ embedding_dims = 768                      # Vector dimensions (optional, auto-de
 embedding_cache_max = 10000               # Embedding cache size (default: 10000)
 backfill_on_startup = false               # Batch backfill NULL embeddings on startup (default: false)
 auto_recall = true                        # Auto-recall relevant memories per turn (default: true)
-auto_recall_limit = 5                     # Max recalled entries per turn (default: 5)
+auto_recall_limit = 3                     # Max recalled entries per turn (default: 3)
 stable_memory_in_system_prompt = true     # Inject Core memories into system prompt (default: true if auto_recall)
 # Per-category retention floors (default: no floor)
 # min_retention_floor = 50                # Global floor for all categories
@@ -406,3 +413,5 @@ stable_memory_in_system_prompt = true     # Inject Core memories into system pro
 ```
 
 **Persistent memory index**: With `stable_memory_in_system_prompt` enabled, the system includes sorted Core lookup keys and historical-reference guidance, not complete event bodies. Referenced entries remain eligible for relevant recall. Profile and memory references follow fixed tool/safety/skill discovery instructions to preserve their common prefix. Historical conversation bodies are not rewritten.
+
+> AI生成

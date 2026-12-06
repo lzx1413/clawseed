@@ -63,16 +63,16 @@ cargo run -- gateway --host 0.0.0.0 --port 3000
 | 架构参数 | Rust Target | Android ABI |
 |----------|-------------|-------------|
 | `aarch64` | `aarch64-linux-android` | `arm64-v8a` |
-| `x86_64` | `x86_64-linux-linux` | `x86_64` |
+| `x86_64` | `x86_64-linux-android` | `x86_64` |
 | `armv7` | `armv7-linux-androideabi` | `armeabi-v7a` |
 
 ### NDK 配置
 
-脚本自动查找 Android NDK：
+脚本按以下顺序确定 NDK 根目录，不做版本扫描，固定拼接 `ndk/29.0.14206865`：
 
-1. 优先使用 `ANDROID_NDK_ROOT` 环境变量
-2. 其次使用 `ANDROID_HOME/ndk/` 下的最新版本
-3. 默认路径：`$HOME/Android/Sdk/ndk/29.0.14206865`
+1. 优先使用 `ANDROID_NDK_ROOT` 环境变量（直接作为 NDK 根目录）
+2. 其次使用 `ANDROID_HOME/ndk/29.0.14206865`
+3. `ANDROID_HOME` 未设置时，兜底根路径为 `/home/zuoxin/Android/Sdk`，即 `/home/zuoxin/Android/Sdk/ndk/29.0.14206865`
 
 NDK 需要的组件：
 - NDK clang 编译器（API level 21+）
@@ -81,25 +81,31 @@ NDK 需要的组件：
 
 ### 编译输出
 
-二进制文件自动复制到 Android 项目的 jniLibs 目录：
+二进制文件自动复制到 Android 项目的 jniLibs 目录；构建脚本还会从 ONNX Runtime 官方 AAR 提取 `libonnxruntime.so` 一并放入对应 ABI 目录（供 local-embedding 的 load-dynamic 模式运行时加载）：
 
 ```
 clients/android/app/src/main/jniLibs/
 ├── arm64-v8a/
-│   └── libclawseed.so
+│   ├── libclawseed.so
+│   └── libonnxruntime.so
 ├── armeabi-v7a/
-│   └── libclawseed.so
+│   ├── libclawseed.so
+│   └── libonnxruntime.so
 └── x86_64/
-    └── libclawseed.so
+    ├── libclawseed.so
+    └── libonnxruntime.so
 ```
+
+若 AAR 中缺少对应 ABI 的 `libonnxruntime.so`，脚本会警告并跳过，该设备上的 embedding 回退为纯关键词检索。
 
 ### Feature Flags
 
-Android 构建使用 `--no-default-features --features android`。
+Android 构建使用 `--no-default-features --features android,local-embedding`（脚本内 `FEATURES="android,local-embedding"`）。
 
 | Crate | Feature | 默认 | 说明 |
 |-------|---------|------|------|
-| `clawseed` | `android` | yes | Android 平台适配 |
+| `clawseed` | `android` | no | Android 平台适配（构建脚本显式启用） |
+| `clawseed` | `local-embedding` | yes | 本地 embedding（构建脚本显式启用） |
 | `clawseed-agent` | `cron-engine` | yes | 定时任务引擎 |
 | `clawseed-gateway` | `channel-nostr` | no | Nostr 通道 |
 | `clawseed-gateway` | `observability-prometheus` | no | Prometheus 指标 |
@@ -183,7 +189,7 @@ ADB_BIN=/mnt/c/Users/Lenovo/AppData/Local/Android/Sdk/platform-tools/adb.exe \
 - PRoot ELF 成功从 App 私有目录执行；
 - `PROOT_LOADER`、`LD_LIBRARY_PATH`、`PROOT_TMP_DIR` 和 `PROOT_L2S_DIR` 生效；
 - Ubuntu Base rootfs 中的 `/etc/lsb-release` 可被真实 guest shell 读取；
-- Gateway 日志报告真实 runtime generation 为 `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb`；
+- Gateway 日志报告真实 runtime generation 为 `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb`（历史记录；该 runtime 已被 proot 5.1.107.104（r4）取代）；
 - `/api/tools` 注册了 `runtime_status` 和 `linux_exec`。
 
 本次测试 bundle SHA-256：
@@ -194,15 +200,15 @@ ADB_BIN=/mnt/c/Users/Lenovo/AppData/Local/Android/Sdk/platform-tools/adb.exe \
 
 ## 其他交叉编译目标
 
-项目在 `.cargo/config.toml` 中配置了多个交叉编译目标：
+项目在 `.cargo/config.toml` 中配置了多个交叉编译目标。注意：musl/Windows 目标只设置 rustflags，未配置 linker（需环境自行提供，如 musl-gcc）；仅 `aarch64-unknown-linux-gnu` 显式配置了 linker；Android 目标的 linker 由构建脚本通过 `CARGO_TARGET_*_LINKER` 环境变量注入：
 
-| Target | 用途 | 链接器 |
+| Target | 用途 | .cargo/config.toml 配置 |
 |--------|------|--------|
-| `x86_64-unknown-linux-musl` | Linux 静态链接 | musl-gcc |
-| `aarch64-unknown-linux-gnu` | ARM64 Linux (Graviton) | aarch64-linux-gnu-gcc |
-| `aarch64-unknown-linux-musl` | ARM64 静态链接 | musl-gcc |
-| `x86_64-pc-windows-msvc` | Windows | MSVC |
-| `aarch64-linux-android` | Android | NDK clang |
+| `x86_64-unknown-linux-musl` | Linux 静态链接 | 仅 rustflags：`-C link-arg=-static` |
+| `aarch64-unknown-linux-gnu` | ARM64 Linux (Graviton) | linker = `aarch64-linux-gnu-gcc` |
+| `aarch64-unknown-linux-musl` | ARM64 静态链接 | 仅 rustflags：`-static` + 8MB 栈 |
+| `x86_64-pc-windows-msvc` | Windows | 仅 rustflags：`/STACK:8388608` |
+| `aarch64-linux-android` | Android | rustflags：8MB 栈；linker 由构建脚本环境变量注入（NDK clang） |
 
 ```bash
 # 编译 Linux 静态二进制
@@ -225,7 +231,7 @@ cargo test -p clawseed-agent
 cargo test -p clawseed-tools
 
 # 运行特定测试
-cargo test -p clawseed-agent test_single_tool_call
+cargo test -p clawseed-agent e2e_single_tool_call_cycle
 
 # 使用 cargo-nextest（并行执行，更快）
 cargo nextest run --locked --workspace
@@ -275,23 +281,18 @@ cargo test -- --ignored
 ### 流程图
 
 ```
-┌─────────┐     ┌──────────────────────────────────┐     ┌──────────────┐
-│  Lint    │────→│           Build + Check           │────→│    Test      │
-│ (15 min) │     │  ┌─────────┐    ┌──────────────┐ │     │  (30 min)    │
-│          │     │  │  Build  │    │    Check     │ │     │  nextest     │
-│  fmt     │     │  │ Linux   │    │ all-features │ │     │  --locked    │
-│  clippy  │     │  │ macOS   │    │ no-default   │ │     │  --workspace │
-└─────────┘     │  └─────────┘    └──────────────┘ │     └──────┬───────┘
-                └──────────────────────────────────┘            │
-                                                                ↓
-┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐
-│  Security    │  │  Coverage    │  │      ADF Guard           │
-│  (15 min)    │  │  (30 min)    │  │      (5 min)             │
-│  cargo-deny  │  │  llvm-cov    │  │  文件大小检查             │
-│  licenses    │  │  HTML + LCOV │  │  >1000 行警告            │
-│  advisories  │  │              │  │  >3 个文件 error          │
-└──────────────┘  └──────────────┘  └──────────────────────────┘
+┌─────────┐     ┌──────────────────────────────────────────────────┐     ┌───────────────────┐
+│  Lint   │────→│         Build / Check / Test（三者并行）           │────→│ CI Required Gate  │
+│ (15 min)│     │  ┌──────────┐  ┌──────────────┐  ┌────────────┐  │     │  if: always()     │
+│         │     │  │  Build   │  │    Check     │  │    Test    │  │     │  任一 failure /   │
+│  fmt    │     │  │  x86_64  │  │ all-features │  │  nextest   │  │     │  cancelled → 失败 │
+│  clippy │     │  │  Linux   │  │ no-default   │  │  --locked  │  │     └───────────────────┘
+│         │     │  │ (40 min) │  │ (20 min)     │  │ (30 min)   │  │
+└─────────┘     │  └──────────┘  └──────────────┘  └────────────┘  │
+                └──────────────────────────────────────────────────┘
 ```
+
+五个 job 全部运行在 ubuntu-latest，Rust 1.95.0。Lint 是快速门禁；Build、Check、Test 均只依赖 Lint，三者并行；Gate 汇总全部结果。
 
 ### 阶段详情
 
@@ -299,52 +300,37 @@ cargo test -- --ignored
 
 - Rust 1.95.0 + rustfmt + clippy
 - `cargo fmt --all -- --check`
-- `cargo clippy -- -D warnings`（所有警告视为错误）
+- `cargo clippy --workspace --all-targets -- -D warnings`（所有警告视为错误）
 - 使用 rust-cache 加速
 
 #### Stage 2: Build（40 分钟超时，依赖 Lint）
 
-- **并行构建两个平台**：
-  - `x86_64-unknown-linux-gnu`（ubuntu-latest）
-  - `aarch64-apple-darwin`（macos-14）
-- Linux 安装 mold 链接器
-- `cargo build --profile ci --locked --target`
+- 构建矩阵仅一个目标：`x86_64-unknown-linux-gnu`（ubuntu-latest）
+- 安装 mold 链接器（clang + `-C link-arg=-fuse-ld=mold`）
+- `cargo build --profile ci --locked --target x86_64-unknown-linux-gnu`
 
-#### Stage 2b: Check（20 分钟超时，与 Build 并行）
+#### Stage 2b: Check（20 分钟超时，与 Build 并行，依赖 Lint）
 
 - Feature 矩阵检查：
   - `--all-features`
   - `--no-default-features`
 - `cargo check --locked`
 
-#### Stage 3: Test（30 分钟超时，依赖 Lint）
+#### Stage 3: Test（30 分钟超时，依赖 Lint，与 Build/Check 并行）
 
 - 使用 **cargo-nextest** 并行执行
 - `cargo nextest run --locked --workspace`
-- Linux 安装 mold 链接器
+- 安装 mold 链接器（clang + `-C link-arg=-fuse-ld=mold`）
 
-#### Stage 4: Security（15 分钟超时，与 Test 并行）
+#### Stage 4: CI Required Gate（`if: always()`）
 
-- **cargo-deny** 检查许可证、来源和安全公告
-- `cargo deny check`
-- 配置：`.cargo/audit.toml`
-
-#### Stage 5: Coverage（30 分钟超时，并行）
-
-- **cargo-llvm-cov** 生成覆盖率
-- HTML + LCOV 报告
-- 上传 `lcov.info` 为 artifact
-
-#### Stage 6: ADF Guard（5 分钟超时，并行）
-
-- 检查 Rust 文件大小
-- >1000 行：警告
-- >3 个文件超过 1000 行：错误
+- 汇总 lint/build/check/test 四个 job 的结果
+- 任一 job 为 `failure` 或 `cancelled` 时整体失败
 
 ### 并发控制
 
-- 新的推送自动取消进行中的同分支构建
-- 所有阶段必须通过才算成功
+- 并发分组为 `ci-<PR 编号或提交 SHA>`，`cancel-in-progress: true`：新推送自动取消同组进行中的构建
+- 所有 job 必须通过才算成功
 
 ## 代码质量工具
 
@@ -368,3 +354,5 @@ cargo audit
 # 使用 release-fast profile 编译 + samply 分析
 ./tools/profile.sh
 ```
+
+> AI生成

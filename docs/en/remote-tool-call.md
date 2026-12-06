@@ -12,7 +12,7 @@ Remote Tool Call is one of ClawSeed's core features, allowing mobile clients to 
 ┌──────────────────┐                          ┌──────────────────┐
 │   Mobile Client   │                          │   Gateway Server  │
 │                  │                          │                  │
-│  ClawseedClient  │   1. register_tools      │  WebSocket       │
+│ ClawSeedSession  │   1. register_tools      │  WebSocket       │
 │  (OkHttp WS)     │ ──────────────────────→  │  Handler         │
 │                  │                          │       ↓          │
 │                  │   2. tools_registered    │  RemoteTool      │
@@ -24,8 +24,8 @@ Remote Tool Call is one of ClawSeed's core features, allowing mobile clients to 
 │                  │                          │   ToolRegistry>) │
 │                  │                          │                  │
 │  Tool Executor   │   3. tool_call_request   │  Agent Loop      │
-│  (ToolCall       │ ←──────────────────────  │  calls RemoteTool│
-│   Handler)       │                          │  .execute()      │
+│  (ToolRegistry   │ ←──────────────────────  │  calls RemoteTool│
+│   handler)       │                          │  .execute()      │
 │                  │                          │                  │
 │                  │   4. tool_result         │  Waits for       │
 │                  │ ──────────────────────→  │  response        │
@@ -44,36 +44,60 @@ Remote Tool Call is one of ClawSeed's core features, allowing mobile clients to 
 
 ```rust
 pub struct RemoteTool {
-    spec: ToolSpec,
-    request_tx: mpsc::Sender<RemoteToolRequest>,
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
+    handle: Arc<RemoteToolRegistryHandle>,
 }
 
 #[async_trait]
 impl Tool for RemoteTool {
-    fn name(&self) -> &str { &self.spec.name }
-    fn description(&self) -> &str { &self.spec.description }
-    fn parameters_schema(&self) -> Value { self.spec.parameters.clone() }
+    fn name(&self) -> &str { &self.name }
+    fn description(&self) -> &str { &self.description }
+    fn parameters_schema(&self) -> serde_json::Value { self.parameters.clone() }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, args: serde_json::Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
+        let call_id = uuid::Uuid::new_v4().to_string();
         let (response_tx, response_rx) = oneshot::channel();
-        let call_id = Uuid::new_v4().to_string();
 
-        // Send request to WebSocket handler
-        self.request_tx.send(RemoteToolRequest {
-            call_id: call_id.clone(),
-            tool_name: self.spec.name.clone(),
-            args,
-            response_tx,
-        }).await?;
+        // Send request to the WebSocket handler (ws.rs)
+        let request = RemoteToolRequest { call_id, tool_name: self.name.clone(), args, response_tx };
+        if self.handle.request_tx.send(request).await.is_err() {
+            return Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some("WebSocket handler not available".into()),
+                presentation: None,
+            });
+        }
 
         // Wait for client response (30-second timeout)
-        match tokio::time::timeout(
-            Duration::from_secs(30),
-            response_rx,
-        ).await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(_)) => Err(anyhow!("Channel closed")),
-            Err(_) => Err(anyhow!("Remote tool timeout (30s)")),
+        match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await {
+            Ok(Ok(result)) => {
+                let mut result = result;
+                // Materialize media assets referenced by presentation, replacing paths with asset_id
+                materialize_remote_media(&self.handle, ctx, &mut result).await?;
+                Ok(ToolResult {
+                    success: result.success,
+                    output: result.output,
+                    error: result.error,
+                    presentation: result.presentation,
+                })
+            }
+            Ok(Err(_)) => Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some("Response channel closed".into()),
+                presentation: None,
+            }),
+            Err(_) => Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(format!(
+                    "Timeout waiting for remote tool response after {REMOTE_TOOL_TIMEOUT_SECS}s"
+                )),
+                presentation: None,
+            }),
         }
     }
 }
@@ -82,19 +106,28 @@ impl Tool for RemoteTool {
 **Key design**:
 - Uses `mpsc::Sender` to send requests to the WebSocket handler
 - Uses `oneshot::channel` to await a single response
-- 30-second timeout prevents indefinite waiting
-- Does not use `ToolContext` (no access to server-side capabilities)
+- 30-second timeout prevents indefinite waiting; timeout, closed response channel, and unavailable handler all return `Ok(ToolResult { success: false, .. })` rather than `Err`, so the agent receives a structured failure result
+- Uses `ToolContext`: `execute` reads `user_id`/`session_id` via `ctx.user_context()` to persist assets referenced by `presentation` into session asset storage, replacing relative paths with `asset_id`
 
 ### RemoteToolRegistryHandle — Tool Registration Manager
 
 ```rust
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RemoteToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Clone)]
 pub struct RemoteToolRegistryHandle {
-    tools: Vec<RemoteTool>,
-    request_rx: mpsc::Receiver<RemoteToolRequest>,
+    pub request_tx: mpsc::Sender<RemoteToolRequest>,
+    pub specs: HashMap<String, RemoteToolSpec>,
+    pub asset_store: Option<Arc<dyn SessionBackend>>,
 }
 ```
 
-Manages tools registered from WebSocket clients, providing a request receiver channel.
+Holds the request sender channel, registered tool specs (`RemoteToolSpec`), and session asset storage. The WebSocket handler creates it via `RemoteToolRegistryHandle::new(request_tx)`; `register()` stores specs and `build_tools()` builds `RemoteTool` instances from them.
 
 ### WebSocket Handler
 
@@ -102,7 +135,8 @@ The WebSocket handler processes tool registration and request forwarding:
 
 ```rust
 async fn handle_ws(socket: WebSocket, agent: Agent) {
-    let (registry_handle, request_rx) = RemoteToolRegistryHandle::new();
+    let (request_tx, mut request_rx) = mpsc::channel::<RemoteToolRequest>(32);
+    let registry_handle = Arc::new(RemoteToolRegistryHandle::new(request_tx));
     let session_id = generate_session_id();
 
     while let Some(msg) = socket.next().await {
@@ -116,13 +150,13 @@ async fn handle_ws(socket: WebSocket, agent: Agent) {
 
             // Tool result response
             Ok(Text(text)) if type == "tool_result" => {
-                let result = ToolResult { success: true, output, error: None };
+                let result = RemoteToolResult { success: true, output, error: None, presentation, assets };
                 response_tx.send(result);
             }
 
             // Tool error response
             Ok(Text(text)) if type == "tool_error" => {
-                let result = ToolResult { success: false, output: String::new(), error: Some(err) };
+                let result = RemoteToolResult { success: false, output: String::new(), error: Some(err), presentation: None, assets: Vec::new() };
                 response_tx.send(result);
             }
         }
@@ -138,41 +172,51 @@ async fn handle_ws(socket: WebSocket, agent: Agent) {
 ### Tool Registration
 
 ```kotlin
-// Build tool specification
-val toolSpec = ToolSpec(
-    name = "device_info",
-    description = "Get Android device information including model, manufacturer, Android version",
-    parameters = """{"type":"object","properties":{},"required":[]}"""
-)
+// Create a session: gatewayUrl is the gateway HTTP address (default port 42617)
+// connect() is a suspend function and must be called from a coroutine
+suspend fun setupSession(): ClawSeedSession {
+    val session = ClawSeed.createSession(
+        ClawSeedConfig(gatewayUrl = "http://127.0.0.1:42617", authToken = null)
+    )
 
-// Register via Builder
-val client = ClawseedClient.builder(url)
-    .registerTool(toolSpec)
-    .toolCallHandler { request ->
-        when (request.name) {
-            "device_info" -> ToolCallResult.Success(queryDeviceInfo())
-            else -> ToolCallResult.Failure("unknown tool")
-        }
+    // Register a client tool via ToolRegistry
+    // parameters is a JSON Schema string; handler is a suspend lambda returning ToolResult
+    session.tools.register(
+        name = "device_info",
+        description = "Get Android device information including model, manufacturer, Android version",
+        parameters = """{"type":"object","properties":{},"required":[]}""",
+    ) { args ->
+        ToolResult.Success(queryDeviceInfo())
     }
-    .build()
+
+    // On connect the SDK automatically sends register_tools;
+    // registering tools while connected also triggers re-registration
+    session.connect()
+    return session
+}
 ```
 
 ### Tool Call Handling
 
+On receiving `tool_call_request`, the SDK's internal `ChatClient.dispatchToolCall` looks up the tool by name in `ToolRegistry`, runs its suspend handler in a `Dispatchers.IO` coroutine, and sends the result back automatically:
+
+- `ToolResult.Success` → `tool_result` message (may carry `presentation` and `assets`)
+- `ToolResult.Failure` → `tool_error` message
+- Tool not registered → returns `tool_error` with message `Unknown tool: <name>`
+- Handler throws → caught and converted to `ToolResult.Failure(error.message ?: "Handler threw exception")`
+
+The app can observe `ChatEvent.ToolCallRequested` on the event stream to track invocation requests:
+
 ```kotlin
-// When a tool_call_request message is received
-private fun dispatchToolCall(request: ToolCallRequest) {
-    val handler = toolCallHandler ?: run {
-        // No handler registered, return error
-        webSocket?.send(ToolCallResult.Failure("No handler").toJson(request.id).toString())
-        return
-    }
-    // Execute on single-threaded executor to avoid races
-    executor.execute {
-        val result = runCatching { handler.handleToolCall(request) }
-            .getOrElse { ToolCallResult.Failure(it.message ?: "Exception") }
-        // Send result back immediately via WebSocket
-        webSocket?.send(result.toJson(request.id).toString())
+scope.launch {
+    session.events.collect { event ->
+        when (event) {
+            is ChatEvent.ToolCallRequested ->
+                Log.d("ClawSeed", "Remote tool call: ${event.name}, args=${event.args}")
+            is ChatEvent.ResultAcknowledged ->
+                Log.d("ClawSeed", "Gateway acknowledged tool result: ${event.id}")
+            else -> Unit
+        }
     }
 }
 ```
@@ -252,7 +296,7 @@ private fun dispatchToolCall(request: ToolCallRequest) {
 |---------|-----------|-------------|
 | Registration | `all_tools()` (CLI) or `shared_builtin_tools` (gateway), registered as `ToolSource::BuiltIn` | WebSocket `register_tools` message, registered as `ToolSource::Remote { session }` |
 | Execution location | Gateway server | Client device |
-| ToolContext | Full access (Memory, SecurityPolicy, etc.) | Not used |
+| ToolContext | Full access (Memory, SecurityPolicy, etc.) | Only `user_context()` for session identity, used to persist media assets |
 | Timeout | Unlimited | 30 seconds |
 | Lifecycle | With Gateway process | With WebSocket connection |
 | Typical use | File ops, shell, web requests | Device capabilities (camera, sensors, contacts) |
@@ -291,37 +335,37 @@ Subsequent conversations no longer call the disconnected client's tools
 
 ```kotlin
 ToolSpec("device_info", "Get device information",
-    """{"type":"object","properties":{},"required":[]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{},"required":[]}""").jsonObject)
 ```
 
 ### Camera Operations
 
 ```kotlin
 ToolSpec("camera", "Take a photo",
-    """{"type":"object","properties":{"quality":{"type":"string","enum":["low","high"]}},"required":[]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"quality":{"type":"string","enum":["low","high"]}},"required":[]}""").jsonObject)
 ```
 
 ### Contact Queries
 
 ```kotlin
 ToolSpec("contacts", "Query phone contacts",
-    """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""").jsonObject)
 ```
 
 ### Sensor Data
 
 ```kotlin
 ToolSpec("sensors", "Read sensor data",
-    """{"type":"object","properties":{"type":{"type":"string","enum":["accelerometer","gyroscope","gps"]}},"required":["type"]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"type":{"type":"string","enum":["accelerometer","gyroscope","gps"]}},"required":["type"]}""").jsonObject)
 ```
 
 ## Error Handling
 
 | Scenario | Handling |
 |----------|----------|
-| No tool handler registered | Return `tool_error` with message "No handler registered" |
+| Tool not registered | Return `tool_error` with message `Unknown tool: <name>` |
 | Tool execution throws exception | Catch exception, return `tool_error` with exception message |
-| Client doesn't respond within 30s | Gateway returns timeout error to Agent |
+| Client doesn't respond within 30s | Gateway returns a failure result to the agent (`success: false`, error `Timeout waiting for remote tool response after 30s`) |
 | WebSocket disconnects | Remove all remote tools; agent won't call them |
 | Unmatched call_id | Discard uncorrelatable responses |
 
@@ -334,3 +378,5 @@ ToolSpec("sensors", "Read sensor data",
 - Recommendation: Restrict registerable tool name ranges in `SecurityPolicy`
 
 See [Android file attachments](android-file-attachments.md) for document metadata, budgets and client-side reading.
+
+> AI生成

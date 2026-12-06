@@ -73,9 +73,10 @@ pub struct CompatibleProvider {
 }
 
 pub enum AuthStyle {
-    Bearer,       // Authorization: Bearer <key>
-    XApiKey,      // x-api-key: <key>
-    None,         // No auth (e.g., Ollama)
+    Bearer,          // Authorization: Bearer <key>
+    XApiKey,         // x-api-key: <key> (used by some Chinese providers)
+    Custom(String),  // Custom header name
+    ZhipuJwt,        // Zhipu/GLM JWT: credential is id.secret; a short-lived JWT (HMAC-SHA256, 3.5 min expiry) is generated per request
 }
 ```
 
@@ -85,9 +86,12 @@ Wraps any Provider with retry and fallback:
 
 ```rust
 pub struct ReliableProvider {
-    primary: Box<dyn Provider>,
-    fallback: Option<Box<dyn Provider>>,
-    max_retries: usize,
+    providers: Vec<(String, Box<dyn Provider>)>,
+    max_retries: u32,
+    base_backoff_ms: u64,
+    api_keys: Vec<String>,
+    key_index: AtomicUsize,
+    model_fallbacks: HashMap<String, Vec<String>>,
 }
 ```
 
@@ -155,7 +159,7 @@ pub fn create_resilient_provider_with_registry(
 | `options.rs` | Provider runtime options |
 | `auth/` | OAuth and credential handling |
 | `aliases.rs` | Provider name aliases |
-| `models_dev.rs` | Development model definitions |
+| `models_dev.rs` | models.dev catalog stub; returns empty lists |
 
 ## Token Usage
 
@@ -210,3 +214,5 @@ settings cannot enable unsupported request formats (for example system merging).
 `/api/status.image_attachments.model_support` distinguishes `supported`,
 `unsupported`, and `unknown`; the session handshake reports the effective persona
 capability. `image_attachments.supported` on status still denotes storage support.
+
+> AI生成

@@ -482,6 +482,8 @@ Agent 工具结果至少要能区分：
 
 ## 13. 推荐的首版范围
 
-首版应聚焦于 `arm64-v8a`、一个固定发行版的最小 rootfs、PRoot、Bash、基础 coreutils。当前真实 bundle 构建脚本使用 Ubuntu Base 24.04.5 和 Termux PRoot 5.1.107.102，仅打包 `proot`、loader、talloc、Android shared-memory 库和 rootfs，不包含 DSH、Node.js 或 Python。Python、Node.js、Git 和编译器作为后续官方签名组件，不作为首版基础安装的硬依赖。使用签名的版本化 bundle 进行安装，不在运行时依赖实时 apt 源；只映射 ClawSeed workspace 和任务级临时目录；只提供 `linux_exec`、`runtime_status` 以及设置页触发的安装/升级；保留现有 Android shell 工具作为轻量后端。安装失败时保留旧 generation，普通网关启动不因下载大文件而阻塞。首版不直接携带完整 DSH Go 引擎；若复用其供应链，只复用可审计的构建输入和 PRoot 组件，并生成 ClawSeed 自己的 manifest、许可证清单和发布包。
+首版应聚焦于 `arm64-v8a`、一个固定发行版的最小 rootfs、PRoot、Bash、基础 coreutils。早期设计快照曾假设 bundle 构建脚本仅使用 Ubuntu Base 24.04.5 和 Termux PRoot 5.1.107.102，只打包 `proot`、loader、talloc、Android shared-memory 库和 rootfs，不包含 DSH、Node.js 或 Python。现状：脚本已钉住 Termux PRoot 5.1.107.104，并打包 Node.js 24.22.1、CPython 3.12.15 与 Git 2.43.0（[tools/build-proot-runtime.sh](https://github.com/lzx1413/clawseed/blob/main/tools/build-proot-runtime.sh)）；权威用法与验证边界见 [Android 离线 Linux runtime](android-linux-runtime.md)。Python、Node.js、Git 和编译器作为后续官方签名组件，不作为首版基础安装的硬依赖。使用签名的版本化 bundle 进行安装，不在运行时依赖实时 apt 源；只映射 ClawSeed workspace 和任务级临时目录；只提供 `linux_exec`、`runtime_status` 以及设置页触发的安装/升级；保留现有 Android shell 工具作为轻量后端。安装失败时保留旧 generation，普通网关启动不因下载大文件而阻塞。首版不直接携带完整 DSH Go 引擎；若复用其供应链，只复用可审计的构建输入和 PRoot 组件，并生成 ClawSeed 自己的 manifest、许可证清单和发布包。
 
 这样可以先验证 Agent 在真实 Android 设备上的 Linux 工具链价值，再根据磁盘占用、启动时间和用户实际任务决定是否加入 Node.js、编译器、增量更新和更细的网络策略。
+
+> AI生成

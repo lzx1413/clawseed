@@ -2,7 +2,7 @@
 
 ## Overview
 
-`clawseed-tools` contains 25+ built-in tool implementations. All tools depend only on `clawseed-api` traits. Tools that need runtime dependencies (Memory, etc.) receive them via constructor injection.
+`clawseed-tools` contains 25+ built-in tool implementations. Tool interfaces are based on `clawseed-api` traits, but the crate also depends on `clawseed-config` and `clawseed-memory` ([Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)); for example, `KnowledgeTool` is registered with a directly injected `SqliteKnowledgeStore` ([registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)). Tools that need runtime dependencies (Memory, etc.) receive them via constructor injection.
 
 ClawSeed's dynamic tools use CETP semantics as well: Python/Node.js plugins in the Linux runtime use stdio, Android external apps use ContentProvider, and remote clients use WebSocket. The transport differs, but each capability is normalized to the same `Tool`/`ToolSpec` model and passes through the same registry, hooks, approvals, and security policy.
 
@@ -68,6 +68,10 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 | `ShellTool` | `shell` | Run workspace commands synchronously on host or Linux |
 | `BackgroundRunTool` | `background_run` | Start a host/Linux command and immediately return a job ID |
 | `LinuxExecTool` | `linux_exec` | Compatibility alias for `shell` with `backend=linux` |
+| `RuntimeStatusTool` | `runtime_status` | Check Linux runtime readiness and the bundled tools and versions listed by its active manifest (e.g. Python, Node.js, Git) |
+| `PluginCreateTool` | `plugin_create` | Scaffold Python or Node.js CETP plugins |
+| `PluginListTool` | `plugin_list` | List plugin manifests, validation status, and load policy |
+| `PluginValidateTool` | `plugin_validate` | Validate plugin manifests, entrypoints, and the CETP handshake |
 | `BackgroundStatusTool` | `background_status` | Read job state, exit code, and bounded stdout/stderr |
 | `BackgroundCancelTool` | `background_cancel` | Cancel a queued or running command and wait for it to stop |
 | `GitOperationsTool` | `git_operations` | Git operations |
@@ -76,7 +80,7 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 `shell` and `background_run` share one command runner and accept `backend`,
 `timeout_secs`, and `max_output_bytes`. The default backend is `host` (the native
 Android shell on Android); `android` is an alias for `host`. `linux` uses the
-installed tawcroot/PRoot runtime; it prefers tawcroot and falls back to PRoot only when the launcher cannot start.
+installed tawcroot/PRoot runtime; it prefers tawcroot and falls back to PRoot only when the launcher cannot start. If the runtime is not ready, it returns an error instead of falling back to the host shell.
 Existing command-only calls retain host behavior. `linux_exec` remains a fixed
 Linux compatibility alias; new callers should use `shell` with `backend=linux`.
 `eval_javascript` continues to use embedded QuickJS.
@@ -120,13 +124,13 @@ Call `background_run` for a longer task, then query or cancel its `job_id`:
 |------|------|-------------|
 | `CalculatorTool` | `calculator` | Math calculations (25+ functions) |
 | `JavaScriptTool` | `eval_javascript` | Sandboxed QuickJS ES2020 evaluation with bounded execution and output |
-| `LlmTaskTool` | `llm_task` | LLM sub-tasks |
 | `KnowledgeTool` | `knowledge` | Manually capture entities and evidence, search entities or one-hop relations, relate entities, and count the visible graph |
 | `AskUserTool` | `ask_user` | Request confirmation, a selection, or short text from the current user |
+| `BackupTool` | `backup` | Backup management |
 
 `ask_user` supports `confirm`, `single_select`, `multi_select`, and `text` questions. Gateway requests are bound to the session, turn, and tool-call IDs; only the first valid response is accepted. Pending questions expire after five minutes and are cancelled with their agent turn. The tool rejects prompts for passwords, API keys, access tokens, and payment information. Interactive CLI chat uses terminal input, while non-interactive callers receive `interaction_unavailable`.
-| `ModelRoutingConfigTool` | `model_routing_config` | Model routing configuration |
-| `BackupTool` | `backup` | Backup management |
+
+> `LlmTaskTool` (`llm_task`) and `ModelRoutingConfigTool` (`model_routing_config`) are placeholder stubs whose `execute()` paths always fail, so the registry intentionally does not register them ([registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs) comment: "intentionally NOT registered… so the model never sees capabilities it cannot use"). They will be registered once real implementations land.
 
 `csv_process` supports `inspect`, `read`, `query`, `write`, and `append` operations. Reads and queries use workspace-relative paths, UTF-8 (optionally with a BOM), quoted fields, embedded newlines, configurable single-character delimiters, and pagination. `query` also supports column selection, multiple filters, and sorting. `write` accepts `headers` and array or object `rows` and replaces the file; `append` reads the existing header and adds array or object `rows` to the end of the file. Both write operations remain inside the workspace and use atomic replacement with process-local serialization. Input files are limited to 20 MiB and 200,000 records; each call returns at most 1,000 rows and 1 MiB of JSON.
 
@@ -138,7 +142,7 @@ All tools are registered through the `all_tools()` function:
 pub fn all_tools(workspace_dir: PathBuf, config: &Config, memory: Arc<dyn Memory>) -> Vec<Box<dyn Tool>>
 ```
 
-> **Note:** `crates/clawseed-agent/src/tools.rs` contains a transitional `all_tools_with_runtime()` function with a bloated signature (13 parameters, most unused). It delegates to the real `all_tools()` here. The agent crate's `tools.rs` is a stub/re-export layer — the actual implementation lives in this crate.
+> **Note:** `crates/clawseed-agent/src/tools.rs` contains a transitional `all_tools_with_runtime()` function with a bloated signature (16 parameters, most unused). It delegates to the real `all_tools()` here. The agent crate's `tools.rs` is a stub/re-export layer — the actual implementation lives in this crate.
 
 1. Instantiate all built-in tools
 2. Filter based on configuration
@@ -226,3 +230,5 @@ impl Tool for MemoryStoreTool {
 When the profile store is enabled, the registry adds `user_profile_search`, `user_profile_change_plan`, `user_profile_apply_plan`, and `user_profile_undo`. Search is read-only. Mutations first return a structured `ContentBlock::Profile` preview with before/after values and confirmation actions; apply checks identity, version, TTL, item limit, and single-use state. Successful apply returns an undo operation ID.
 
 These tools never accept `user_id` as a model-controlled argument. They read the authenticated `UserContext` from `ToolContext`. The structured presentation is client-facing only; plain `ToolResult.output` remains the model-facing result.
+
+> AI生成

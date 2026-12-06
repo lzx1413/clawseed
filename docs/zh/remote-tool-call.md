@@ -12,7 +12,7 @@
 ┌──────────────────┐                          ┌──────────────────┐
 │   移动客户端      │                          │   Gateway 服务端  │
 │                  │                          │                  │
-│  ClawseedClient  │   1. register_tools      │  WebSocket       │
+│ ClawSeedSession  │   1. register_tools      │  WebSocket       │
 │  (OkHttp WS)     │ ──────────────────────→  │  Handler         │
 │                  │                          │       ↓          │
 │                  │   2. tools_registered    │  RemoteTool      │
@@ -24,8 +24,8 @@
 │                  │                          │   ToolRegistry>) │
 │                  │                          │                  │
 │  工具执行器      │   3. tool_call_request   │  Agent Loop      │
-│  (ToolCall       │ ←──────────────────────  │  调用 RemoteTool │
-│   Handler)       │                          │  .execute()      │
+│  (ToolRegistry   │ ←──────────────────────  │  调用 RemoteTool │
+│   handler)       │                          │  .execute()      │
 │                  │                          │                  │
 │                  │   4. tool_result         │  等待响应        │
 │                  │ ──────────────────────→  │  (30s 超时)     │
@@ -43,36 +43,60 @@
 
 ```rust
 pub struct RemoteTool {
-    spec: ToolSpec,
-    request_tx: mpsc::Sender<RemoteToolRequest>,
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
+    handle: Arc<RemoteToolRegistryHandle>,
 }
 
 #[async_trait]
 impl Tool for RemoteTool {
-    fn name(&self) -> &str { &self.spec.name }
-    fn description(&self) -> &str { &self.spec.description }
-    fn parameters_schema(&self) -> Value { self.spec.parameters.clone() }
+    fn name(&self) -> &str { &self.name }
+    fn description(&self) -> &str { &self.description }
+    fn parameters_schema(&self) -> serde_json::Value { self.parameters.clone() }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, args: serde_json::Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
+        let call_id = uuid::Uuid::new_v4().to_string();
         let (response_tx, response_rx) = oneshot::channel();
-        let call_id = Uuid::new_v4().to_string();
 
-        // 发送请求到 WebSocket 处理器
-        self.request_tx.send(RemoteToolRequest {
-            call_id: call_id.clone(),
-            tool_name: self.spec.name.clone(),
-            args,
-            response_tx,
-        }).await?;
+        // 发送请求到 WebSocket 处理器（ws.rs）
+        let request = RemoteToolRequest { call_id, tool_name: self.name.clone(), args, response_tx };
+        if self.handle.request_tx.send(request).await.is_err() {
+            return Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some("WebSocket handler not available".into()),
+                presentation: None,
+            });
+        }
 
         // 等待客户端响应（30 秒超时）
-        match tokio::time::timeout(
-            Duration::from_secs(30),
-            response_rx,
-        ).await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(_)) => Err(anyhow!("Channel closed")),
-            Err(_) => Err(anyhow!("Remote tool timeout (30s)")),
+        match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await {
+            Ok(Ok(result)) => {
+                let mut result = result;
+                // 将 presentation 引用的媒体资产落库，并把相对路径替换为 asset_id
+                materialize_remote_media(&self.handle, ctx, &mut result).await?;
+                Ok(ToolResult {
+                    success: result.success,
+                    output: result.output,
+                    error: result.error,
+                    presentation: result.presentation,
+                })
+            }
+            Ok(Err(_)) => Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some("Response channel closed".into()),
+                presentation: None,
+            }),
+            Err(_) => Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(format!(
+                    "Timeout waiting for remote tool response after {REMOTE_TOOL_TIMEOUT_SECS}s"
+                )),
+                presentation: None,
+            }),
         }
     }
 }
@@ -81,19 +105,28 @@ impl Tool for RemoteTool {
 **关键设计**：
 - 使用 `mpsc::Sender` 发送请求到 WebSocket handler
 - 使用 `oneshot::channel` 等待单次响应
-- 30 秒超时防止无限等待
-- 不使用 `ToolContext`（无法访问服务端能力）
+- 30 秒超时防止无限等待；超时、响应通道关闭、handler 不可用均返回 `Ok(ToolResult { success: false, .. })` 而非 `Err`，Agent 拿到的是结构化失败结果
+- 使用 `ToolContext`：`execute` 通过 `ctx.user_context()` 获取 `user_id`/`session_id`，将 `presentation` 引用的 assets 落库到会话资产存储，并把相对路径替换为 `asset_id`
 
 ### RemoteToolRegistryHandle — 工具注册管理
 
 ```rust
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RemoteToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Clone)]
 pub struct RemoteToolRegistryHandle {
-    tools: Vec<RemoteTool>,
-    request_rx: mpsc::Receiver<RemoteToolRequest>,
+    pub request_tx: mpsc::Sender<RemoteToolRequest>,
+    pub specs: HashMap<String, RemoteToolSpec>,
+    pub asset_store: Option<Arc<dyn SessionBackend>>,
 }
 ```
 
-管理从 WebSocket 客户端注册的工具，提供请求接收通道。
+持有请求发送通道、已注册的工具规格（`RemoteToolSpec`）与会话资产存储。WebSocket handler 通过 `RemoteToolRegistryHandle::new(request_tx)` 创建；`register()` 写入规格，`build_tools()` 依据规格生成 `RemoteTool` 实例。
 
 ### WebSocket 处理器
 
@@ -101,7 +134,8 @@ WebSocket handler 处理工具注册和请求转发：
 
 ```rust
 async fn handle_ws(socket: WebSocket, agent: Agent) {
-    let (registry_handle, request_rx) = RemoteToolRegistryHandle::new();
+    let (request_tx, mut request_rx) = mpsc::channel::<RemoteToolRequest>(32);
+    let registry_handle = Arc::new(RemoteToolRegistryHandle::new(request_tx));
     let session_id = generate_session_id();
 
     while let Some(msg) = socket.next().await {
@@ -115,13 +149,13 @@ async fn handle_ws(socket: WebSocket, agent: Agent) {
 
             // 工具结果返回
             Ok(Text(text)) if type == "tool_result" => {
-                let result = ToolResult { success: true, output, error: None };
+                let result = RemoteToolResult { success: true, output, error: None, presentation, assets };
                 response_tx.send(result);
             }
 
             // 工具错误返回
             Ok(Text(text)) if type == "tool_error" => {
-                let result = ToolResult { success: false, output: String::new(), error: Some(err) };
+                let result = RemoteToolResult { success: false, output: String::new(), error: Some(err), presentation: None, assets: Vec::new() };
                 response_tx.send(result);
             }
         }
@@ -137,41 +171,51 @@ async fn handle_ws(socket: WebSocket, agent: Agent) {
 ### 工具注册
 
 ```kotlin
-// 构建工具规格
-val toolSpec = ToolSpec(
-    name = "device_info",
-    description = "获取Android设备信息，包括型号、制造商、Android版本",
-    parameters = """{"type":"object","properties":{},"required":[]}"""
-)
+// 创建会话：gatewayUrl 为网关 HTTP 地址（默认端口 42617）
+// connect() 是 suspend 函数，需在协程中调用
+suspend fun setupSession(): ClawSeedSession {
+    val session = ClawSeed.createSession(
+        ClawSeedConfig(gatewayUrl = "http://127.0.0.1:42617", authToken = null)
+    )
 
-// 通过 Builder 注册
-val client = ClawseedClient.builder(url)
-    .registerTool(toolSpec)
-    .toolCallHandler { request ->
-        when (request.name) {
-            "device_info" -> ToolCallResult.Success(queryDeviceInfo())
-            else -> ToolCallResult.Failure("unknown tool")
-        }
+    // 通过 ToolRegistry 注册客户端工具
+    // parameters 为 JSON Schema 字符串；handler 是返回 ToolResult 的 suspend lambda
+    session.tools.register(
+        name = "device_info",
+        description = "获取Android设备信息，包括型号、制造商、Android版本",
+        parameters = """{"type":"object","properties":{},"required":[]}""",
+    ) { args ->
+        ToolResult.Success(queryDeviceInfo())
     }
-    .build()
+
+    // 连接建立后 SDK 自动发送 register_tools；
+    // 已连接状态下注册新工具也会自动触发重新注册
+    session.connect()
+    return session
+}
 ```
 
 ### 工具调用处理
 
+收到 `tool_call_request` 后，SDK 内部的 `ChatClient.dispatchToolCall` 按名称在 `ToolRegistry` 中查找工具，在 `Dispatchers.IO` 协程中执行其 suspend handler，并自动回传结果：
+
+- `ToolResult.Success` → `tool_result` 消息（可携带 `presentation` 与 `assets`）
+- `ToolResult.Failure` → `tool_error` 消息
+- 工具未注册 → 直接返回 `tool_error`，消息为 `Unknown tool: <name>`
+- handler 抛异常 → 捕获并转为 `ToolResult.Failure(error.message ?: "Handler threw exception")`
+
+应用侧可通过事件流观察 `ChatEvent.ToolCallRequested`，跟踪调用请求：
+
 ```kotlin
-// 收到 tool_call_request 时的处理
-private fun dispatchToolCall(request: ToolCallRequest) {
-    val handler = toolCallHandler ?: run {
-        // 没有注册处理器，返回错误
-        webSocket?.send(ToolCallResult.Failure("No handler").toJson(request.id).toString())
-        return
-    }
-    // 在单线程 executor 中执行，避免竞态
-    executor.execute {
-        val result = runCatching { handler.handleToolCall(request) }
-            .getOrElse { ToolCallResult.Failure(it.message ?: "Exception") }
-        // 立即通过 WebSocket 返回结果
-        webSocket?.send(result.toJson(request.id).toString())
+scope.launch {
+    session.events.collect { event ->
+        when (event) {
+            is ChatEvent.ToolCallRequested ->
+                Log.d("ClawSeed", "远程工具调用: ${event.name}, args=${event.args}")
+            is ChatEvent.ResultAcknowledged ->
+                Log.d("ClawSeed", "网关已确认工具结果: ${event.id}")
+            else -> Unit
+        }
     }
 }
 ```
@@ -251,7 +295,7 @@ private fun dispatchToolCall(request: ToolCallRequest) {
 |------|---------|---------|
 | 注册方式 | `all_tools()`（CLI）或 `shared_builtin_tools`（网关），注册为 `ToolSource::BuiltIn` | WebSocket `register_tools` 消息，注册为 `ToolSource::Remote { session }` |
 | 执行位置 | Gateway 服务端 | 客户端设备 |
-| ToolContext | 完整访问（Memory、SecurityPolicy 等） | 不使用 |
+| ToolContext | 完整访问（Memory、SecurityPolicy 等） | 仅使用 `user_context()` 获取会话身份，用于媒体资产落库 |
 | 超时 | 无限制 | 30 秒 |
 | 生命周期 | 随 Gateway 进程 | 随 WebSocket 连接 |
 | 典型用途 | 文件操作、Shell、Web 请求 | 设备能力（相机、传感器、联系人） |
@@ -290,37 +334,37 @@ Gateway 通过 tool_registry.unregister_by_source() 从共享注册表中移除�
 
 ```kotlin
 ToolSpec("device_info", "获取设备信息",
-    """{"type":"object","properties":{},"required":[]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{},"required":[]}""").jsonObject)
 ```
 
 ### 相机操作
 
 ```kotlin
 ToolSpec("camera", "拍摄照片",
-    """{"type":"object","properties":{"quality":{"type":"string","enum":["low","high"]}},"required":[]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"quality":{"type":"string","enum":["low","high"]}},"required":[]}""").jsonObject)
 ```
 
 ### 联系人查询
 
 ```kotlin
 ToolSpec("contacts", "查询手机联系人",
-    """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""").jsonObject)
 ```
 
 ### 传感器数据
 
 ```kotlin
 ToolSpec("sensors", "读取传感器数据",
-    """{"type":"object","properties":{"type":{"type":"string","enum":["accelerometer","gyroscope","gps"]}},"required":["type"]}""")
+    Json.parseToJsonElement("""{"type":"object","properties":{"type":{"type":"string","enum":["accelerometer","gyroscope","gps"]}},"required":["type"]}""").jsonObject)
 ```
 
 ## 错误处理
 
 | 场景 | 处理方式 |
 |------|---------|
-| 工具处理器未注册 | 返回 `tool_error`，消息："No handler registered" |
+| 工具未注册 | 返回 `tool_error`，消息：`Unknown tool: <name>` |
 | 工具执行抛异常 | 捕获异常，返回 `tool_error`，包含异常消息 |
-| 客户端未在 30s 内响应 | Gateway 返回超时错误给 Agent |
+| 客户端未在 30s 内响应 | Gateway 返回失败结果给 Agent（`success: false`，error 为 `Timeout waiting for remote tool response after 30s`） |
 | WebSocket 断开 | 移除所有远程工具，Agent 不再调用 |
 | call_id 不匹配 | 丢弃无法关联的响应 |
 
@@ -333,3 +377,5 @@ ToolSpec("sensors", "读取传感器数据",
 - 建议：在 `SecurityPolicy` 中限制可注册的工具名称范围
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
+
+> AI生成

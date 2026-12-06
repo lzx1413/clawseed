@@ -7,7 +7,7 @@ ClawSeed 支持双格式身份系统，允许你自定义 Agent 的人格、行�
 - **OpenClaw**（默认）— 放置在工作区目录中的 Markdown 文件
 - **AIEOS** — 遵循 AI Entity Object Specification v1.1 的结构化 JSON 身份
 
-两种格式在构建提示时加载，通过模块化的 `SystemPromptBuilder` 管线注入系统提示。
+身份来源在构建提示时加载，通过模块化的 `SystemPromptBuilder` 管线注入系统提示。多种来源**互斥**，按优先级只取其一（见下方“来源优先级”）。
 
 ## OpenClaw 模式（Markdown 文件）
 
@@ -186,9 +186,16 @@ AIEOS 加载器处理多种 JSON 结构：
 
 两种结构都被归一化为相同的内部表示。缺失或为空的分节会被优雅地跳过。
 
-## 双模式
+## 来源优先级（互斥）
 
-当配置了 AIEOS 时，Agent 会**同时**加载 AIEOS 身份和任何存在的 Markdown 人格文件。AIEOS 身份在提示中优先出现，随后是 OpenClaw Markdown 内容。这允许你使用 AIEOS 定义结构化身份，同时通过 Markdown 文件添加自由格式的指令。
+身份来源是**互斥**的——`IdentitySection` 按优先级选取唯一来源，不会叠加（源码注释："mutually exclusive — pick one, do not stack"）：
+
+1. **配置了 AIEOS 且渲染成功** → 仅使用 AIEOS 身份，不再加载 Markdown 人格文件
+2. **设置了 `identity.personality_dir`** → 从该子目录（相对工作区）加载 openclaw 人格文件
+3. **设置了 `agent.system_prompt` override** → 直接以该字符串作为 soul
+4. **以上都未设置** → 从工作区根目录加载 openclaw 人格文件（全局默认）
+
+高优先级来源配置了但渲染为空时（如 AIEOS 渲染结果为空、`personality_dir` 目录无有效文件），会落到下一优先级。
 
 ## 提示管线架构
 
@@ -196,18 +203,26 @@ AIEOS 加载器处理多种 JSON 结构：
 
 ```
 SystemPromptBuilder
-  ├── DateTimeSection       — 当前日期和时间
-  ├── IdentitySection       — AIEOS + 人格 Markdown 文件
+  ├── IdentitySection       — 身份（AIEOS / personality_dir / system_prompt / 工作区文件，互斥四选一）
+  ├── PlatformSection       — 平台环境（OS/架构；Android 下列出可用命令）
   ├── WorkspaceSection      — 工作目录路径
   ├── ToolsSection          — 可用工具描述
+  ├── MemorySection         — 长期记忆使用指引
   ├── SafetySection         — 安全规则（感知自主等级）
-  └── ToolHonestySection    — 工具诚实性约束
+  ├── ToolHonestySection    — 工具诚实性约束
+  ├── SkillsIndexSection    — 技能索引
+  ├── UserProfileSection    — 用户画像（身份/偏好/目标等权威当前状态）
+  ├── StableMemorySection   — 稳定核心记忆的检索键
+  └── ActiveSkillsSection   — 当前激活的技能
 ```
 
-`IdentitySection` 是 `PromptSection` 的实现，执行流程：
-1. 检查是否配置了 AIEOS → 加载并渲染 AIEOS 身份
-2. 从工作区目录加载人格文件
-3. 将两者追加到提示中
+> `DateTimeSection` 已移除：当前时间改为以 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀附加在每条用户消息前，使系统提示保持 100% 稳定，便于 Provider 前缀缓存。
+
+`IdentitySection` 是 `PromptSection` 的实现，按上述优先级选取唯一身份来源（互斥，不叠加）：
+1. AIEOS 配置且渲染成功 → 仅返回 AIEOS 身份
+2. 否则 `personality_dir` 已设置且文件非空 → 返回该子目录的人格文件
+3. 否则 `system_prompt` override 非空 → 返回该字符串
+4. 否则 → 加载工作区根目录的人格文件
 
 可通过 `SystemPromptBuilder::add_section()` 添加自定义提示分节。
 
@@ -227,6 +242,11 @@ aieos_path = "identity.json"
 [identity]
 format = "aieos"
 aieos_inline = '{"identity":{"names":{"first":"Nova"}}}'
+
+# OpenClaw 模式，从子目录加载人格文件（相对工作区）
+[identity]
+format = "openclaw"
+personality_dir = "personas/nova"
 ```
 
 ### 配置结构体
@@ -236,6 +256,7 @@ pub struct IdentityConfig {
     pub format: String,             // "openclaw"（默认）或 "aieos"
     pub aieos_path: Option<String>, // AIEOS JSON 文件路径
     pub aieos_inline: Option<String>, // 内联 AIEOS JSON 字符串
+    pub personality_dir: Option<String>, // openclaw 人格文件子目录（相对 workspace_dir）；None = 工作区根目录
 }
 ```
 
@@ -267,3 +288,5 @@ pub struct IdentityConfig {
 | `crates/clawseed-agent/src/prompt.rs` | 系统提示构建器与 `IdentitySection` |
 | `crates/clawseed-config/src/schema/mod.rs` | `IdentityConfig` 结构体定义 |
 | `crates/clawseed-config/src/lib.rs` | 首次运行 `SOUL.md` 生成逻辑 |
+
+> AI生成

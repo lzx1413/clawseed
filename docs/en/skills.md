@@ -37,7 +37,7 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 │     │    ├─ activate: load + permissions + prompt inject │
 │     │    └─ deactivate: remove + prompt rebuild          │
 │     │                                                    │
-│     └─ other → tool_registry.find(name).execute()       │
+│     └─ other → tool_registry.get_tool(name).execute()   │
 │                                                         │
 │  5. Format results → append to history                  │
 │  6. Loop until no tool_calls or max_iterations          │
@@ -50,7 +50,7 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 ### Agent Initialization
 
 ```
-1. load_skill_index(workspace_dir, config)
+1. load_skill_index(workspace_dir)
      → scan skill root directories in priority order
      → read manifest.toml from each skill directory
      → extract name, description, triggers, permissions
@@ -238,3 +238,5 @@ The built-in `Skill` tool accepts two parameters:
 | `action` | string | No | `"activate"` (default) or `"deactivate"` |
 
 The agent intercepts Skill tool calls in its turn loop. Activation loads the full skill content, checks permissions, and rebuilds the system prompt. The tool result contains a human-readable confirmation — no internal JSON is exposed to the LLM, hooks, or observers.
+
+> AI生成

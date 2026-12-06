@@ -78,11 +78,13 @@ pub struct ProvidersConfig {
 }
 
 pub struct ModelProviderConfig {
+    pub vision: VisionMode,        // auto (default) / enabled / disabled
     pub api_key: Option<String>,
     pub name: Option<String>,
     pub base_url: Option<String>,
     pub api_path: Option<String>,
     pub model: Option<String>,
+    pub models: Vec<String>,       // Cached models discovered from the provider's /models endpoint
     pub temperature: Option<f64>,
     pub timeout_secs: Option<u64>,
     pub extra_headers: HashMap<String, String>,
@@ -150,7 +152,11 @@ pub struct GatewayConfig {
 ```rust
 pub struct MemoryConfig {
     pub backend: String,           // "sqlite" / "none"
+    pub provider: Option<String>,  // Post-turn learning provider; None follows the chat provider
+    pub model: Option<String>,     // Post-turn learning model; None uses the active chat model
     pub auto_save: bool,
+    pub auto_organize: bool,       // Incremental memory maintenance inside the gateway (default false)
+    pub organize_interval_days: u8, // Days between maintenance runs, 1–7 (default 7)
     pub min_relevance_score: f64,
     pub response_cache_enabled: bool,
     pub response_cache_ttl_minutes: u64,
@@ -326,6 +332,7 @@ pub struct IdentityConfig {
     pub format: String,               // "openclaw" (default) or "aieos"
     pub aieos_path: Option<String>,   // Path to AIEOS JSON file (relative to workspace)
     pub aieos_inline: Option<String>, // Inline AIEOS JSON string
+    pub personality_dir: Option<String>, // Directory for openclaw personality files (relative to workspace); None loads from the workspace root, only used when format = "openclaw"
 }
 ```
 
@@ -335,3 +342,5 @@ OpenClaw mode (default) uses markdown files in the workspace directory (`SOUL.md
 
 - `secrets.rs` — Secret encryption/decryption
 - API keys in config files support `${ENV_VAR}` syntax for referencing environment variables, avoiding plaintext storage
+
+> AI生成
