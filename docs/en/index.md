@@ -8,6 +8,8 @@ ClawSeed is an open-source Rust AI agent runtime for Android, mobile, and edge
 devices. It combines a complete on-device Android app with personas, a structured
 user profile, speech output, and tools supplied by the device or other apps.
 
+![ClawSeed running on a laptop and an Android phone](../assets/clawseed-prev.jpeg){ width="720" }
+
 ## Download
 
 [Download the latest ClawSeed release](https://github.com/lzx1413/clawseed/releases/latest){ .md-button .md-button--primary }

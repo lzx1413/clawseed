@@ -17,6 +17,10 @@
   <strong>English</strong> | <a href="README_zh.md">中文</a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/clawseed-prev.jpeg" alt="ClawSeed running on a laptop and an Android phone" width="720" />
+</p>
+
 ---
 
 ClawSeed is a mobile AI agent you can run on your Android phone. The app runs the Rust gateway, agent loop, memory, and tools on-device, then connects to the LLM provider you choose. It is also an open-source runtime and SDK for building your own agents and Android integrations.

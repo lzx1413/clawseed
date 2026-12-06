@@ -7,6 +7,8 @@ description: 面向 Android 的开源 Rust AI Agent 运行时，支持端内运�
 ClawSeed 是面向 Android、移动端与边缘设备的开源 Rust AI Agent 运行时。它把完整的
 Android 端内应用、分身系统、结构化用户画像、语音播报和跨应用工具调用组合在一起。
 
+![ClawSeed 在笔记本与 Android 手机上的运行界面](../assets/clawseed-prev.jpeg){ width="720" }
+
 ## 下载
 
 [下载最新 ClawSeed 版本](https://github.com/lzx1413/clawseed/releases/latest){ .md-button .md-button--primary }

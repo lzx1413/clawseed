@@ -18,6 +18,10 @@
   <a href="README.md">English</a> | <strong>中文</strong>
 </p>
 
+<p align="center">
+  <img src="docs/assets/clawseed-prev.jpeg" alt="ClawSeed 在笔记本与 Android 手机上的运行界面" width="720" />
+</p>
+
 ---
 
 ClawSeed 是一个可以直接运行在 Android 手机上的移动端 AI Agent。应用会在设备本地运行 Rust Gateway、Agent 循环、记忆和工具系统，再连接你选择的 LLM 提供商。它同时也是一个开源的 Rust Agent 运行时和 SDK，方便开发者构建自己的 Agent 与 Android 集成。
