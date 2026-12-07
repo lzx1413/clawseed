@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
+import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.updater.ApkDownloader
 import dev.clawseed.demo.updater.ApkInstaller
 import dev.clawseed.demo.updater.AppUpdateChecker
@@ -20,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
@@ -116,6 +118,7 @@ data class SettingsUiState(
 /** Result of an update check — used to show "up to date" or error messages. */
 sealed class UpdateCheckResult {
     data object UpToDate : UpdateCheckResult()
+    data class Skipped(val version: String) : UpdateCheckResult()
     data class Error(val message: String) : UpdateCheckResult()
 }
 
@@ -1098,6 +1101,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val updateChecker = AppUpdateChecker(getApplication())
     private val apkDownloader = ApkDownloader(getApplication())
+    private val localStore = LocalStore(getApplication())
 
     fun checkForUpdate() {
         if (_uiState.value.isDownloadingUpdate || _uiState.value.isCheckingUpdate) return
@@ -1113,12 +1117,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val info = updateChecker.checkUpdate()
                 if (info != null) {
-                    val verifiedApk = apkDownloader.getVerifiedApk(info)
-                    _uiState.value = _uiState.value.copy(
-                        isCheckingUpdate = false,
-                        updateInfo = info,
-                        updateApkReady = verifiedApk != null,
-                    )
+                    val skippedVersion = localStore.skippedUpdateVersion.first()
+                    if (skippedVersion == info.versionName) {
+                        _uiState.value = _uiState.value.copy(
+                            isCheckingUpdate = false,
+                            updateCheckResult = UpdateCheckResult.Skipped(info.versionName),
+                        )
+                    } else {
+                        val verifiedApk = apkDownloader.getVerifiedApk(info)
+                        _uiState.value = _uiState.value.copy(
+                            isCheckingUpdate = false,
+                            updateInfo = info,
+                            updateApkReady = verifiedApk != null,
+                        )
+                    }
                 } else {
                     _uiState.value = _uiState.value.copy(
                         isCheckingUpdate = false,
@@ -1190,6 +1202,30 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun getInstallPermissionIntent(): Intent = ApkInstaller.installPermissionIntent()
+
+    /** Skip the currently offered update version; newer versions still prompt. */
+    fun skipUpdateVersion() {
+        val info = _uiState.value.updateInfo ?: return
+        if (_uiState.value.isDownloadingUpdate || _uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            localStore.setSkippedUpdateVersion(info.versionName)
+            _uiState.value = _uiState.value.copy(
+                updateInfo = null,
+                updateApkReady = false,
+                updateDownloadProgress = null,
+                updateInstallError = null,
+                updateCheckResult = UpdateCheckResult.Skipped(info.versionName),
+            )
+        }
+    }
+
+    /** Clear the skipped version and re-check so the update is offered again. */
+    fun unskipUpdateVersion() {
+        viewModelScope.launch {
+            localStore.setSkippedUpdateVersion(null)
+            checkForUpdate()
+        }
+    }
 
     companion object {
         /** Encode a TOML basic string so user-entered URLs, keys and model IDs

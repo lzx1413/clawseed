@@ -27,8 +27,10 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.BuildConfig
 import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.chat.components.MarkdownContent
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
+import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
 import dev.clawseed.demo.ui.components.SettingsRow
 
@@ -79,12 +81,15 @@ internal fun AboutScreen(onBack: () -> Unit) {
                     onClick = viewModel::checkForUpdate,
                     enabled = !state.isCheckingUpdate && !state.isDownloadingUpdate,
                     trailing = {
+                        val result = state.updateCheckResult
                         when {
                             state.isCheckingUpdate -> CircularProgressIndicator(
                                 Modifier.size(18.dp), strokeWidth = 2.dp,
                             )
                             state.updateInfo != null -> DetailValue("v${state.updateInfo?.versionName}")
-                            state.updateCheckResult == UpdateCheckResult.UpToDate ->
+                            result is UpdateCheckResult.Skipped ->
+                                DetailValue(stringResource(R.string.update_skipped, result.version))
+                            result == UpdateCheckResult.UpToDate ->
                                 DetailValue(stringResource(R.string.update_up_to_date))
                             else -> Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
                         }
@@ -93,6 +98,25 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 (state.updateCheckResult as? UpdateCheckResult.Error)?.let {
                     Text(stringResource(R.string.update_check_failed, it.message),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                (state.updateCheckResult as? UpdateCheckResult.Skipped)?.let { skipped ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.update_skipped_hint, skipped.version),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(R.string.update_unskip),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { viewModel.unskipUpdateVersion() },
+                        )
+                    }
                 }
                 state.updateInstallError?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -117,9 +141,10 @@ private fun DetailValue(value: String) {
 @Composable
 private fun UpdateDetails(uiState: SettingsUiState, viewModel: SettingsViewModel) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val updateInfo = uiState.updateInfo ?: return
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        // Release notes (collapsible)
+        // Release notes (collapsible, rendered as Markdown)
         if (updateInfo.releaseNotes.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             var notesExpanded by rememberSaveable(updateInfo.versionName) { mutableStateOf(false) }
@@ -131,14 +156,25 @@ private fun UpdateDetails(uiState: SettingsUiState, viewModel: SettingsViewModel
                     modifier = Modifier.clickable { notesExpanded = !notesExpanded },
                 )
                 androidx.compose.animation.AnimatedVisibility(visible = notesExpanded) {
-                    Text(
-                        text = updateInfo.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    MarkdownContent(
+                        content = updateInfo.releaseNotes,
                         modifier = Modifier.padding(top = 4.dp),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cacheDocument = false,
                     )
                 }
             }
+        }
+
+        // Link to the GitHub release page
+        if (updateInfo.htmlUrl.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.update_view_release),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { uriHandler.openUri(updateInfo.htmlUrl) },
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -186,6 +222,17 @@ private fun UpdateDetails(uiState: SettingsUiState, viewModel: SettingsViewModel
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.update_download))
+            }
+        }
+
+        // Skip this version (hidden while a download is in progress)
+        if (!uiState.isDownloadingUpdate) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ClawSeedOutlinedButton(
+                onClick = { viewModel.skipUpdateVersion() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.update_skip_version))
             }
         }
     }

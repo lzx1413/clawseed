@@ -609,6 +609,11 @@
     <string name="update_check_failed">Update check failed: %1$s</string>
     <string name="update_download_failed">Download failed: %1$s</string>
     <string name="update_release_notes">Release Notes</string>
+    <string name="update_view_release">View Release Page</string>
+    <string name="update_skip_version">Skip This Version</string>
+    <string name="update_skipped">v%1$s skipped</string>
+    <string name="update_skipped_hint">You skipped v%1$s. Newer versions will still be offered.</string>
+    <string name="update_unskip">Resume</string>
 
     <string name="settings_session_auto_cleanup">Session Auto Cleanup</string>
     <string name="settings_session_cleanup_desc">Sessions inactive for more than the set days will be auto-deleted on gateway startup. 0 means never delete</string>

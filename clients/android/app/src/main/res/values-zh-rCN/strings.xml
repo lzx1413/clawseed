@@ -609,6 +609,11 @@
     <string name="update_check_failed">检查更新失败: %1$s</string>
     <string name="update_download_failed">下载失败: %1$s</string>
     <string name="update_release_notes">更新日志</string>
+    <string name="update_view_release">查看 Release 页面</string>
+    <string name="update_skip_version">跳过此版本</string>
+    <string name="update_skipped">v%1$s 已跳过</string>
+    <string name="update_skipped_hint">已跳过 v%1$s，有更新的版本时仍会提示。</string>
+    <string name="update_unskip">恢复提示</string>
 
     <string name="settings_session_auto_cleanup">会话自动清理</string>
     <string name="settings_session_cleanup_desc">超过设定天数未活动的会话会在 gateway 启动时自动删除，0 表示永不删除</string>

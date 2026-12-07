@@ -257,6 +257,18 @@ class LocalStore(private val context: Context) {
         store.edit { prefs -> prefs[KEY_SPEECH_INSTRUCTIONS] = instructions }
     }
 
+    // --- Skipped app update version (exact version name, e.g. "2.5.0") ---
+    private val KEY_SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
+
+    val skippedUpdateVersion: Flow<String?> = store.data.map { it[KEY_SKIPPED_UPDATE_VERSION] }
+
+    suspend fun setSkippedUpdateVersion(version: String?) {
+        store.edit { prefs ->
+            if (version != null) prefs[KEY_SKIPPED_UPDATE_VERSION] = version
+            else prefs.remove(KEY_SKIPPED_UPDATE_VERSION)
+        }
+    }
+
     // --- Export/import all preferences (for data transfer) ---
 
     /** Exports all preference keys with type information for round-trip fidelity. */
