@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/clawseed-prev.png" alt="ClawSeed 在笔记本与 Android 手机上的运行界面" width="720" />
+  <img src="docs/assets/clawseed-prev.jpeg" alt="ClawSeed 在笔记本与 Android 手机上的运行界面" width="720" />
 </p>
 
 ---
@@ -63,5 +63,3 @@ ClawSeed 的 trait 驱动架构源自 [ZeroClaw](https://github.com/zeroclaw-lab
 ## 许可证
 
 双重许可：[MIT](LICENSE-MIT) 或 [Apache 2.0](LICENSE-APACHE)，可任选其一。
-
-> AI生成

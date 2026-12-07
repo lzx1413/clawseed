@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/clawseed-prev.png" alt="ClawSeed running on a laptop and an Android phone" width="720" />
+  <img src="docs/assets/clawseed-prev.jpeg" alt="ClawSeed running on a laptop and an Android phone" width="720" />
 </p>
 
 ---
@@ -63,5 +63,3 @@ ClawSeed's trait-based architecture is derived from [ZeroClaw](https://github.co
 ## License
 
 Dual-licensed: [MIT](LICENSE-MIT) OR [Apache 2.0](LICENSE-APACHE). You may choose either.
-
-> AI生成
