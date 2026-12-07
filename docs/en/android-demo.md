@@ -553,5 +553,3 @@ images. The gateway sends this decision in `session_start`, including on resume,
 and enforces it when processing images. Persona changes apply on new connections.
 
 See [Android file attachments](android-file-attachments.md) for document metadata, budgets and client-side reading.
-
-> AI生成

@@ -288,5 +288,3 @@ pub struct IdentityConfig {
 | `crates/clawseed-agent/src/prompt.rs` | System prompt builder with `IdentitySection` |
 | `crates/clawseed-config/src/schema/mod.rs` | `IdentityConfig` struct definition |
 | `crates/clawseed-config/src/lib.rs` | First-run `SOUL.md` seeding logic |
-
-> AI生成

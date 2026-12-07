@@ -265,5 +265,3 @@ Both `turn` and `turn_streamed` call `begin_learning_turn()` at the start to bum
 `KnowledgeRouter` deterministically assigns user text to profile, memory, or drop. Profile inference receives only user text, remains disabled by default, filters sensitive categories, and cannot replace explicit, imported, or rejected values. The profile key registry canonicalizes built-in keys and migrates aliases while retaining recovery snapshots.
 
 `ContextAssembler` treats active, unexpired profile values as authoritative for user attributes. It selects them by category priority, provenance, confidence, recency, and per-category quota. Stable and dynamic Core memory exclude matching profile keys or exact values. The stable index and dynamic recall are not mutually exclusive: the stable system-prompt section contains lookup keys rather than record bodies, so dynamic recall passes empty `exclude_ids`/`exclude_keys`, and indexed entries remain eligible for relevance-based recall.
-
-> AI生成

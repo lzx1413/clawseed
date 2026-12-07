@@ -381,5 +381,3 @@ Key features:
 | `clawseed-config` | TOML config schema and loading | yes | no |
 | `clawseed-gateway` | Axum HTTP/WS server + remote tool bridge | yes | yes |
 | `clawseed` | Binary (CLI); depends on gateway/agent/config/api | yes | yes |
-
-> AI生成

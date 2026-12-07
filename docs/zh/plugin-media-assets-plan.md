@@ -40,5 +40,3 @@ Android 将图片上传到当前会话，发送消息时在 `attachments[].id` �
 网关回归测试运行 `cargo test -p clawseed-gateway --lib session_assets`。安装含 Python 的 PRoot 并设置 `CLAWSEED_PROOT_RUNTIME_DIR` 后，运行 `cargo test -p clawseed-gateway --lib uploaded_png_is_read -- --ignored`，可验证上传图片、插件读取、生成资源和临时文件清理。
 
 跨会话共享、哈希去重、缩略图服务、按工具调用检索和远程插件上传，留到出现对应需求时再设计。
-
-> AI生成

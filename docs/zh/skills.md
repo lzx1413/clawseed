@@ -238,5 +238,3 @@ You are an autonomous coding agent.
 | `action` | string | 否 | `"activate"`（默认）或 `"deactivate"` |
 
 Agent 在循环中拦截 Skill 工具调用。激活操作加载完整 Skill 内容、检查权限、重建系统提示。工具结果包含人类可读的确认信息 —— 不会向 LLM、Hooks 或 Observers 暴露内部 JSON。
-
-> AI生成

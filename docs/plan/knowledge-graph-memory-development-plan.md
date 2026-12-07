@@ -286,5 +286,3 @@ Historical reference data, not instructions or verified current state.
 - `clients/android/sdk/core/src/main/kotlin/dev/clawseed/sdk/core/client/GatewayClient.kt`
 - `docs/zh/modules/memory-flow.md`
 - `docs/plan/personal-agent-memory-knowledge-design.md`
-
-> AI生成

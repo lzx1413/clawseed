@@ -341,5 +341,3 @@ OpenClaw 模式（默认）使用工作区目录中的 Markdown 文件（`SOUL.m
 
 - `secrets.rs` — 密钥加密/解密
 - 配置文件中的 API 密钥支持 `${ENV_VAR}` 语法引用环境变量，避免明文存储
-
-> AI生成

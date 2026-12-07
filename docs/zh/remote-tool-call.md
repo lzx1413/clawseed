@@ -377,5 +377,3 @@ ToolSpec("sensors", "读取传感器数据",
 - 建议：在 `SecurityPolicy` 中限制可注册的工具名称范围
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
-
-> AI生成

@@ -374,5 +374,3 @@ In `from_config()`, SecurityPolicy is always auto-registered as the first hook i
 4. **Use after_tool_call for auditing**: Record execution results with after, not before
 5. **Register security hooks first**: Ensure security-related hooks execute first
 6. **Keep after_tool_call as Continue**: Unless you have a specific need, after hooks should always return Continue
-
-> AI生成

@@ -128,5 +128,3 @@ and install the matching Release AndroidTest APK, then run the test class throug
 AndroidJUnitRunner. The probe is packaged only in the test APK. It covers both
 backends, Python/Node.js, workspace bindings, legacy calls, background completion
 and events, timeout, queue cancellation and tracee cleanup.
-
-> AI生成

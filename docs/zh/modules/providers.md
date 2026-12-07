@@ -214,5 +214,3 @@ provider_backoff_ms = 500
 `/api/status.image_attachments.model_support` 区分 `supported`、`unsupported` 和
 `unknown`。会话握手返回当前分身的实际能力；状态接口的
 `image_attachments.supported` 仍表示图片存储能力。
-
-> AI生成

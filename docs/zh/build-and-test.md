@@ -354,5 +354,3 @@ cargo audit
 # 使用 release-fast profile 编译 + samply 分析
 ./tools/profile.sh
 ```
-
-> AI生成

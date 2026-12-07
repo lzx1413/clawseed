@@ -378,5 +378,3 @@ ToolSpec("sensors", "Read sensor data",
 - Recommendation: Restrict registerable tool name ranges in `SecurityPolicy`
 
 See [Android file attachments](android-file-attachments.md) for document metadata, budgets and client-side reading.
-
-> AI生成

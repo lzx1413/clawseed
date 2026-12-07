@@ -354,5 +354,3 @@ cargo audit
 # Build with release-fast profile + samply profiler
 ./tools/profile.sh
 ```
-
-> AI生成

@@ -217,5 +217,3 @@ All image operations use gateway authentication and check session ownership. The
 Metadata lives in `gateway/sessions.db`; durable files live in `gateway/images`. Unsent uploads expire after 24 hours, with collection every five minutes, on upload, and after session deletion. Collection retains any image still referenced by a message. Unavailable images produce explicit errors. The `image_context` WebSocket event lists `omitted_ids` outside the current model image budget; their history previews remain available.
 
 See [Android file attachments](../android-file-attachments.md) for document metadata, budgets and client-side reading.
-
-> AI生成

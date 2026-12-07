@@ -214,5 +214,3 @@ settings cannot enable unsupported request formats (for example system merging).
 `/api/status.image_attachments.model_support` distinguishes `supported`,
 `unsupported`, and `unknown`; the session handshake reports the effective persona
 capability. `image_attachments.supported` on status still denotes storage support.
-
-> AI生成

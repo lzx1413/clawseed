@@ -287,5 +287,3 @@ Material `Surface` 的 `shadowElevation` 和 `Modifier.shadow` 的扩散结果�
 4. 补齐 Android 11 降级、TalkBack、键盘焦点和长对话性能验收。
 
 每次视觉改动必须经过 `compileReleaseKotlin`、`testDebugUnitTest` 或对应测试、`assembleRelease`，并在真实设备上覆盖安装后截图复核。截图必须确认当前前台确实是 ClawSeed，避免把其他应用画面作为 UI 验收依据。
-
-> AI生成

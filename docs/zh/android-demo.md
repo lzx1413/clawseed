@@ -541,5 +541,3 @@ Gateway 在 `session_start`（包括恢复会话）返回这一判断，并在�
 分身修改在新建连接后生效。
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
-
-> AI生成

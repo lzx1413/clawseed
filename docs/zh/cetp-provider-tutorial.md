@@ -252,5 +252,3 @@ class BootReceiver : BroadcastReceiver() {
 2. 检查注册工具列表，应出现 `finance__get_portfolio_holdings` 等工具
 3. 在聊天中让 Agent 调用工具，验证数据返回正确
 4. 测试 AUTH_REQUIRED 流程：在 Provider App 中撤销授权，再次调用应返回授权提示
-
-> AI生成

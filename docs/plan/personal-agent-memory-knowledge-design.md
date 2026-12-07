@@ -121,5 +121,3 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 提交前运行仓库约定的 `./tools/ci-local.sh`，并在提交说明中记录 Rust、Android 和 adb 验证结果。
-
-> AI生成

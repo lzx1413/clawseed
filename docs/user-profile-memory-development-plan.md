@@ -1218,5 +1218,3 @@ docs(memory): document profile and memory ownership
 - 已运行相关 crate 测试、Android 单元测试和 `./tools/ci-local.sh`。
 - 已按第 19.4 节完成 Release APK 真机覆盖安装，且安装前后的用户数据保持完整。
 - 非平凡提交包含变更原因和验证方式。
-
-> AI生成

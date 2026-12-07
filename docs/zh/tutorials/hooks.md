@@ -374,5 +374,3 @@ impl Hook for SecurityPolicy {
 4. **审计用 after_tool_call**：记录执行结果时用 after 而非 before
 5. **安全 Hook 优先注册**：确保安全相关的 Hook 最先执行
 6. **after_tool_call 保持 Continue**：除非有特殊需求，after hook 总是返回 Continue
-
-> AI生成

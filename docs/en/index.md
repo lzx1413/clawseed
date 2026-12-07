@@ -75,5 +75,3 @@ clients/android (Kotlin/Compose demo app)
 ```
 
 - [Offline Linux, Node.js and Python on Android](android-linux-runtime.md)
-
-> AI生成

@@ -182,5 +182,3 @@ Anthropic 限制每个请求最多 4 个断点。Phase 2 不增加断点数量�
 5. `./tools/ci-local.sh` — fmt/clippy/test 通过
 6. 手动：`clawseed chat` 对 Anthropic，2 轮 → 第 2 轮 `cache_read_input_tokens > 0`
 7. 手动：`clawseed chat` 对 DeepSeek-anthropic → `cache_read_input_tokens > 0`
-
-> AI生成

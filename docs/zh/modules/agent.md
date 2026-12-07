@@ -257,5 +257,3 @@ SystemPromptBuilder::with_defaults()
 `KnowledgeRouter` 确定性地将用户文本分配给画像、记忆或丢弃。画像推断只接收用户文本，默认关闭，过滤敏感类别，并且不能覆盖 explicit、imported 或 rejected 值。画像 key 注册表规范化内置 key，并在保留恢复快照后迁移别名。
 
 `ContextAssembler` 将 active 且未过期的画像值视为用户属性权威来源，按类别优先级、来源、置信度、更新时间和类别配额选择。稳定 Core 与动态 Core 都排除和画像 key 相同或值完全相同的条目。稳定区索引与动态召回不做互斥去重：系统提示稳定区只包含查询键而非记录正文，因此动态召回传入空的 `exclude_ids`/`exclude_keys`，索引中的条目仍可按相关性召回。
-
-> AI生成

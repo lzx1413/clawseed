@@ -364,5 +364,3 @@ Limitations of remote tools:
 6. **Design for idempotency**: Tools should be idempotent where possible, avoiding unintended side effects
 7. **Wrap errors**: Return all errors through `ToolResult::error`, never panic
 8. **Prefer async**: Use async APIs like `tokio::fs` for IO operations
-
-> AI生成

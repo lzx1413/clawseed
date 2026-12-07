@@ -238,5 +238,3 @@ The built-in `Skill` tool accepts two parameters:
 | `action` | string | No | `"activate"` (default) or `"deactivate"` |
 
 The agent intercepts Skill tool calls in its turn loop. Activation loads the full skill content, checks permissions, and rebuilds the system prompt. The tool result contains a human-readable confirmation — no internal JSON is exposed to the LLM, hooks, or observers.
-
-> AI生成

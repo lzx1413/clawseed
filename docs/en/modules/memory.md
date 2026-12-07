@@ -413,5 +413,3 @@ stable_memory_in_system_prompt = true     # Inject Core memories into system pro
 ```
 
 **Persistent memory index**: With `stable_memory_in_system_prompt` enabled, the system includes sorted Core lookup keys and historical-reference guidance, not complete event bodies. Referenced entries remain eligible for relevant recall. Profile and memory references follow fixed tool/safety/skill discovery instructions to preserve their common prefix. Historical conversation bodies are not rewritten.
-
-> AI生成

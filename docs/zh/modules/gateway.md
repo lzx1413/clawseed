@@ -213,5 +213,3 @@ impl Tool for RemoteTool {
 元数据位于 `gateway/sessions.db`，持久图片位于 `gateway/images`。未发送附件 24 小时后可回收，后台每 5 分钟及上传、删除会话时触发清理；仍被消息引用的文件不会被清理。附件失效明确报错。`image_context` WebSocket 事件通过 `omitted_ids` 通知本轮预算排除的历史图片，历史预览仍可读取。
 
 文件附件协议、限额与客户端读取工具见 [Android 文件附件](../android-file-attachments.md)。
-
-> AI生成

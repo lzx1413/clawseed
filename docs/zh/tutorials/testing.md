@@ -414,5 +414,3 @@ CI 的构建阶段使用该 profile（`cargo build --profile ci --locked`）；�
 ```bash
 cargo nextest run --locked --workspace
 ```
-
-> AI生成

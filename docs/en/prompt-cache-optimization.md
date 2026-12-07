@@ -183,5 +183,3 @@ Anthropic caps at 4 breakpoints per request. Phase 2 does not increase the count
 5. `./tools/ci-local.sh` — fmt/clippy/test pass
 6. Manual: `clawseed chat` against Anthropic, 2 turns → Turn 2 `cache_read_input_tokens > 0`
 7. Manual: `clawseed chat` against DeepSeek-anthropic → `cache_read_input_tokens > 0`
-
-> AI生成

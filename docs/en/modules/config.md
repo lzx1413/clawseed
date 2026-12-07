@@ -342,5 +342,3 @@ OpenClaw mode (default) uses markdown files in the workspace directory (`SOUL.md
 
 - `secrets.rs` — Secret encryption/decryption
 - API keys in config files support `${ENV_VAR}` syntax for referencing environment variables, avoiding plaintext storage
-
-> AI生成

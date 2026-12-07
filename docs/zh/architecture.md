@@ -380,5 +380,3 @@ System prompt（始终保留）
 | `clawseed-config` | TOML 配置加载 | yes | no |
 | `clawseed-gateway` | Axum HTTP/WS 服务器 + 远程工具桥 | yes | yes |
 | `clawseed` | 二进制（CLI）；依赖 gateway/agent/config/api | yes | yes |
-
-> AI生成

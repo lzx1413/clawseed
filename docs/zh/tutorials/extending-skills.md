@@ -363,5 +363,3 @@ suspend fun setupContactsTool(): ClawSeedSession {
 6. **幂等设计**：工具应尽量幂等，避免副作用
 7. **错误封装**：所有错误通过 `ToolResult::error` 返回，不要 panic
 8. **异步优先**：IO 操作使用 `tokio::fs` 等异步 API
-
-> AI生成
