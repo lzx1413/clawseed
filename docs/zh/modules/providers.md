@@ -174,6 +174,25 @@ pub fn create_resilient_provider_with_registry(
 
 流式用量通过累计快照 `StreamEvent::Usage` 传递。Anthropic 和 Bedrock 的输入总量包含缓存读取与写入，Responses API 回退路径也保留用量。Android 展示和汇总规则见 [Provider 余额与回复统计](../response-metrics.md)。
 
+## OpenCode Go
+
+`opencode-go` 使用 OpenAI chat-completions 协议，地址为
+`https://opencode.ai/inference/go/openai/v1`。它要求两个非 OpenAI SDK 默认行为的
+请求头：
+
+- `User-Agent` — 必须标识 ClawSeed（`clawseed/<版本号>`），不能使用 HTTP 库默认值。
+  内置 factory 会自动设置。
+- `x-opencode-session` — 带 `ses_` 前缀的稳定会话 ID。ClawSeed 转发网关/CLI 的会话
+  ID；没有会话上下文的调用会根据 system prompt 和首条 user 消息生成确定性 ID。
+  客户端用生成 ID（如 `channel-<uuid>`）创建的配置会按 base URL 自动匹配到该 provider。
+
+两个 OpenCode provider 都禁用了 `/responses` 回退。`opencode`（Zen）使用
+`https://opencode.ai/zen/v1`，只需要 ClawSeed 的 User-Agent。Go 的模型列表地址是
+`https://opencode.ai/inference/go/v1/models`，不是 chat base URL 加 `/models`。
+
+免费档聊天模型对第三方 agent 返回 403，请使用付费/Go 模型。流量需要表现为编程
+agent（稳定 session、自定义 UA、编码请求），不要把 Go 端点用于通用聊天/RAG 流量。
+
 ## 配置示例
 
 ```toml

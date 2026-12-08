@@ -255,6 +255,7 @@ impl Agent {
                             None
                         },
                         provider_extra: self.provider_extra.as_ref(),
+                        session_id: self.provider_session_id(),
                     },
                     &effective_model,
                     Some(self.temperature),
@@ -454,6 +455,7 @@ impl Agent {
                         None
                     },
                     provider_extra: self.provider_extra.as_ref(),
+                    session_id: self.provider_session_id(),
                 },
                 &effective_model,
                 Some(self.temperature),
@@ -590,6 +592,7 @@ impl Agent {
                             None
                         },
                         provider_extra: self.provider_extra.as_ref(),
+                        session_id: self.provider_session_id(),
                     },
                     &effective_model,
                     Some(self.temperature),

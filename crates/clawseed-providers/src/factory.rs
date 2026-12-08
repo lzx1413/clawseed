@@ -9,6 +9,32 @@ use std::sync::Arc;
 
 use crate::compatible::AuthStyle;
 
+/// User-Agent identifying ClawSeed as the calling coding agent.
+pub const CLAWSEED_USER_AGENT: &str = concat!("clawseed/", env!("CARGO_PKG_VERSION"));
+
+/// Header OpenCode Go requires on every chat request.
+pub const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// Infer a built-in provider name from a configured base URL.
+///
+/// Clients may create profiles with generated ids such as `channel-<uuid>`;
+/// resolving the provider from the URL keeps provider-specific transport
+/// requirements (headers, auth style) working for those profiles.
+pub fn provider_hint_from_base_url(base_url: &str) -> Option<&'static str> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    if url.host_str()? != "opencode.ai" {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    if path.contains("/inference/go/") || path.ends_with("/zen/go/v1") {
+        Some("opencode-go")
+    } else if path.contains("/zen/") {
+        Some("opencode")
+    } else {
+        None
+    }
+}
+
 /// Trait for creating LLM providers.
 ///
 /// Each factory knows how to create a specific provider (or family of providers).
@@ -199,6 +225,9 @@ struct OpenAiCompatFactory {
     no_native_tools: bool,
     with_vision: bool,
     merge_system_into_user: bool,
+    user_agent: Option<&'static str>,
+    session_header: Option<&'static str>,
+    no_responses_fallback: bool,
     extra_aliases: &'static [&'static str],
 }
 
@@ -212,6 +241,9 @@ impl OpenAiCompatFactory {
             no_native_tools: false,
             with_vision: false,
             merge_system_into_user: false,
+            user_agent: None,
+            session_header: None,
+            no_responses_fallback: false,
             extra_aliases: &[],
         }
     }
@@ -230,6 +262,21 @@ impl OpenAiCompatFactory {
     #[allow(dead_code)]
     fn merge_system_into_user(mut self) -> Self {
         self.merge_system_into_user = true;
+        self
+    }
+
+    fn with_user_agent(mut self, user_agent: &'static str) -> Self {
+        self.user_agent = Some(user_agent);
+        self
+    }
+
+    fn with_session_header(mut self, session_header: &'static str) -> Self {
+        self.session_header = Some(session_header);
+        self
+    }
+
+    fn without_responses_fallback(mut self) -> Self {
+        self.no_responses_fallback = true;
         self
     }
 
@@ -278,6 +325,15 @@ impl ProviderFactory for OpenAiCompatFactory {
         }
         if self.merge_system_into_user {
             provider = provider.with_merge_system_into_user();
+        }
+        if let Some(user_agent) = self.user_agent {
+            provider = provider.with_user_agent(user_agent);
+        }
+        if let Some(session_header) = self.session_header {
+            provider = provider.with_session_header(session_header);
+        }
+        if self.no_responses_fallback {
+            provider = provider.without_responses_fallback();
         }
         if let Some(extra) = options.provider_extra.clone() {
             provider = provider.with_provider_extra(extra);
@@ -803,6 +859,22 @@ pub fn default_provider_factory_registry() -> ProviderFactoryRegistry {
         )
         .aliases(&["cloudflare-ai"]),
     );
+    reg.register(
+        OpenAiCompatFactory::new("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1")
+            .aliases(&["opencode-zen"])
+            .with_user_agent(CLAWSEED_USER_AGENT)
+            .without_responses_fallback(),
+    );
+    reg.register(
+        OpenAiCompatFactory::new(
+            "opencode-go",
+            "OpenCode Go",
+            "https://opencode.ai/inference/go/openai/v1",
+        )
+        .with_user_agent(CLAWSEED_USER_AGENT)
+        .with_session_header(OPENCODE_SESSION_HEADER)
+        .without_responses_fallback(),
+    );
 
     // ── Azure OpenAI ──
     reg.register(AzureOpenAiFactory);
@@ -844,4 +916,115 @@ pub fn default_provider_factory_registry() -> ProviderFactoryRegistry {
     });
 
     reg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_provider_factory_registry, provider_hint_from_base_url};
+    use crate::traits::{ChatMessage, ChatRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn infers_opencode_providers_from_base_url() {
+        assert_eq!(
+            provider_hint_from_base_url("https://opencode.ai/inference/go/openai/v1"),
+            Some("opencode-go")
+        );
+        assert_eq!(
+            provider_hint_from_base_url("https://opencode.ai/zen/go/v1"),
+            Some("opencode-go")
+        );
+        assert_eq!(
+            provider_hint_from_base_url("https://opencode.ai/zen/v1"),
+            Some("opencode")
+        );
+        assert_eq!(
+            provider_hint_from_base_url("https://api.openai.com/v1"),
+            None
+        );
+    }
+
+    #[test]
+    fn registry_has_opencode_factories() {
+        let registry = default_provider_factory_registry();
+        let go = registry.get("opencode-go").unwrap();
+        assert_eq!(go.name(), "opencode-go");
+        let zen = registry.get("opencode").unwrap();
+        assert_eq!(zen.name(), "opencode");
+    }
+
+    #[tokio::test]
+    async fn opencode_go_factory_sends_session_and_user_agent_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + content_length {
+                        assert!(
+                            headers.contains("x-opencode-session: ses_conv_001"),
+                            "missing session header: {headers}"
+                        );
+                        assert!(
+                            headers.contains("user-agent: clawseed/"),
+                            "missing clawseed user-agent: {headers}"
+                        );
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let registry = default_provider_factory_registry();
+        let provider = registry
+            .get("opencode-go")
+            .unwrap()
+            .create(
+                "opencode-go",
+                Some("test-key"),
+                Some(&format!("http://{addr}/v1")),
+                &crate::ProviderRuntimeOptions::default(),
+            )
+            .unwrap();
+        let messages = [ChatMessage::user("hello")];
+        provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_001"),
+                },
+                "deepseek-v4.1-flash",
+                None,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
 }

@@ -901,6 +901,7 @@
     <string name="channel_protocol">接口协议</string>
     <string name="channel_native">渠道默认协议</string>
     <string name="channel_subscription">ChatGPT 订阅</string>
+    <string name="channel_opencode_go">OpenCode Go</string>
     <string name="channel_signin">使用 ChatGPT 继续</string>
     <string name="channel_signout">退出登录</string>
     <string name="channel_models">选择模型</string>

@@ -264,6 +264,15 @@ impl Agent {
         self.memory_session_id = session_id;
     }
 
+    /// Conversation identity forwarded to providers that require per-session
+    /// request routing (for example OpenCode Go's `x-opencode-session`).
+    pub fn provider_session_id(&self) -> Option<&str> {
+        self.user_context
+            .as_ref()
+            .and_then(|context| context.session_id.as_deref())
+            .or(self.memory_session_id.as_deref())
+    }
+
     pub fn set_user_profile_store(
         &mut self,
         store: Option<Arc<dyn UserProfileStore>>,
@@ -1214,6 +1223,7 @@ impl Agent {
                     messages: &request_messages,
                     tools: None,
                     provider_extra: self.provider_extra.as_ref(),
+                    session_id: self.provider_session_id(),
                 },
                 &self.model_name,
                 Some(0.2),

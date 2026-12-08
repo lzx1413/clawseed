@@ -174,6 +174,30 @@ Providers retain reported token counts from response metadata. Missing counts re
 
 Streaming usage travels in cumulative `StreamEvent::Usage` snapshots. Anthropic and Bedrock input totals include cache reads and writes. Responses API usage is retained on fallback. See [provider balances and reply statistics](../response-metrics.md) for the Android display and aggregation rules.
 
+## OpenCode Go
+
+`opencode-go` speaks the OpenAI chat-completions protocol at
+`https://opencode.ai/inference/go/openai/v1`. It requires two headers that are
+not part of the default OpenAI SDK behavior:
+
+- `User-Agent` — must identify ClawSeed (`clawseed/<version>`), not the HTTP
+  library default. The built-in factory sets it.
+- `x-opencode-session` — a stable per-conversation id with the `ses_` prefix.
+  ClawSeed forwards the gateway/CLI session id; when a call has no conversation
+  context it derives a deterministic id from the system prompt and the first
+  user message. Profiles created by clients with generated ids (for example
+  `channel-<uuid>`) are matched to this provider by their base URL.
+
+The `/responses` fallback is disabled for both OpenCode providers. `opencode`
+(Zen) uses `https://opencode.ai/zen/v1` and only needs the ClawSeed User-Agent.
+Model listing for Go uses `https://opencode.ai/inference/go/v1/models`, not the
+chat base URL plus `/models`.
+
+Free-tier chat models return 403 to third-party agents; use paid/Go models.
+Traffic is expected to look like a coding agent (stable session, custom user
+agent, coding requests), so do not use the Go endpoint for general-purpose
+chat/RAG workloads.
+
 ## Configuration Example
 
 ```toml

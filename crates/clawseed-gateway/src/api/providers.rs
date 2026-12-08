@@ -106,7 +106,13 @@ pub async fn handle_api_provider_models_query(
 
     let anthropic = entry.wire_api.as_deref() == Some("anthropic")
         || (entry.wire_api.is_none() && provider_key.as_deref() == Some("anthropic"));
-    let url = if anthropic {
+    let opencode_go = is_opencode_go_base_url(base_url);
+    let url = if opencode_go {
+        // OpenCode Go's chat endpoint lives under /inference/go/openai/v1,
+        // but its catalog endpoint is /inference/go/v1/models.
+        let origin = base_url.split('/').take(3).collect::<Vec<_>>().join("/");
+        format!("{origin}/inference/go/v1/models")
+    } else if anthropic {
         format!("{}/v1/models", base_url.trim_end_matches("/v1"))
     } else {
         format!("{base_url}/models")
@@ -119,6 +125,12 @@ pub async fn handle_api_provider_models_query(
     let mut req = client.get(&url);
     if anthropic {
         req = req.header("anthropic-version", "2023-06-01");
+    }
+    if opencode_go {
+        req = req.header(
+            "User-Agent",
+            clawseed_providers::factory::CLAWSEED_USER_AGENT,
+        );
     }
     if let Some(ref key) = entry.api_key {
         req = if anthropic {
@@ -165,6 +177,11 @@ pub async fn handle_api_provider_models_query(
         )
             .into_response(),
     }
+}
+
+fn is_opencode_go_base_url(base_url: &str) -> bool {
+    base_url.contains("/inference/go/")
+        && clawseed_providers::factory::provider_hint_from_base_url(base_url) == Some("opencode-go")
 }
 
 fn parse_model_ids(body: &str) -> Option<Vec<String>> {

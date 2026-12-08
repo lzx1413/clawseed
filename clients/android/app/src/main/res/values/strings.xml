@@ -901,6 +901,7 @@
     <string name="channel_protocol">Protocol</string>
     <string name="channel_native">Provider default</string>
     <string name="channel_subscription">ChatGPT subscription</string>
+    <string name="channel_opencode_go">OpenCode Go</string>
     <string name="channel_signin">Continue with ChatGPT</string>
     <string name="channel_signout">Sign out</string>
     <string name="channel_models">Select models</string>

@@ -197,6 +197,12 @@ pub struct ChatRequest<'a> {
     pub messages: &'a [ChatMessage],
     pub tools: Option<&'a [ToolSpec]>,
     pub provider_extra: Option<&'a serde_json::Value>,
+    /// Stable identifier for the conversation this request belongs to.
+    /// Providers that require per-session routing (for example OpenCode Go's
+    /// `x-opencode-session`) derive their header value from it. `None` lets the
+    /// provider derive a stable value from the conversation prefix when it has
+    /// one.
+    pub session_id: Option<&'a str>,
 }
 
 /// A tool result to feed back to the LLM.

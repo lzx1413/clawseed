@@ -263,6 +263,7 @@ impl KnowledgeCoordinator {
                 None
             },
             provider_extra: job.extra.as_ref(),
+            session_id: None,
         };
         let response = tokio::time::timeout(
             // Reasoning summaries can run long on slow models; 90s timed

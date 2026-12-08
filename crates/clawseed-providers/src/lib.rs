@@ -49,6 +49,11 @@ pub fn create_resilient_provider_with_registry(
     let key_ref = resolved_key.as_deref();
 
     let explicit_protocol = options.wire_api.as_deref();
+    let factory = registry.get(provider_name).or_else(|| {
+        base_url
+            .and_then(factory::provider_hint_from_base_url)
+            .and_then(|hint| registry.get(hint))
+    });
     let provider: Box<dyn clawseed_api::provider::Provider> = if provider_name
         == auth::chatgpt_plan::PROFILE
     {
@@ -69,13 +74,20 @@ pub fn create_resilient_provider_with_registry(
             ),
         )
     } else if explicit_protocol == Some("chat_completions") {
-        let url =
-            base_url.ok_or_else(|| anyhow::anyhow!("Chat Completions requires a base URL"))?;
-        Box::new(
-            OpenAiCompatibleProvider::new(provider_name, url, api_key, AuthStyle::Bearer)
-                .with_runtime_options(options),
-        )
-    } else if let Some(f) = registry.get(provider_name) {
+        // Prefer a known factory so provider-specific transport requirements
+        // (for example OpenCode Go's session and User-Agent headers) survive
+        // an explicit `wire_api = "chat_completions"`.
+        if let Some(f) = factory.as_ref() {
+            f.create(provider_name, key_ref, base_url, options)?
+        } else {
+            let url =
+                base_url.ok_or_else(|| anyhow::anyhow!("Chat Completions requires a base URL"))?;
+            Box::new(
+                OpenAiCompatibleProvider::new(provider_name, url, api_key, AuthStyle::Bearer)
+                    .with_runtime_options(options),
+            )
+        }
+    } else if let Some(f) = factory.as_ref() {
         f.create(provider_name, key_ref, base_url, options)?
     } else {
         // Fallback: treat as OpenAI-compatible
@@ -148,4 +160,87 @@ pub fn create_resilient_provider(
         reliability,
         &ProviderRuntimeOptions::default(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clawseed_api::provider::{ChatMessage, ChatRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn explicit_chat_completions_keeps_opencode_go_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + content_length {
+                        assert!(
+                            headers.contains("x-opencode-session: ses_conv_001"),
+                            "missing session header: {headers}"
+                        );
+                        assert!(
+                            headers.contains("user-agent: clawseed/"),
+                            "missing clawseed user-agent: {headers}"
+                        );
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let options = ProviderRuntimeOptions {
+            wire_api: Some("chat_completions".to_string()),
+            ..ProviderRuntimeOptions::default()
+        };
+        let provider = create_resilient_provider_with_options(
+            "opencode-go",
+            Some("test-key"),
+            Some(&format!("http://{addr}/v1")),
+            &clawseed_config::schema::ReliabilityConfig::default(),
+            &options,
+        )
+        .unwrap();
+        let messages = [ChatMessage::user("hello")];
+        provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_001"),
+                },
+                "deepseek-v4.1-flash",
+                None,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
 }

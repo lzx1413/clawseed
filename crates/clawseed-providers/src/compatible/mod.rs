@@ -34,6 +34,11 @@ pub struct OpenAiCompatibleProvider {
     timeout_secs: u64,
     /// Extra HTTP headers to include in all API requests.
     extra_headers: std::collections::HashMap<String, String>,
+    /// When set, every chat request carries a stable per-conversation id
+    /// under this header (for example `x-opencode-session`).
+    session_header: Option<String>,
+    /// Stable session id used when a request has no conversation context.
+    fallback_session_id: String,
     /// Optional reasoning effort for GPT-5/Codex-compatible backends.
     reasoning_effort: Option<String>,
     /// Custom API path suffix (e.g. "/v2/generate").
@@ -175,6 +180,8 @@ impl OpenAiCompatibleProvider {
             native_tool_calling: !merge_system_into_user,
             timeout_secs: 120,
             extra_headers: std::collections::HashMap::new(),
+            session_header: None,
+            fallback_session_id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
             reasoning_effort: None,
             api_path: None,
             max_tokens: None,
@@ -220,6 +227,12 @@ impl OpenAiCompatibleProvider {
         self
     }
 
+    /// Skip the `/v1/responses` fallback when chat completions returns 404.
+    pub fn without_responses_fallback(mut self) -> Self {
+        self.supports_responses_fallback = false;
+        self
+    }
+
     /// Merge all system messages into the first user message before sending.
     /// Unlike `new_merge_system_into_user`, this preserves native tool calling.
     pub fn with_merge_system_into_user(mut self) -> Self {
@@ -239,6 +252,19 @@ impl OpenAiCompatibleProvider {
         headers: std::collections::HashMap<String, String>,
     ) -> Self {
         self.extra_headers = headers;
+        self
+    }
+
+    /// Set a custom User-Agent for request routing and provider policy checks.
+    pub fn with_user_agent(mut self, user_agent: &str) -> Self {
+        self.user_agent = Some(user_agent.to_string());
+        self
+    }
+
+    /// Send a stable per-conversation session id under `header` on every
+    /// request. Required by providers such as OpenCode Go.
+    pub fn with_session_header(mut self, header: &str) -> Self {
+        self.session_header = Some(header.to_string());
         self
     }
 
@@ -301,17 +327,49 @@ impl OpenAiCompatibleProvider {
         result
     }
 
-    fn http_client(&self) -> Client {
+    /// Compute the value for the provider's session header.
+    ///
+    /// An explicit conversation id (from `ChatRequest::session_id`) wins.
+    /// Otherwise derive a deterministic id from the stable conversation prefix
+    /// (system prompt + first user message) so repeated turns of the same
+    /// conversation reuse one id while different conversations diverge.
+    fn session_id_for(&self, explicit: Option<&str>, messages: &[ChatMessage]) -> Option<String> {
+        self.session_header.as_ref()?;
+        if let Some(id) = explicit.filter(|id| !id.trim().is_empty()) {
+            return Some(normalize_session_id(id));
+        }
+        Some(derive_session_id(messages).unwrap_or_else(|| self.fallback_session_id.clone()))
+    }
+
+    fn http_client(&self, session_id: Option<&str>) -> Client {
         let timeout = self.timeout_secs;
         let has_user_agent = self.user_agent.is_some();
         let has_extra_headers = !self.extra_headers.is_empty();
+        let has_session_header = self.session_header.is_some();
 
-        if has_user_agent || has_extra_headers {
+        if has_user_agent || has_extra_headers || has_session_header {
             let mut headers = HeaderMap::new();
             if let Some(ua) = self.user_agent.as_deref()
                 && let Ok(value) = HeaderValue::from_str(ua)
             {
                 headers.insert(USER_AGENT, value);
+            }
+            if let Some(header) = self.session_header.as_deref() {
+                let value = session_id.unwrap_or(self.fallback_session_id.as_str());
+                match (
+                    reqwest::header::HeaderName::from_bytes(header.as_bytes()),
+                    HeaderValue::from_str(value),
+                ) {
+                    (Ok(name), Ok(value)) => {
+                        headers.insert(name, value);
+                    }
+                    _ => {
+                        tracing::warn!(
+                            header,
+                            "Skipping invalid provider session header name or value"
+                        );
+                    }
+                }
             }
             for (key, value) in &self.extra_headers {
                 match (
@@ -551,6 +609,51 @@ impl OpenAiCompatibleProvider {
         }
         value
     }
+}
+
+/// Normalize a conversation id into a header-safe `ses_` value.
+fn normalize_session_id(raw: &str) -> String {
+    let raw = raw.trim();
+    let mut out = String::with_capacity(raw.len().min(120) + 4);
+    if !raw.starts_with("ses_") {
+        out.push_str("ses_");
+    }
+    for ch in raw.chars().take(120) {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+/// Derive a deterministic session id from the stable conversation prefix.
+/// System messages plus the first user message identify a conversation across
+/// turns even when tool calls and results keep growing.
+fn derive_session_id(messages: &[ChatMessage]) -> Option<String> {
+    fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        *hash ^= 0xff;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut saw_message = false;
+    for message in messages.iter().filter(|message| message.role == "system") {
+        fnv1a_update(&mut hash, message.role.as_bytes());
+        fnv1a_update(&mut hash, message.content.as_bytes());
+        saw_message = true;
+    }
+    if let Some(message) = messages.iter().find(|message| message.role == "user") {
+        fnv1a_update(&mut hash, message.role.as_bytes());
+        fnv1a_update(&mut hash, message.content.as_bytes());
+        saw_message = true;
+    }
+    saw_message.then(|| format!("ses_{hash:016x}"))
 }
 
 // NOTE: Test module disabled because it references pub(super) types from
@@ -2273,14 +2376,14 @@ mod tests {
         headers.insert("User-Agent".to_string(), "TestAgent/1.0".to_string());
         let p = make_provider("test", "https://example.com", None).with_extra_headers(headers);
         // Should not panic
-        let _client = p.http_client();
+        let _client = p.http_client(None);
     }
 
     #[test]
     fn http_client_without_extra_headers_or_user_agent() {
         let p = make_provider("test", "https://example.com", None);
         // Should use the cached proxy client path
-        let _client = p.http_client();
+        let _client = p.http_client(None);
     }
 
     #[test]
@@ -2298,7 +2401,7 @@ mod tests {
         assert_eq!(p.user_agent.as_deref(), Some("CustomAgent/1.0"));
         assert_eq!(p.extra_headers.len(), 1);
         // Should not panic
-        let _client = p.http_client();
+        let _client = p.http_client(None);
     }
 
     #[test]
@@ -2606,5 +2709,105 @@ mod attachment_capability_tests {
         let merged = make_provider("custom", "https://api.deepseek.com/v1", None)
             .with_merge_system_into_user();
         assert!(!merged.supports_image_attachments("deepseek-v4-flash-vision-exp"));
+    }
+}
+
+#[cfg(test)]
+mod session_header_tests {
+    use super::{AuthStyle, OpenAiCompatibleProvider, derive_session_id, normalize_session_id};
+    use crate::traits::{ChatMessage, ChatRequest, Provider};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn explicit_session_id_gets_prefix_and_sanitization() {
+        assert_eq!(normalize_session_id("abc-123"), "ses_abc-123");
+        assert_eq!(normalize_session_id("ses_conv 001"), "ses_conv_001");
+        assert_eq!(normalize_session_id("已有前缀"), "ses_____");
+    }
+
+    #[test]
+    fn derived_session_id_is_stable_and_distinguishes_conversations() {
+        let first = [ChatMessage::system("sys"), ChatMessage::user("first")];
+        let later = [
+            ChatMessage::system("sys"),
+            ChatMessage::user("first"),
+            ChatMessage::assistant("later"),
+        ];
+        let other = [ChatMessage::system("sys"), ChatMessage::user("other")];
+        assert_eq!(derive_session_id(&first), derive_session_id(&later));
+        assert_ne!(derive_session_id(&first), derive_session_id(&other));
+    }
+
+    #[tokio::test]
+    async fn sends_session_and_user_agent_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + content_length {
+                        assert!(
+                            headers.contains("x-opencode-session: ses_conv_001"),
+                            "missing session header: {headers}"
+                        );
+                        assert!(
+                            headers.contains("user-agent: clawseed-test/1.0"),
+                            "missing custom user-agent: {headers}"
+                        );
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let provider = OpenAiCompatibleProvider::new(
+            "OpenCode Go",
+            &format!("http://{addr}/v1"),
+            Some("test-key"),
+            AuthStyle::Bearer,
+        )
+        .with_user_agent("clawseed-test/1.0")
+        .with_session_header("x-opencode-session");
+        let messages = [ChatMessage::user("hello")];
+        let response = provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_001"),
+                },
+                "deepseek-v4.1-flash",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("ok"));
+        server.await.unwrap();
     }
 }

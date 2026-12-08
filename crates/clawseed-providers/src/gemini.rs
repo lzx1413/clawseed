@@ -1302,6 +1302,7 @@ impl Provider for GeminiProvider {
                 messages,
                 tools: None,
                 provider_extra: None,
+                session_id: None,
             },
             model,
             temperature,

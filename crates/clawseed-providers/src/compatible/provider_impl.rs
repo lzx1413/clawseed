@@ -56,8 +56,14 @@ impl OpenAiCompatibleProvider {
             );
         }
         let url = self.chat_completions_url();
+        let session_id = self.session_id_for(request.session_id, request.messages);
         let response = match self
-            .apply_auth_header(self.http_client().post(&url).json(&payload), credential)
+            .apply_auth_header(
+                self.http_client(session_id.as_deref())
+                    .post(&url)
+                    .json(&payload),
+                credential,
+            )
             .send()
             .await
         {
@@ -193,10 +199,11 @@ impl OpenAiCompatibleProvider {
         };
 
         let url = self.responses_url();
+        let session_id = self.session_id_for(None, messages);
 
         let response = self
             .apply_auth_header(
-                self.http_client()
+                self.http_client(session_id.as_deref())
                     .post(&url)
                     .json(&self.checked_payload(&request, None)?),
                 credential,
@@ -617,10 +624,11 @@ impl Provider for OpenAiCompatibleProvider {
         }
         fallback_messages.push(ChatMessage::user(message));
         let fallback_messages = Self::flatten_system_messages(&fallback_messages, merge);
+        let session_id = self.session_id_for(None, &fallback_messages);
 
         let response = match self
             .apply_auth_header(
-                self.http_client()
+                self.http_client(session_id.as_deref())
                     .post(&url)
                     .json(&self.checked_payload(&request, None)?),
                 credential,
@@ -728,9 +736,10 @@ impl Provider for OpenAiCompatibleProvider {
         };
 
         let url = self.chat_completions_url();
+        let session_id = self.session_id_for(None, messages);
         let response = match self
             .apply_auth_header(
-                self.http_client()
+                self.http_client(session_id.as_deref())
                     .post(&url)
                     .json(&self.checked_payload(&request, None)?),
                 credential,
@@ -845,9 +854,10 @@ impl Provider for OpenAiCompatibleProvider {
         };
 
         let url = self.chat_completions_url();
+        let session_id = self.session_id_for(None, messages);
         let response = match self
             .apply_auth_header(
-                self.http_client()
+                self.http_client(session_id.as_deref())
                     .post(&url)
                     .json(&self.checked_payload(&request, None)?),
                 credential,
@@ -1055,7 +1065,8 @@ impl Provider for OpenAiCompatibleProvider {
             .boxed();
         }
         let url = self.chat_completions_url();
-        let client = self.http_client();
+        let session_id = self.session_id_for(request.session_id, request.messages);
+        let client = self.http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
         let count_tokens = options.count_tokens;
 
@@ -1149,7 +1160,13 @@ impl Provider for OpenAiCompatibleProvider {
         });
 
         let url = self.chat_completions_url();
-        let client = self.http_client();
+        let mut session_messages = Vec::new();
+        if let Some(system_prompt) = system_prompt {
+            session_messages.push(ChatMessage::system(system_prompt));
+        }
+        session_messages.push(ChatMessage::user(message));
+        let session_id = self.session_id_for(None, &session_messages);
+        let client = self.http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
 
         // Use a channel to bridge the async HTTP response to the stream
@@ -1247,7 +1264,8 @@ impl Provider for OpenAiCompatibleProvider {
         });
 
         let url = self.chat_completions_url();
-        let client = self.http_client();
+        let session_id = self.session_id_for(None, messages);
+        let client = self.http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
@@ -1297,7 +1315,7 @@ impl Provider for OpenAiCompatibleProvider {
         // the goal is TLS handshake and HTTP/2 negotiation.
         let url = self.chat_completions_url();
         let _ = self
-            .apply_auth_header(self.http_client().get(&url), self.credential.as_deref())
+            .apply_auth_header(self.http_client(None).get(&url), self.credential.as_deref())
             .send()
             .await?;
         Ok(())
@@ -1323,6 +1341,7 @@ mod budget_tests {
                     messages: &messages,
                     tools: None,
                     provider_extra: None,
+                    session_id: None,
                 },
                 "test-model",
                 None,

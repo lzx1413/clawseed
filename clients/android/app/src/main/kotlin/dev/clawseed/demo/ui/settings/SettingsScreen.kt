@@ -69,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
@@ -221,6 +222,13 @@ fun SettingsScreen(
                                     dev.clawseed.demo.ui.components.SettingsRow(title = stringResource(R.string.channel_subscription),
                                         onClick = { viewModel.openSubscription(); editingChannel = true })
                                     HorizontalDivider()
+                                    if (channels.none { it.id == OPENCODE_GO_PROVIDER_ID }) {
+                                        dev.clawseed.demo.ui.components.SettingsRow(
+                                            title = stringResource(R.string.channel_opencode_go),
+                                            subtitle = OPENCODE_GO_BASE_URL,
+                                            onClick = { viewModel.openOpenCodeGo(); editingChannel = true })
+                                        HorizontalDivider()
+                                    }
                                     channels.filterNot { it.id == ChatGptSignIn.PROFILE }.forEach { channel ->
                                         dev.clawseed.demo.ui.components.SettingsRow(title = channel.name,
                                             subtitle = channel.url, onClick = {
@@ -1004,6 +1012,17 @@ private fun ProviderFormEditor(
     var providerExpanded by remember { mutableStateOf(false) }
     var modelExpanded by remember { mutableStateOf(false) }
     var showApiKey by remember { mutableStateOf(false) }
+    var apiKeyFocused by remember { mutableStateOf(false) }
+    val autoFetchModels = state.channelId == OPENCODE_GO_PROVIDER_ID
+    LaunchedEffect(state.channelId) {
+        // A saved OpenCode Go profile may have been created before its catalog
+        // was cached; fetch it once so the model picker opens with choices.
+        if (autoFetchModels && state.apiKey.isNotBlank() &&
+            state.availableModels.isEmpty() && state.discoveredModels.isEmpty() &&
+            !state.isFetchingModels) {
+            onFetchModels()
+        }
+    }
 
     SettingsGroup(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1057,7 +1076,14 @@ private fun ProviderFormEditor(
                         }
                     },
                     label = { Text("API Key") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focus ->
+                        if (apiKeyFocused && !focus.isFocused && autoFetchModels &&
+                            state.apiKey.isNotBlank() && state.discoveredModels.isEmpty() &&
+                            !state.isFetchingModels) {
+                            onFetchModels()
+                        }
+                        apiKeyFocused = focus.isFocused
+                    },
                     singleLine = true,
                     visualTransformation = if (!isPlaceholderKey && state.apiKey.isNotEmpty() && !showApiKey)
                         PasswordVisualTransformation() else VisualTransformation.None,

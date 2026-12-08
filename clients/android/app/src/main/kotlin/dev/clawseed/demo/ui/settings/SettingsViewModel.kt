@@ -28,6 +28,9 @@ import kotlinx.coroutines.launch
 
 data class ModelChannel(val id: String, val name: String, val url: String, val protocol: String, val hasApiKey: Boolean = false)
 
+internal const val OPENCODE_GO_PROVIDER_ID = "opencode-go"
+internal const val OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+
 internal fun modelChannels(toml: String): List<ModelChannel> {
     val models = org.tomlj.Toml.parse(toml).getTable("providers.models") ?: return emptyList()
     return models.keySet().sorted().mapNotNull { id ->
@@ -283,6 +286,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun openSubscription() {
         editChannel(ModelChannel(ChatGptSignIn.PROFILE, "ChatGPT", ChatGptSignIn.API, "responses"))
         _uiState.value = _uiState.value.copy(chatGptConnected = ChatGptSignIn.signedIn(getApplication()))
+    }
+
+    /** Prefill the OpenCode Go channel. Saving writes the profile under
+     *  [OPENCODE_GO_PROVIDER_ID], so the runtime can apply its required headers. */
+    fun openOpenCodeGo() {
+        editChannel(ModelChannel(OPENCODE_GO_PROVIDER_ID, "OpenCode Go", OPENCODE_GO_BASE_URL, "chat_completions"))
     }
 
     fun signIn() {

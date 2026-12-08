@@ -1118,6 +1118,7 @@ impl Provider for AnthropicProvider {
                 Some(&tool_specs)
             },
             provider_extra: None,
+            session_id: None,
         };
         self.chat(request, model, temperature).await
     }

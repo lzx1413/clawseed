@@ -57,6 +57,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+private const val CLAWSEED_USER_AGENT = "clawseed-android/1.0"
+
+/**
+ * OpenCode Go's chat endpoint lives under `/inference/go/openai/v1`, but its
+ * model catalog is served from `/inference/go/v1/models`.
+ */
+internal fun openCodeGoModelsUrl(baseUrl: String): String? {
+    val marker = "/inference/go/"
+    val index = baseUrl.indexOf(marker)
+    if (index < 0) return null
+    return baseUrl.substring(0, index) + "/inference/go/v1/models"
+}
+
 /**
  * Lightweight REST client for the ClawSeed gateway HTTP API.
  */
@@ -737,8 +750,16 @@ class GatewayClient(
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val base = providerBaseUrl.trimEnd('/')
-            val url = if (anthropic) base.removeSuffix("/v1") + "/v1/models" else "$base/models"
+            val openCodeGoUrl = openCodeGoModelsUrl(base)
+            val url = when {
+                anthropic -> base.removeSuffix("/v1") + "/v1/models"
+                openCodeGoUrl != null -> openCodeGoUrl
+                else -> "$base/models"
+            }
             val reqBuilder = Request.Builder().url(url)
+            if (openCodeGoUrl != null) {
+                reqBuilder.header("User-Agent", CLAWSEED_USER_AGENT)
+            }
             if (anthropic) reqBuilder.header("anthropic-version", "2023-06-01")
             if (apiKey.isNotBlank()) {
                 if (anthropic) reqBuilder.header("x-api-key", apiKey)

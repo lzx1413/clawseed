@@ -182,6 +182,7 @@ async fn get_curate_plan(provider: &dyn Provider, model: &str, prompt: &str) -> 
         messages: &messages,
         tools: None,
         provider_extra: None,
+        session_id: None,
     };
 
     let response = provider.chat(request, model, None).await?;
