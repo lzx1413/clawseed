@@ -53,6 +53,17 @@ data class VisualizationDataset(
     val color: String?,
 )
 
+/**
+ * A `$$…$$` / `\[…\]` display formula. [closed] is false while a streaming reply has not
+ * emitted the closing delimiter yet; the renderer then shows the source instead of trying
+ * to typeset a half-written formula.
+ */
+@Immutable
+data class DisplayMath(
+    val latex: String,
+    val closed: Boolean = true,
+) : BlockNode
+
 @Immutable
 data class Blockquote(val children: List<BlockNode>) : BlockNode
 
@@ -100,6 +111,10 @@ data class Strike(val children: List<InlineNode>) : InlineNode
 
 @Immutable
 data class InlineCode(val code: String) : InlineNode
+
+/** A `$…$` / `\(…\)` (and, as a fallback, `$$…$$`) inline formula. */
+@Immutable
+data class InlineMath(val latex: String) : InlineNode
 
 @Immutable
 data class Link(val href: String, val children: List<InlineNode>) : InlineNode

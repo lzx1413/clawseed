@@ -23,16 +23,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.clawseed.demo.ui.chat.markdown.math.MathFormula
 import dev.clawseed.demo.ui.chat.rememberRichMediaImageLoader
+import dev.clawseed.demo.ui.theme.ClawSeedShapes
 
 /**
  * Render a parsed [MarkdownDocument] as a Compose layout. Each block becomes one child of the
@@ -75,6 +80,8 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
             visualization = block,
             modifier = Modifier.padding(vertical = 4.dp),
         )
+
+        is DisplayMath -> DisplayMathBlock(block)
 
         is Blockquote -> BlockquoteBlock(block, cursor)
 
@@ -148,6 +155,30 @@ private fun ParagraphBlock(block: Paragraph, cursor: Boolean) {
                 modifier = Modifier.padding(vertical = 2.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun DisplayMathBlock(block: DisplayMath) {
+    // A formula still streaming in: show its source, muted, until the closer arrives.
+    if (!block.closed) {
+        Text(
+            text = block.latex,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        )
+        return
+    }
+    val bodySize = MaterialTheme.typography.bodyLarge.fontSize
+    val displaySize = if (bodySize.isSpecified) bodySize * 1.25f else 20.sp
+    // Horizontal scroll instead of squishing: wide formulas get their natural width.
+    val scroll = rememberScrollState()
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(scroll),
+        contentAlignment = Alignment.Center,
+    ) {
+        MathFormula(latex = block.latex, display = true, baseSize = displaySize)
     }
 }
 
