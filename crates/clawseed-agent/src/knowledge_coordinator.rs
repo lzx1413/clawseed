@@ -17,7 +17,11 @@ const IDLE: Duration = Duration::from_secs(180);
 // below only chooses a strategy; each transport enforces the final byte limit.
 const LIMITS: BackgroundLimits = BackgroundLimits {
     request_bytes: 16384,
-    output_tokens: 512,
+    // Reasoning models spend output tokens on thinking before any JSON is
+    // emitted; 512 truncated them mid-thought (stop_reason=MaxTokens, empty
+    // content) and auto_save silently stored nothing. The prompt caps the
+    // JSON size, so the remaining budget covers reasoning.
+    output_tokens: 4096,
 };
 pub(crate) const MAX_PREFIX_BYTES: usize = LIMITS.request_bytes;
 const DELTA_BYTES: usize = 6000;
@@ -196,7 +200,9 @@ impl KnowledgeCoordinator {
                     Ok(true) => deadline = tokio::time::Instant::now() + IDLE,
                     Ok(false) => return,
                     Err(error) => {
-                        tracing::warn!(%error, "Idle memory summary did not complete");
+                        // ERROR, not warn: device builds log ERROR only by
+                        // default, and a failed auto_save must be visible.
+                        tracing::error!(%error, "Idle memory summary did not complete");
                         return;
                     }
                 }
@@ -259,7 +265,9 @@ impl KnowledgeCoordinator {
             provider_extra: job.extra.as_ref(),
         };
         let response = tokio::time::timeout(
-            Duration::from_secs(90),
+            // Reasoning summaries can run long on slow models; 90s timed
+            // out mid-thought and the failure was invisible on device.
+            Duration::from_secs(180),
             job.provider
                 .background_chat(request, &job.model, Some(job.temperature), LIMITS),
         )
@@ -267,7 +275,10 @@ impl KnowledgeCoordinator {
         tracing::info!(use_prefix, model=%job.model, usage=?response.usage, "Idle memory summary usage");
         anyhow::ensure!(
             response.stop_reason == StopReason::EndTurn && response.tool_calls.is_empty(),
-            "Incomplete idle memory summary"
+            "Incomplete idle memory summary (stop_reason={:?}, tool_calls={}, usage={:?})",
+            response.stop_reason,
+            response.tool_calls.len(),
+            response.usage
         );
         let raw = response.text.as_deref().unwrap_or("").trim();
         let raw = raw
@@ -498,5 +509,163 @@ mod tests {
         contents.sort_unstable();
         assert_eq!(contents, vec!["某个临时想法", "没有重要性的旧格式事实"]);
         assert!(daily.iter().all(|entry| entry.importance < Some(0.7)));
+    }
+
+    fn learning_job(provider: Arc<dyn Provider>, memory: Arc<dyn Memory>) -> LearningJob {
+        LearningJob {
+            provider,
+            memory,
+            profile_store: None,
+            user_context: None,
+            model: "test-model".into(),
+            session_id: None,
+            auto_save: true,
+            conflict_mode: Default::default(),
+            conflict_threshold: 0.82,
+            min_importance: 0.7,
+            profile_inference: None,
+            prefix: Vec::new(),
+            tools: None,
+            extra: None,
+            temperature: 0.0,
+        }
+    }
+
+    async fn pending_coordinator() -> (KnowledgeCoordinator, u64) {
+        let coordinator = KnowledgeCoordinator::default();
+        let generation = coordinator.begin_turn().await;
+        coordinator.0.lock().await.pending.push_back(Exchange {
+            user: "CI 跑在 Ubuntu 20.04 上".into(),
+            assistant: "收到".into(),
+            explicitly_stored: Vec::new(),
+        });
+        (coordinator, generation)
+    }
+
+    #[test]
+    fn background_output_budget_covers_reasoning_plus_json() {
+        // 512 truncated reasoning models mid-thought (empty content,
+        // stop_reason=MaxTokens); keep headroom for thinking plus JSON.
+        const { assert!(LIMITS.output_tokens >= 2048) };
+    }
+
+    struct PromptCapture(Arc<std::sync::Mutex<Option<String>>>);
+
+    #[async_trait::async_trait]
+    impl Provider for PromptCapture {
+        async fn chat_with_system(
+            &self,
+            _system_prompt: Option<&str>,
+            _message: &str,
+            _model: &str,
+            _temperature: Option<f64>,
+        ) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest<'_>,
+            _model: &str,
+            _temperature: Option<f64>,
+        ) -> anyhow::Result<ChatResponse> {
+            anyhow::bail!("not used")
+        }
+
+        async fn background_chat(
+            &self,
+            request: ChatRequest<'_>,
+            _model: &str,
+            _temperature: Option<f64>,
+            _limits: BackgroundLimits,
+        ) -> anyhow::Result<ChatResponse> {
+            let prompt = request
+                .messages
+                .last()
+                .map(|m| m.content.clone())
+                .unwrap_or_default();
+            *self.0.lock().unwrap() = Some(prompt);
+            Ok(ChatResponse {
+                text: Some(r#"{"memories":[],"items":[]}"#.into()),
+                tool_calls: Vec::new(),
+                usage: None,
+                reasoning_content: None,
+                stop_reason: StopReason::EndTurn,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_prompt_bounds_result_size() {
+        let capture = Arc::new(std::sync::Mutex::new(None));
+        let (coordinator, generation) = pending_coordinator().await;
+        let dir = tempfile::tempdir().unwrap();
+        let memory: Arc<dyn Memory> =
+            Arc::new(clawseed_memory::sqlite::SqliteMemory::new(dir.path()).unwrap());
+        let mut job = learning_job(Arc::new(PromptCapture(capture.clone())), memory);
+        coordinator.summarize(generation, &mut job).await.unwrap();
+        let prompt = capture.lock().unwrap().clone().expect("prompt captured");
+        assert!(prompt.contains("at most 120 characters"), "{prompt}");
+        assert!(
+            prompt.contains("each keyword is at most 3 words"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("under 400 words"), "{prompt}");
+    }
+
+    struct TruncatedProvider;
+
+    #[async_trait::async_trait]
+    impl Provider for TruncatedProvider {
+        async fn chat_with_system(
+            &self,
+            _system_prompt: Option<&str>,
+            _message: &str,
+            _model: &str,
+            _temperature: Option<f64>,
+        ) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest<'_>,
+            _model: &str,
+            _temperature: Option<f64>,
+        ) -> anyhow::Result<ChatResponse> {
+            anyhow::bail!("not used")
+        }
+
+        async fn background_chat(
+            &self,
+            _request: ChatRequest<'_>,
+            _model: &str,
+            _temperature: Option<f64>,
+            _limits: BackgroundLimits,
+        ) -> anyhow::Result<ChatResponse> {
+            Ok(ChatResponse {
+                text: Some(String::new()),
+                tool_calls: Vec::new(),
+                usage: None,
+                reasoning_content: None,
+                stop_reason: StopReason::MaxTokens,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_summary_fails_with_diagnostics() {
+        let (coordinator, generation) = pending_coordinator().await;
+        let dir = tempfile::tempdir().unwrap();
+        let memory: Arc<dyn Memory> =
+            Arc::new(clawseed_memory::sqlite::SqliteMemory::new(dir.path()).unwrap());
+        let mut job = learning_job(Arc::new(TruncatedProvider), memory);
+        let err = coordinator
+            .summarize(generation, &mut job)
+            .await
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Incomplete idle memory summary"), "{msg}");
+        assert!(msg.contains("MaxTokens"), "{msg}");
     }
 }
