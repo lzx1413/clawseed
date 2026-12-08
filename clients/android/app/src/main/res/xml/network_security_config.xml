@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Custom model channels may use an http:// base URL (e.g. a LAN Ollama/vLLM
+         endpoint), and the app fetches their /models list directly, so cleartext
+         must be permitted for every host. -->
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>

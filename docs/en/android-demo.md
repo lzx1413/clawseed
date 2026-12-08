@@ -421,6 +421,7 @@ Defaults are `healthCheckTimeoutMs = 300_000` (300 seconds) and `healthCheckInte
 
 ```xml
 <network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
@@ -428,7 +429,7 @@ Defaults are `healthCheckTimeoutMs = 300_000` (300 seconds) and `healthCheckInte
 </network-security-config>
 ```
 
-Only localhost cleartext connections are allowed (Gateway runs locally on port 42617).
+Cleartext connections are permitted for every host. This is required for custom model channels whose base URL is `http://` (the app fetches `{base_url}/models` directly), such as a LAN Ollama or vLLM endpoint; the channel's API key is then sent in cleartext to that URL. The Gateway itself runs locally on port 42617.
 
 ## Permissions
 

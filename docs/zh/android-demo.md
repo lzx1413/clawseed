@@ -412,6 +412,7 @@ private suspend fun waitUntilReady() {
 
 ```xml
 <network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
@@ -419,7 +420,7 @@ private suspend fun waitUntilReady() {
 </network-security-config>
 ```
 
-仅允许 localhost 明文连接（Gateway 在本地 42617 端口）。
+允许对任意主机发起明文连接。这是自定义渠道使用 `http://` base URL 所必需的（App 会直连 `{base_url}/models` 拉取模型列表），例如局域网内的 Ollama 或 vLLM 端点；此时该渠道的 API key 会以明文发往该地址。Gateway 本身仍在本地 42617 端口运行。
 
 ## 权限
 
