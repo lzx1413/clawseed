@@ -49,6 +49,11 @@ impl Tool for MemoryStoreTool {
                     "type": "string",
                     "enum": ["private", "public"],
                     "description": "Where to store this memory. Defaults to 'private'. Use 'public' only when the user explicitly says everyone/all identities/personas should remember or share it."
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional: 2-8 short keywords a later search would use to find this memory (e.g. ['咖啡', '偏好']). Include the category or synonym a user would actually say, even when the content does not contain that word."
                 }
             },
             "required": ["key", "content"]
@@ -126,9 +131,28 @@ impl Tool for MemoryStoreTool {
             });
         }
 
+        let keywords = args
+            .get("keywords")
+            .and_then(serde_json::Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         match self
             .memory
-            .store_with_metadata(key, content, category, None, Some(&namespace), None)
+            .store_with_keywords(
+                key,
+                content,
+                category,
+                None,
+                Some(&namespace),
+                None,
+                &keywords,
+            )
             .await
         {
             Ok(()) => Ok(ToolResult {
@@ -196,6 +220,42 @@ mod tests {
         let entry = mem.get("lang").await.unwrap();
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().content, "Prefers Rust");
+    }
+
+    #[tokio::test]
+    async fn store_with_keywords_persists_normalized_keywords() {
+        let (_tmp, mem) = test_mem();
+        let tool = MemoryStoreTool::new(mem.clone());
+        let result = tool
+            .execute(
+                json!({
+                    "key": "drink",
+                    "content": "用户早上喝一杯拿铁",
+                    "keywords": ["咖啡", " 咖啡 ", "", "饮品"]
+                }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+
+        let entry = mem.get("drink").await.unwrap().unwrap();
+        assert_eq!(entry.keywords, vec!["咖啡", "饮品"]);
+    }
+
+    #[tokio::test]
+    async fn store_without_keywords_leaves_them_empty() {
+        let (_tmp, mem) = test_mem();
+        let tool = MemoryStoreTool::new(mem.clone());
+        let result = tool
+            .execute(
+                json!({"key": "lang", "content": "Prefers Rust"}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(mem.get("lang").await.unwrap().unwrap().keywords.is_empty());
     }
 
     #[tokio::test]

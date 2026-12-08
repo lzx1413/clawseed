@@ -97,8 +97,8 @@ flowchart TD
 ```
 
 - **画像决定怎样回答。** “先说结论”这样的生效偏好会按条数上限选入系统提示，无需与“数据库”匹配。同一会话后台刚推断出的画像会沿用该会话先前的画像快照，以保持提示前缀稳定。常驻 Core 索引提供查询键，命中的记忆正文则随具体问题送入模型。[画像与索引刷新](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/state.rs)
-- **自动召回提供与问题相关的事实。** Agent 用用户原话跨会话搜索分身可见的私有和公共 Core 记忆。例如，“Atlas 使用 SQLite”命中后，会连同记录时间作为历史参考放入本轮的 `[Memory context]`。检索可使用关键词和已配置的向量搜索，每个可见空间最多取最终上限的四倍候选；合并后过滤、排序，默认最多注入三条。单独的“你好”“好的”等会跳过动态检索。没有合格结果时，模型仍可根据已有上下文回答。[自动召回实现](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/turn.rs) · [检索与相关性规则](memory.md#retrievalrs)
-- **显式工具可以扩大查找范围。** 例如追问“上周还讨论过哪些 Atlas 方案？”时，模型可以调用 `memory_recall` 按关键词、起止时间或两者组合查询。该工具默认搜索当前身份可见的记忆，可查到 Daily 等其他分类，也可指定仅查公共记忆。工具结果返回后，模型再组织答案。知识图谱目前由用户在图谱页查询，聊天召回不会自动沿实体关系查找。[记忆查询工具](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/memory_recall.rs)
+- **自动召回提供与问题相关的事实。** Agent 用用户原话跨会话搜索分身可见的私有和公共 Core 记忆。查询先提取关键词（中文用 jieba 分词，去掉虚词和口水词），再按关键词覆盖率和向量相似度筛选。例如，“Atlas 使用 SQLite”命中后，会连同记录时间作为历史参考放入本轮的 `[Memory context]`。检索可使用关键词和已配置的向量搜索，每个可见空间最多取最终上限的四倍候选；合并后过滤、排序，默认最多注入三条。单独的“你好”“好的”等会跳过动态检索。没有合格结果时，模型仍可根据已有上下文回答。[自动召回实现](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-agent/src/agent/turn.rs) · [检索与相关性规则](memory.md#retrievalrs)
+- **显式工具可以扩大查找范围。** 例如追问“上周还讨论过哪些 Atlas 方案？”时，模型可以调用 `memory_recall` 按关键词、起止时间或两者组合查询。该工具默认搜索当前身份可见的记忆，可查到 Daily 等其他分类，也可指定仅查公共记忆。带关键词的查询只返回证据足够的结果（关键词覆盖至少 0.5，或相关性得分至少 0.65），不相关记忆不会列出；仅按时间范围查询时不做相关性过滤。记忆在写入时可以带模型给的关键词，命中关键词同样算作证据。工具结果返回后，模型再组织答案。知识图谱目前由用户在图谱页查询，聊天召回不会自动沿实体关系查找。[记忆查询工具](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/memory_recall.rs)
 
 ### Embedding 怎样参与语义检索
 

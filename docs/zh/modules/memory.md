@@ -115,8 +115,8 @@ pub trait Memory: Send + Sync {
 
 | 表 | 字段 | 说明 |
 |----|------|------|
-| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash | 记忆存储（嵌入内联存储） |
-| `memories_fts` | key, content（FTS5 虚拟表，基于 `memories`） | 全文搜索索引 |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords（JSON 数组） | 记忆存储（嵌入内联存储） |
+| `memories_fts` | key, content, keywords（FTS5 虚拟表，基于 `memories`） | 全文搜索索引 |
 | `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU 淘汰嵌入缓存 |
 
 **PRAGMA 调优**：WAL 模式（并发读）、`synchronous=NORMAL`（2× 写速度）、`mmap_size=8MB`、`cache_size=-2000`、`temp_store=MEMORY`。
@@ -131,11 +131,15 @@ pub trait Memory: Send + Sync {
 2. **FTS/向量阶段** — BM25 关键词搜索（FTS5），然后向量余弦相似度。若 BM25 最高分 > `fts_early_return_score`（0.85） → 跳过向量阶段。
 3. **融合阶段** — 根据配置的 `MergeStrategy` 合并结果。
 
-**相关性与排序**：`MemoryEntry.score` 和 `min_relevance_score` 使用 0–1 范围的查询相关性，与 BM25、RRF、加权融合的排序分数分离。关键词相关性按 key/content 覆盖的有效查询词比例计算，查询词去重，单字及常见英文虚词不作为相关性依据；拉丁词要求完整词匹配，中文/日文多字短语允许子串匹配。混合搜索取关键词覆盖率与向量余弦相似度中的较大值。这些是启发式相关性指标，并非概率。先过滤相关性，再截取最终结果数。
+**查询词提取**（`relevance.rs`）：先按非字母数字切分，中文连续段用 jieba 精确模式分词，再过滤：少于 2 个字符的词、英文虚词，以及中文助词、代词、轻动词和口语填充词都会被丢弃，最后去重。向量路径仍然对整条 query 计算 embedding。
+
+**相关性与排序**：`MemoryEntry.score` 和 `min_relevance_score` 使用 0–1 范围的查询相关性，与 BM25、RRF、加权融合的排序分数分离。关键词相关性按 key、content 和模型提供的 keywords 覆盖的查询词比例计算；拉丁词要求完整词匹配，中文词允许子串匹配。混合搜索取关键词覆盖率与向量余弦相似度中的较大值。这些是启发式相关性指标，并非概率。先过滤相关性，再截取最终结果数。
+
+**候选阶段**：拉丁词走 FTS5 索引。FTS5 的 unicode61 分词把中文整段当成一个 token，所以中文词改用 `LIKE '%词%'` 在 key、content 和 keywords 上扫描。两个阶段共用同一套词法过滤。keywords 由 `store_with_keywords()` 写入（`memory_store`、`memory_update` 工具和空闲摘要）；不带 keywords 的写入会保留该键已有的 keywords。
 
 **兜底机制**：Hybrid/Bm25 返回空结果时，可对完整查询做字面量 LIKE 搜索（content/key 列），转义 `%`、`_` 和反斜杠。兜底结果仍经过同一关键词相关性过滤，不再统一赋予满分。Embedding 模式不会回退到关键词搜索。带相关性阈值的空查询返回空结果；显式、不带阈值的浏览仍可列出最近记忆。
 
-**自动上下文**：“你好”“您好”“Hello”“好的”“嗯嗯”“OK”等独立问候或确认语句跳过动态召回。候选扩大到最终条数的 4 倍后再次过滤：无关键词支持时，语义相关性至少达到 max(配置阈值, 0.65) 才自动注入；显式 memory_recall 保持较宽的检索。0.65 是保守过滤门槛，不是相关概率保证。没有合格结果时，不新增 `[Memory context]` 区块。历史区块保留在原消息中，维持提示前缀稳定。Android Debug 分别标注系统提示、历史消息和本轮消息，保留原始内容和顺序。
+**自动上下文**：“你好”“您好”“Hello”“好的”“嗯嗯”“OK”等独立问候或确认语句跳过动态召回。候选扩大到最终条数的 4 倍后再次过滤：无关键词支持时，语义相关性至少达到 max(配置阈值, 0.65) 才自动注入。0.65 是保守过滤门槛，不是相关概率保证。显式 `memory_recall` 检索范围更宽（全部类别、可见空间以及时间范围），但使用同一套证据门槛：关键词覆盖至少 0.5，或在没有关键词命中时相关性得分至少 0.65。它不会回退为列出全部记忆，因此结果为空表示没有存下相关内容。没有合格结果时，不新增 `[Memory context]` 区块。历史区块保留在原消息中，维持提示前缀稳定。Android Debug 分别标注系统提示、历史消息和本轮消息，保留原始内容和顺序。
 
 **搜索模式配置**：
 
@@ -310,6 +314,7 @@ pub struct MemoryEntry {
     pub importance: Option<f64>,     // 0.0–1.0
     pub superseded_by: Option<String>, // 取代条目的键
     pub embedding: Option<Vec<f32>>,   // 通过 recall_with_embeddings() 填充
+    pub keywords: Vec<String>,        // 模型提供的关键词，没有则为空
 }
 ```
 

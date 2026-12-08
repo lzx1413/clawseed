@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 rusqlite = { workspace = true }
+jieba-rs = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }

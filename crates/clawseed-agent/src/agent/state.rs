@@ -1302,6 +1302,7 @@ mod context_assembler_tests {
             importance: Some(1.0),
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         }
     }
 

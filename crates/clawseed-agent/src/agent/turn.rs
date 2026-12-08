@@ -139,12 +139,11 @@ impl Agent {
             // The local multilingual model scores unrelated greetings/events at
             // ~0.46–0.49. Preserve lexical matches and stronger semantic matches;
             // explicit memory_recall remains available for broader searches.
-            let lexical_score = lexical.score(&entry.key, &entry.content);
-            let supported = (lexical_score > 0.0
-                && lexical_score >= self.memory_min_relevance_score)
-                || entry
-                    .score
-                    .is_some_and(|score| score >= self.memory_min_relevance_score.max(0.65));
+            let supported = clawseed_memory::relevance::is_supported(
+                lexical.score(&entry.key, &entry.content, &entry.keywords),
+                entry.score,
+                self.memory_min_relevance_score,
+            );
             supported && !self.memory_is_covered_by_profile(entry)
         });
         entries.sort_by(|left, right| {

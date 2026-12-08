@@ -37,6 +37,13 @@ pub(crate) fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
     }
 }
 
+/// Escape LIKE wildcards so a search term is matched literally.
+fn escape_like(term: &str) -> String {
+    term.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// SQLite-backed persistent memory — the brain
 ///
 /// Full-stack search engine:
@@ -239,7 +246,7 @@ impl SqliteMemory {
 
     /// Initialize all tables: memories, FTS5, `embedding_cache`
     fn init_schema(conn: &mut Connection) -> anyhow::Result<()> {
-        const SCHEMA_VERSION: i64 = 3;
+        const SCHEMA_VERSION: i64 = 4;
         const MEMORY_TABLE: &str = "CREATE TABLE memories (
                 id                     TEXT PRIMARY KEY,
                 key                    TEXT NOT NULL,
@@ -255,6 +262,7 @@ impl SqliteMemory {
                 embedding_content_hash TEXT DEFAULT NULL,
                 user_id                TEXT NOT NULL DEFAULT 'owner',
                 source_status          TEXT NOT NULL DEFAULT 'unlinked',
+                keywords               TEXT NOT NULL DEFAULT '[]',
                 UNIQUE(user_id, namespace, key)
             );";
         const MEMORY_AUXILIARY_SCHEMA: &str =
@@ -265,21 +273,21 @@ impl SqliteMemory {
              CREATE INDEX IF NOT EXISTS idx_memories_scope_category
                  ON memories(user_id, namespace, category, session_id);
              CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                 key, content, content=memories, content_rowid=rowid
+                 key, content, keywords, content=memories, content_rowid=rowid
              );
              CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-                 INSERT INTO memories_fts(rowid, key, content)
-                 VALUES (new.rowid, new.key, new.content);
+                 INSERT INTO memories_fts(rowid, key, content, keywords)
+                 VALUES (new.rowid, new.key, new.content, new.keywords);
              END;
              CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-                 INSERT INTO memories_fts(memories_fts, rowid, key, content)
-                 VALUES ('delete', old.rowid, old.key, old.content);
+                 INSERT INTO memories_fts(memories_fts, rowid, key, content, keywords)
+                 VALUES ('delete', old.rowid, old.key, old.content, old.keywords);
              END;
              CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-                 INSERT INTO memories_fts(memories_fts, rowid, key, content)
-                 VALUES ('delete', old.rowid, old.key, old.content);
-                 INSERT INTO memories_fts(rowid, key, content)
-                 VALUES (new.rowid, new.key, new.content);
+                 INSERT INTO memories_fts(memories_fts, rowid, key, content, keywords)
+                 VALUES ('delete', old.rowid, old.key, old.content, old.keywords);
+                 INSERT INTO memories_fts(rowid, key, content, keywords)
+                 VALUES (new.rowid, new.key, new.content, new.keywords);
              END;";
 
         // Serialize schema inspection with migration so a second opener cannot
@@ -298,6 +306,7 @@ impl SqliteMemory {
                     ("importance", "REAL DEFAULT 0.5"),
                     ("superseded_by", "TEXT"),
                     ("embedding_content_hash", "TEXT"),
+                    ("keywords", "TEXT NOT NULL DEFAULT '[]'"),
                 ] {
                     if !tx.column_exists(None, "memories", column)? {
                         tx.execute_batch(&format!(
@@ -315,9 +324,10 @@ impl SqliteMemory {
                 tx.execute_batch(MEMORY_TABLE)?;
                 tx.execute_batch("INSERT INTO memories
                     (id,key,content,category,embedding,created_at,updated_at,session_id,namespace,
-                     importance,superseded_by,embedding_content_hash,source_status)
+                     importance,superseded_by,embedding_content_hash,source_status,keywords)
                     SELECT id,key,content,category,embedding,created_at,updated_at,session_id,
-                     COALESCE(namespace,'default'),importance,superseded_by,embedding_content_hash,'legacy_unknown'
+                     COALESCE(namespace,'default'),importance,superseded_by,embedding_content_hash,'legacy_unknown',
+                     COALESCE(keywords,'[]')
                     FROM legacy_memories;")?;
                 let valid: bool = tx.query_row("SELECT
                     (SELECT count(*) FROM memories) = (SELECT count(*) FROM legacy_memories)
@@ -400,6 +410,13 @@ impl SqliteMemory {
             "conversation" => MemoryCategory::Conversation,
             other => MemoryCategory::Custom(other.to_string()),
         }
+    }
+
+    /// Decode the `keywords` column, which stores a JSON array of strings.
+    /// Unreadable values degrade to no keywords rather than failing the query.
+    fn parse_keywords(raw: Option<String>) -> Vec<String> {
+        raw.and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
     }
 
     /// Deterministic content hash for embedding cache.
@@ -801,6 +818,88 @@ impl SqliteMemory {
 
         Ok(total_count)
     }
+
+    /// Shared write path for every store variant.
+    ///
+    /// `keywords` is `None` to keep the keywords already stored under the key,
+    /// or `Some` to replace them.
+    #[allow(clippy::too_many_arguments)]
+    async fn store_internal(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: Option<&[String]>,
+    ) -> anyhow::Result<()> {
+        let cached_embedding = self.get_or_compute_embedding(content).await?;
+        let defer =
+            cached_embedding.is_none() && self.defer_embedding && self.embedder.dimensions() > 0;
+        let embedding_bytes = cached_embedding.map(|emb| vector::vec_to_bytes(&emb));
+
+        let conn = self.conn.clone();
+        let key = key.to_string();
+        let content = content.to_string();
+        let sid = session_id.map(String::from);
+        let ns = namespace.unwrap_or("default").to_string();
+        let imp = importance.unwrap_or(0.5);
+        let content_hash = Self::content_hash(&content);
+        let keywords_json = keywords.map(serde_json::to_string).transpose()?;
+        let replace_keywords = keywords.is_some();
+        let deferred = (
+            ns.clone(),
+            key.clone(),
+            content.clone(),
+            content_hash.clone(),
+        );
+
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let conn = conn.lock();
+            let now = Local::now().to_rfc3339();
+            let cat = Self::category_to_str(&category);
+            let id = Uuid::new_v4().to_string();
+
+            conn.execute(
+                "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash, keywords)
+                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(?12, '[]'))
+                 ON CONFLICT(user_id, namespace, key) DO UPDATE SET
+                    content = excluded.content,
+                    category = excluded.category,
+                    embedding = excluded.embedding,
+                    updated_at = excluded.updated_at,
+                    session_id = excluded.session_id,
+                    namespace = excluded.namespace,
+                    importance = excluded.importance,
+                    embedding_content_hash = excluded.embedding_content_hash,
+                    keywords = CASE WHEN ?13 THEN excluded.keywords ELSE memories.keywords END",
+                params![
+                    id,
+                    key,
+                    content,
+                    cat,
+                    embedding_bytes,
+                    now,
+                    now,
+                    sid,
+                    ns,
+                    imp,
+                    content_hash,
+                    keywords_json,
+                    replace_keywords
+                ],
+            )?;
+            Ok(())
+        })
+        .await??;
+
+        if defer {
+            let (ns, key, content, content_hash) = deferred;
+            self.spawn_deferred_embedding(ns, key, content, content_hash);
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -860,7 +959,7 @@ impl Memory for SqliteMemory {
             let conn = conn.lock();
             let mut stmt = conn.prepare(
                 "SELECT id, key, content, category, created_at, session_id, namespace,
-                        importance, superseded_by
+                        importance, superseded_by, keywords
                  FROM memories
                  WHERE user_id = memory_user() AND namespace = ?1 AND category = 'core' AND superseded_by IS NULL
                  ORDER BY importance DESC, updated_at DESC, key ASC
@@ -880,6 +979,7 @@ impl Memory for SqliteMemory {
                     importance: row.get(7)?,
                     superseded_by: row.get(8)?,
                     embedding: None,
+                    keywords: Self::parse_keywords(row.get(9)?),
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1021,7 +1121,7 @@ impl Memory for SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<Option<MemoryEntry>> {
             let conn = conn.lock();
             let mut stmt = conn.prepare(
-                "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by
+                "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by, keywords
                  FROM memories
                  WHERE user_id = memory_user() AND namespace = ?1 AND key = ?2 AND (?3 IS NULL OR session_id = ?3)",
             )?;
@@ -1039,6 +1139,7 @@ impl Memory for SqliteMemory {
                     importance: row.get(7)?,
                     superseded_by: row.get(8)?,
                     embedding: None,
+                    keywords: Self::parse_keywords(row.get(9)?),
                 })
             })?;
 
@@ -1080,7 +1181,7 @@ impl Memory for SqliteMemory {
             let conn = conn.lock();
             let mut stmt = conn.prepare(
                 "SELECT id, key, content, category, created_at, session_id, namespace,
-                        importance, superseded_by
+                        importance, superseded_by, keywords
                  FROM memories
                  WHERE user_id = memory_user() AND superseded_by IS NULL
                    AND namespace = ?1
@@ -1104,6 +1205,7 @@ impl Memory for SqliteMemory {
                         importance: row.get(7)?,
                         superseded_by: row.get(8)?,
                         embedding: None,
+                        keywords: Self::parse_keywords(row.get(9)?),
                     })
                 },
             )?;
@@ -1203,7 +1305,7 @@ impl Memory for SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
             let conn = conn.lock();
             let mut sql =
-                "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by \
+                "SELECT id, key, content, category, created_at, session_id, namespace, importance, superseded_by, keywords \
                  FROM memories WHERE user_id = memory_user()"
                     .to_string();
             let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -1252,6 +1354,7 @@ impl Memory for SqliteMemory {
                     importance: row.get(7)?,
                     superseded_by: row.get(8)?,
                     embedding: None,
+                    keywords: Self::parse_keywords(row.get(9)?),
                 })
             })?;
 
@@ -1339,6 +1442,7 @@ impl Memory for SqliteMemory {
                     importance: row.get(7)?,
                     superseded_by: row.get(8)?,
                     embedding: None,
+                    keywords: Self::parse_keywords(row.get(9)?),
                 })
             };
 
@@ -1348,7 +1452,7 @@ impl Memory for SqliteMemory {
                 }
                 let mut stmt = conn.prepare(
                     "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by
+                            importance, superseded_by, keywords
                      FROM memories
                      WHERE user_id = memory_user() AND superseded_by IS NULL
                        AND namespace = ?1
@@ -1380,75 +1484,171 @@ impl Memory for SqliteMemory {
                     .map_err(Into::into);
             }
 
-            let fts_query = query_text
-                .split_whitespace()
-                .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-
             let lexical_query = super::relevance::LexicalQuery::new(&query_text);
             let mut lexical_scores = std::collections::HashMap::new();
-            let keyword_results = if effective_mode == SearchMode::Embedding || fts_query.is_empty()
-            {
-                Vec::new()
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT m.id, bm25(memories_fts) AS score, m.key, m.content
-                     FROM memories_fts f
-                     JOIN memories m ON m.rowid = f.rowid
-                     WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
-                       AND m.superseded_by IS NULL
-                       AND m.namespace = ?2
-                       AND (?3 IS NULL OR m.category = ?3)
-                       AND (?4 IS NULL OR m.session_id = ?4)
-                       AND (?5 IS NULL OR m.created_at >= ?5)
-                       AND (?6 IS NULL OR m.created_at <= ?6)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = m.id)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = m.key)
-                     ORDER BY score, m.updated_at DESC, m.key ASC
-                     LIMIT ?9",
-                )?;
-                let rows = stmt.query_map(
-                    params![
-                        fts_query,
-                        namespace,
-                        category,
-                        session_id,
-                        since,
-                        until,
-                        exclude_ids,
-                        exclude_keys,
-                        if minimum.is_some() {
-                            -1
-                        } else {
-                            candidate_limit
-                        }
-                    ],
-                    |row| {
-                        let score: f64 = row.get(1)?;
-                        #[allow(clippy::cast_possible_truncation)]
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            (-score) as f32,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
-                    },
-                )?;
-                let mut candidates = Vec::new();
-                for row in rows {
-                    let (id, rank, key, content) = row?;
-                    let score = lexical_query.score(&key, &content);
+            // Best rank per id: the FTS and substring stages can hit the same row.
+            let mut keyword_candidates: std::collections::HashMap<String, f32> =
+                std::collections::HashMap::new();
+            if effective_mode != SearchMode::Embedding {
+                let row_limit = if minimum.is_some() {
+                    -1
+                } else {
+                    candidate_limit
+                };
+                let mut consider = |id: String, rank: f32, score: f64| {
                     lexical_scores.insert(id.clone(), score);
                     if minimum.is_none_or(|minimum| score > 0.0 && score >= minimum) {
-                        candidates.push((id, rank));
-                        if candidates.len() >= limit.saturating_mul(2) {
-                            break;
-                        }
+                        let best = keyword_candidates.entry(id).or_insert(rank);
+                        *best = (*best).max(rank);
+                    }
+                };
+
+                // Latin terms go through the FTS index.
+                let fts_terms = lexical_query
+                    .terms()
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|term| !super::relevance::has_cjk(term))
+                    .collect::<Vec<_>>();
+                if !fts_terms.is_empty() {
+                    let fts_query = fts_terms
+                        .iter()
+                        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    let mut stmt = conn.prepare(
+                        "SELECT m.id, bm25(memories_fts) AS score, m.key, m.content, m.keywords
+                         FROM memories_fts f
+                         JOIN memories m ON m.rowid = f.rowid
+                         WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
+                           AND m.superseded_by IS NULL
+                           AND m.namespace = ?2
+                           AND (?3 IS NULL OR m.category = ?3)
+                           AND (?4 IS NULL OR m.session_id = ?4)
+                           AND (?5 IS NULL OR m.created_at >= ?5)
+                           AND (?6 IS NULL OR m.created_at <= ?6)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = m.id)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = m.key)
+                         ORDER BY score, m.updated_at DESC, m.key ASC
+                         LIMIT ?9",
+                    )?;
+                    let rows = stmt.query_map(
+                        params![
+                            fts_query,
+                            namespace,
+                            category,
+                            session_id,
+                            since,
+                            until,
+                            exclude_ids,
+                            exclude_keys,
+                            row_limit
+                        ],
+                        |row| {
+                            let score: f64 = row.get(1)?;
+                            #[allow(clippy::cast_possible_truncation)]
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                (-score) as f32,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, String>(3)?,
+                                Self::parse_keywords(row.get(4)?),
+                            ))
+                        },
+                    )?;
+                    for row in rows {
+                        let (id, rank, key, content, keywords) = row?;
+                        let score = lexical_query.score(&key, &content, &keywords);
+                        consider(id, rank, score);
                     }
                 }
-                candidates
-            };
+
+                // FTS5's unicode61 tokenizer keeps a whole Chinese run as one
+                // token, so segmented Chinese terms would never match it. Find
+                // them as substrings of the key, content, and keywords instead.
+                let cjk_terms = lexical_query
+                    .terms()
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|term| super::relevance::has_cjk(term))
+                    .collect::<Vec<_>>();
+                if !cjk_terms.is_empty() {
+                    let mut sql = String::from(
+                        "SELECT id, key, content, keywords FROM memories
+                         WHERE user_id = memory_user() AND superseded_by IS NULL AND (",
+                    );
+                    let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+                    for (index, term) in cjk_terms.iter().enumerate() {
+                        if index > 0 {
+                            sql.push_str(" OR ");
+                        }
+                        let idx = values.len() + 1;
+                        let _ = write!(
+                            sql,
+                            "content LIKE ?{idx} ESCAPE '\\' OR key LIKE ?{idx} ESCAPE '\\' OR keywords LIKE ?{idx} ESCAPE '\\'"
+                        );
+                        values.push(Box::new(format!("%{}%", escape_like(term))));
+                    }
+                    let mut idx = values.len() + 1;
+                    let _ = write!(sql, ") AND namespace = ?{idx}");
+                    values.push(Box::new(namespace.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR category = ?{idx})");
+                    values.push(Box::new(category.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR session_id = ?{idx})");
+                    values.push(Box::new(session_id.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at >= ?{idx})");
+                    values.push(Box::new(since.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at <= ?{idx})");
+                    values.push(Box::new(until.clone()));
+                    idx += 1;
+                    let _ = write!(
+                        sql,
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.id)"
+                    );
+                    values.push(Box::new(exclude_ids.clone()));
+                    idx += 1;
+                    let _ = write!(
+                        sql,
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.key)"
+                    );
+                    values.push(Box::new(exclude_keys.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " ORDER BY updated_at DESC, key ASC LIMIT ?{idx}");
+                    values.push(Box::new(row_limit));
+
+                    let mut stmt = conn.prepare(&sql)?;
+                    let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+                        values.iter().map(AsRef::as_ref).collect();
+                    let rows = stmt.query_map(params_ref.as_slice(), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            Self::parse_keywords(row.get(3)?),
+                        ))
+                    })?;
+                    for row in rows {
+                        let (id, key, content, keywords) = row?;
+                        let score = lexical_query.score(&key, &content, &keywords);
+                        #[allow(clippy::cast_possible_truncation)]
+                        let rank = score as f32;
+                        consider(id, rank, score);
+                    }
+                }
+            }
+            let mut keyword_results: Vec<(String, f32)> = keyword_candidates.into_iter().collect();
+            keyword_results.sort_by(|left, right| {
+                right
+                    .1
+                    .partial_cmp(&left.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| left.0.cmp(&right.0))
+            });
+            keyword_results.truncate(limit.saturating_mul(2));
 
             let vector_results = if effective_mode == SearchMode::Bm25 {
                 Vec::new()
@@ -1559,7 +1759,7 @@ impl Memory for SqliteMemory {
                     .join(",");
                 let sql = format!(
                     "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by
+                            importance, superseded_by, keywords
                      FROM memories WHERE user_id = memory_user() AND id IN ({placeholders})"
                 );
                 let mut stmt = conn.prepare(&sql)?;
@@ -1594,10 +1794,10 @@ impl Memory for SqliteMemory {
                 let pattern = format!("%{literal}%");
                 let mut stmt = conn.prepare(
                     "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by
+                            importance, superseded_by, keywords
                      FROM memories
                      WHERE user_id = memory_user() AND superseded_by IS NULL
-                       AND (content LIKE ?1 ESCAPE '\\' OR key LIKE ?1 ESCAPE '\\')
+                       AND (content LIKE ?1 ESCAPE '\\' OR key LIKE ?1 ESCAPE '\\' OR keywords LIKE ?1 ESCAPE '\\')
                        AND namespace = ?2
                        AND (?3 IS NULL OR category = ?3)
                        AND (?4 IS NULL OR session_id = ?4)
@@ -1626,7 +1826,7 @@ impl Memory for SqliteMemory {
                     .collect::<rusqlite::Result<Vec<_>>>()?
                     .into_iter()
                     .filter_map(|mut entry| {
-                        let score = lexical_query.score(&entry.key, &entry.content);
+                        let score = lexical_query.score(&entry.key, &entry.content, &entry.keywords);
                         entry.score = Some(score);
                         minimum
                             .is_none_or(|minimum| score > 0.0 && score >= minimum)
@@ -1650,115 +1850,34 @@ impl Memory for SqliteMemory {
         namespace: Option<&str>,
         importance: Option<f64>,
     ) -> anyhow::Result<()> {
-        let cached_embedding = self.get_or_compute_embedding(content).await?;
+        // No keywords supplied: keep whatever the key already carries.
+        self.store_internal(
+            key, content, category, session_id, namespace, importance, None,
+        )
+        .await
+    }
 
-        if let Some(emb) = cached_embedding {
-            let embedding_bytes = vector::vec_to_bytes(&emb);
-            let conn = self.conn.clone();
-            let key = key.to_string();
-            let content = content.to_string();
-            let sid = session_id.map(String::from);
-            let ns = namespace.unwrap_or("default").to_string();
-            let imp = importance.unwrap_or(0.5);
-            let content_hash = Self::content_hash(&content);
-
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let conn = conn.lock();
-                let now = Local::now().to_rfc3339();
-                let cat = Self::category_to_str(&category);
-                let id = Uuid::new_v4().to_string();
-
-                conn.execute(
-                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
-                        content = excluded.content,
-                        category = excluded.category,
-                        embedding = excluded.embedding,
-                        updated_at = excluded.updated_at,
-                        session_id = excluded.session_id,
-                        namespace = excluded.namespace,
-                        importance = excluded.importance,
-                        embedding_content_hash = excluded.embedding_content_hash",
-                    params![id, key, content, cat, embedding_bytes, now, now, sid, ns, imp, content_hash],
-                )?;
-                Ok(())
-            })
-            .await?
-        } else if self.defer_embedding && self.embedder.dimensions() > 0 {
-            let content_hash = Self::content_hash(content);
-            let content_hash_for_db = content_hash.clone();
-            let conn = self.conn.clone();
-            let key_for_db = key.to_string();
-            let content_for_db = content.to_string();
-            let sid = session_id.map(String::from);
-            let ns = namespace.unwrap_or("default").to_string();
-            let imp = importance.unwrap_or(0.5);
-
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let conn = conn.lock();
-                let now = Local::now().to_rfc3339();
-                let cat = Self::category_to_str(&category);
-                let id = Uuid::new_v4().to_string();
-
-                conn.execute(
-                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (memory_user(), ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
-                        content = excluded.content,
-                        category = excluded.category,
-                        embedding = NULL,
-                        updated_at = excluded.updated_at,
-                        session_id = excluded.session_id,
-                        namespace = excluded.namespace,
-                        importance = excluded.importance,
-                        embedding_content_hash = excluded.embedding_content_hash",
-                    params![id, key_for_db, content_for_db, cat, now, now, sid, ns, imp, content_hash_for_db],
-                )?;
-                Ok(())
-            })
-            .await??;
-
-            self.spawn_deferred_embedding(
-                namespace.unwrap_or("default").to_string(),
-                key.to_string(),
-                content.to_string(),
-                content_hash,
-            );
-            Ok(())
-        } else {
-            let conn = self.conn.clone();
-            let key = key.to_string();
-            let content = content.to_string();
-            let sid = session_id.map(String::from);
-            let ns = namespace.unwrap_or("default").to_string();
-            let imp = importance.unwrap_or(0.5);
-            let content_hash = Self::content_hash(&content);
-
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let conn = conn.lock();
-                let now = Local::now().to_rfc3339();
-                let cat = Self::category_to_str(&category);
-                let id = Uuid::new_v4().to_string();
-
-                conn.execute(
-                    "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash)
-                     VALUES (memory_user(), ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(user_id, namespace, key) DO UPDATE SET
-                        content = excluded.content,
-                        category = excluded.category,
-                        embedding = excluded.embedding,
-                        updated_at = excluded.updated_at,
-                        session_id = excluded.session_id,
-                        namespace = excluded.namespace,
-                        importance = excluded.importance,
-                        embedding_content_hash = excluded.embedding_content_hash",
-                    params![id, key, content, cat, now, now, sid, ns, imp, content_hash],
-                )?;
-                Ok(())
-            })
-            .await?
-        }
+    async fn store_with_keywords(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: &[String],
+    ) -> anyhow::Result<()> {
+        let keywords = super::relevance::normalize_keywords(keywords);
+        self.store_internal(
+            key,
+            content,
+            category,
+            session_id,
+            namespace,
+            importance,
+            Some(&keywords),
+        )
+        .await
     }
 }
 
@@ -3031,6 +3150,195 @@ mod tests {
             assert_eq!(results[0].key, "k1");
             assert_eq!(results[0].session_id.as_deref(), Some("sess-x"));
         }
+    }
+
+    #[tokio::test]
+    async fn keywords_round_trip_keep_and_replace() {
+        let (_tmp, mem) = temp_sqlite();
+        mem.store_with_keywords(
+            "k1",
+            "用户每天早上喝一杯拿铁",
+            MemoryCategory::Core,
+            None,
+            None,
+            Some(0.9),
+            &["咖啡".into(), "饮品".into(), "咖啡".into()],
+        )
+        .await
+        .unwrap();
+        let entry = mem.get("k1").await.unwrap().unwrap();
+        assert_eq!(entry.keywords, vec!["咖啡", "饮品"]);
+        assert_eq!(entry.importance, Some(0.9));
+
+        // A metadata-only overwrite keeps the stored keywords.
+        mem.store_with_metadata(
+            "k1",
+            "用户每天早上喝一杯拿铁",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let entry = mem.get("k1").await.unwrap().unwrap();
+        assert_eq!(entry.keywords, vec!["咖啡", "饮品"]);
+
+        // Supplying keywords replaces them.
+        mem.store_with_keywords(
+            "k1",
+            "用户每天早上喝一杯拿铁",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+            &["拿铁".into()],
+        )
+        .await
+        .unwrap();
+        let entry = mem.get("k1").await.unwrap().unwrap();
+        assert_eq!(entry.keywords, vec!["拿铁"]);
+    }
+
+    #[tokio::test]
+    async fn chinese_terms_match_content_and_keywords() {
+        let (_tmp, mem) = temp_sqlite();
+        mem.store(
+            "drink",
+            "用户每天早上喝一杯拿铁咖啡",
+            MemoryCategory::Core,
+            None,
+        )
+        .await
+        .unwrap();
+        // The content never says 咖啡; the keyword bridges the gap.
+        mem.store_with_keywords(
+            "hobby",
+            "用户喜欢户外运动",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+            &["咖啡".into()],
+        )
+        .await
+        .unwrap();
+        mem.store("other", "用户喜欢喝茶", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+
+        let results = mem
+            .recall_scoped(MemoryQuery {
+                query: "咖啡",
+                scope: MemoryScope::default(),
+                category: None,
+                since: None,
+                until: None,
+                limit: 10,
+                min_relevance_score: Some(0.5),
+                search_mode: Some(SearchMode::Bm25),
+                exclude_ids: &[],
+                exclude_keys: &[],
+            })
+            .await
+            .unwrap();
+        let mut keys: Vec<&str> = results.iter().map(|entry| entry.key.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["drink", "hobby"]);
+        assert!(results.iter().all(|entry| entry.score == Some(1.0)));
+    }
+
+    #[tokio::test]
+    async fn chinese_filler_does_not_match_unrelated_memories() {
+        let (_tmp, mem) = temp_sqlite();
+        mem.store("trip", "用户去年春天去了里斯本", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+
+        let results = mem
+            .recall_scoped(MemoryQuery {
+                query: "帮我查一下那个咖啡豆的产地",
+                scope: MemoryScope::default(),
+                category: None,
+                since: None,
+                until: None,
+                limit: 10,
+                min_relevance_score: Some(0.5),
+                search_mode: Some(SearchMode::Bm25),
+                exclude_ids: &[],
+                exclude_keys: &[],
+            })
+            .await
+            .unwrap();
+        assert!(results.is_empty(), "unexpected hits: {results:?}");
+    }
+
+    #[tokio::test]
+    async fn schema_migration_adds_keywords_to_v3_database() {
+        let tmp = TempDir::new().unwrap();
+        let db_dir = tmp.path().join("memory");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        {
+            let conn = Connection::open(db_dir.join("brain.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE memories (
+                    id TEXT PRIMARY KEY,
+                    key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'core',
+                    embedding BLOB,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    session_id TEXT,
+                    namespace TEXT NOT NULL DEFAULT 'default',
+                    importance REAL DEFAULT 0.5,
+                    superseded_by TEXT,
+                    embedding_content_hash TEXT DEFAULT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'owner',
+                    source_status TEXT NOT NULL DEFAULT 'unlinked',
+                    UNIQUE(user_id, namespace, key)
+                 );
+                 INSERT INTO memories (id, key, content, category, created_at, updated_at, namespace, user_id)
+                 VALUES ('id1', 'legacy', '旧记忆内容', 'core', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 'default', 'owner');
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+
+        let mem = SqliteMemory::new(tmp.path()).unwrap();
+        let entry = mem.get("legacy").await.unwrap().unwrap();
+        assert_eq!(entry.content, "旧记忆内容");
+        assert!(entry.keywords.is_empty());
+
+        mem.store_with_keywords(
+            "new",
+            "fresh content",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+            &["关键词".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            mem.get("new").await.unwrap().unwrap().keywords,
+            vec!["关键词"]
+        );
+        // The rebuilt FTS index still finds the migrated row by key.
+        let results = mem
+            .recall("legacy", 5, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].key, "legacy");
+
+        let version: i64 = mem
+            .connection()
+            .lock()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
     }
 
     // ── §4.1 Concurrent write contention tests ──────────────

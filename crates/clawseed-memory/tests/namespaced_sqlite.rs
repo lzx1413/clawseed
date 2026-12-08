@@ -298,13 +298,14 @@ fn migrates_v1_database_without_losing_rows_or_fts() {
         )
         .unwrap();
 
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(
         (row_count, id_count, default_count, fts_count),
         (2, 2, 2, 2)
     );
     assert!(schema.contains("UNIQUE(user_id, namespace, key)"));
     assert!(schema.contains("namespace              TEXT NOT NULL"));
+    assert!(schema.contains("keywords               TEXT NOT NULL DEFAULT '[]'"));
 }
 
 #[tokio::test]

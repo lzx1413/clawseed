@@ -37,6 +37,16 @@ impl NamespacedMemory {
     fn can_access_namespace(&self, namespace: &str) -> bool {
         namespace == self.namespace || namespace == PUBLIC_NAMESPACE
     }
+
+    /// A write may target the public namespace; anything else lands in this
+    /// identity's own namespace.
+    fn resolve_namespace(&self, requested: Option<&str>) -> &str {
+        if requested == Some(PUBLIC_NAMESPACE) {
+            PUBLIC_NAMESPACE
+        } else {
+            &self.namespace
+        }
+    }
 }
 
 #[async_trait]
@@ -344,22 +354,40 @@ impl Memory for NamespacedMemory {
         content: &str,
         category: MemoryCategory,
         session_id: Option<&str>,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         importance: Option<f64>,
     ) -> anyhow::Result<()> {
-        let namespace = if _namespace == Some(PUBLIC_NAMESPACE) {
-            PUBLIC_NAMESPACE
-        } else {
-            &self.namespace
-        };
         self.inner
             .store_with_metadata(
                 key,
                 content,
                 category,
                 session_id,
-                Some(namespace),
+                Some(self.resolve_namespace(namespace)),
                 importance,
+            )
+            .await
+    }
+
+    async fn store_with_keywords(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: &[String],
+    ) -> anyhow::Result<()> {
+        self.inner
+            .store_with_keywords(
+                key,
+                content,
+                category,
+                session_id,
+                Some(self.resolve_namespace(namespace)),
+                importance,
+                keywords,
             )
             .await
     }
@@ -535,6 +563,77 @@ mod tests {
         assert!(
             b_hits.iter().all(|e| e.key != "k_private"),
             "persona B must not see persona A private memory, got: {b_hits:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn store_with_keywords_targets_public_or_own_namespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inner: Arc<dyn Memory> = Arc::new(SqliteMemory::new(tmp.path()).unwrap());
+        let persona = NamespacedMemory::new(inner.clone(), "persona_a".into());
+
+        persona
+            .store_with_keywords(
+                "k_pub",
+                "shared fact",
+                MemoryCategory::Core,
+                None,
+                Some(PUBLIC_NAMESPACE),
+                None,
+                &["共享".to_string()],
+            )
+            .await
+            .unwrap();
+        persona
+            .store_with_keywords(
+                "k_own",
+                "private fact",
+                MemoryCategory::Core,
+                None,
+                Some("someone_else"),
+                None,
+                &["私有".to_string()],
+            )
+            .await
+            .unwrap();
+
+        let public = inner
+            .get_scoped(
+                MemoryScope {
+                    namespace: PUBLIC_NAMESPACE,
+                    session_id: None,
+                },
+                "k_pub",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(public.keywords, vec!["共享"]);
+
+        let own = inner
+            .get_scoped(
+                MemoryScope {
+                    namespace: "persona_a",
+                    session_id: None,
+                },
+                "k_own",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.keywords, vec!["私有"]);
+        assert!(
+            inner
+                .get_scoped(
+                    MemoryScope {
+                        namespace: "someone_else",
+                        session_id: None,
+                    },
+                    "k_own",
+                )
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 

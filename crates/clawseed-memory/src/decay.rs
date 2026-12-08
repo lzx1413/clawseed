@@ -61,6 +61,7 @@ mod tests {
             importance: None,
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         }
     }
 

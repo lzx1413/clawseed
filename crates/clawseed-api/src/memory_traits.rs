@@ -66,6 +66,9 @@ pub struct MemoryEntry {
     /// Embedding vector (if available). Used for conflict detection in Phase E.
     #[serde(default)]
     pub embedding: Option<Vec<f32>>,
+    /// Model-provided keywords for lexical matching, when the writer supplied them.
+    #[serde(default)]
+    pub keywords: Vec<String>,
 }
 
 fn default_namespace() -> String {
@@ -576,6 +579,25 @@ pub trait Memory: Send + Sync {
         self.store(key, content, category, session_id).await
     }
 
+    /// Store a memory together with model-provided keywords.
+    ///
+    /// Keywords replace any keywords already stored under the same key. The
+    /// default implementation ignores them; backends with keyword support
+    /// override this.
+    async fn store_with_keywords(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        _keywords: &[String],
+    ) -> anyhow::Result<()> {
+        self.store_with_metadata(key, content, category, session_id, namespace, importance)
+            .await
+    }
+
     /// Retrieve the top N Core memories by importance.
     ///
     /// Default implementation lists all Core memories and sorts by importance.
@@ -665,11 +687,21 @@ mod tests {
             importance: Some(0.7),
             superseded_by: None,
             embedding: None,
+            keywords: vec!["rust".into()],
         };
         let json = serde_json::to_string(&entry).unwrap();
         let parsed: MemoryEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.id, "id-1");
         assert_eq!(parsed.key, "favorite_language");
         assert_eq!(parsed.content, "Rust");
+        assert_eq!(parsed.keywords, vec!["rust".to_string()]);
+    }
+
+    #[test]
+    fn memory_entry_without_keywords_deserializes() {
+        let json = r#"{"id":"id-2","key":"k","content":"c","category":"core",
+            "timestamp":"2026-02-16T00:00:00Z","session_id":null,"score":null}"#;
+        let parsed: MemoryEntry = serde_json::from_str(json).unwrap();
+        assert!(parsed.keywords.is_empty());
     }
 }

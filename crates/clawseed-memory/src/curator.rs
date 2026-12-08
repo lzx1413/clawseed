@@ -281,6 +281,7 @@ mod tests {
             importance: Some(0.8),
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         }];
         let refs: Vec<_> = entries.iter().collect();
         let prompt = build_curate_prompt(&refs);

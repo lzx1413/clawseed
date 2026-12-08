@@ -1,20 +1,42 @@
 use async_trait::async_trait;
-use clawseed_api::memory_traits::{Memory, SearchMode};
+use clawseed_api::memory_traits::{Memory, MemoryQuery, MemoryScope, SearchMode};
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
 use clawseed_memory::namespaced::PUBLIC_NAMESPACE;
+use clawseed_memory::relevance::{LexicalQuery, is_supported};
 use serde_json::json;
 use std::fmt::Write;
 use std::sync::Arc;
 
+/// Lexical coverage an explicit search requires.
+///
+/// At least half of the query terms must appear in an entry. A lone shared
+/// term in a longer query (2 of 5, i.e. 0.4) is too weak to call a memory
+/// relevant. Explicit search still stays wider than automatic injection: it
+/// spans every category and namespace. Matches backed by vector similarity
+/// alone have to clear [`clawseed_memory::relevance::SEMANTIC_ONLY_FLOOR`].
+pub const DEFAULT_MIN_RELEVANCE_SCORE: f64 = 0.5;
+
 /// Let the agent search its own memory
 pub struct MemoryRecallTool {
     memory: Arc<dyn Memory>,
+    min_relevance_score: f64,
 }
 
 impl MemoryRecallTool {
     pub fn new(memory: Arc<dyn Memory>) -> Self {
-        Self { memory }
+        Self {
+            memory,
+            min_relevance_score: DEFAULT_MIN_RELEVANCE_SCORE,
+        }
+    }
+
+    /// Override the minimum lexical coverage required for a result.
+    pub fn with_min_relevance_score(memory: Arc<dyn Memory>, min_relevance_score: f64) -> Self {
+        Self {
+            memory,
+            min_relevance_score,
+        }
     }
 }
 
@@ -25,7 +47,7 @@ impl Tool for MemoryRecallTool {
     }
 
     fn description(&self) -> &str {
-        "Search long-term memory for relevant facts, preferences, or context. By default searches memories visible to this identity, including shared public memory. Use scope 'public' to search only shared public memory. Returns scored results ranked by relevance. Supports keyword search, time-only query (since/until), or both."
+        "Search long-term memory for relevant facts, preferences, or context. By default searches memories visible to this identity, including shared public memory. Use scope 'public' to search only shared public memory. Returns scored results ranked by relevance; entries without enough keyword or semantic evidence are left out, so an empty result means nothing relevant was stored. Supports keyword search, time-only query (since/until), or both."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -38,7 +60,7 @@ impl Tool for MemoryRecallTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max results to return (default: 5)"
+                    "description": "Max results to return (default: 5). Fewer are returned when fewer entries are relevant enough."
                 },
                 "since": {
                     "type": "string",
@@ -142,25 +164,9 @@ impl Tool for MemoryRecallTool {
             .get("scope")
             .and_then(|v| v.as_str())
             .unwrap_or("visible");
-        let recall_result = match scope {
-            "visible" => {
-                self.memory
-                    .recall(query, limit, None, since, until, search_mode)
-                    .await
-            }
-            "public" => {
-                self.memory
-                    .recall_namespaced(
-                        PUBLIC_NAMESPACE,
-                        query,
-                        limit,
-                        None,
-                        since,
-                        until,
-                        search_mode,
-                    )
-                    .await
-            }
+        let namespaces = match scope {
+            "visible" => self.memory.accessible_namespaces(),
+            "public" => vec![PUBLIC_NAMESPACE.to_string()],
             other => {
                 return Ok(ToolResult {
                     success: false,
@@ -173,80 +179,104 @@ impl Tool for MemoryRecallTool {
             }
         };
 
-        match recall_result {
-            Ok(entries) if entries.is_empty() => {
-                // Keyword search found nothing — fall back to listing all memories
-                // so the LLM can pick relevant ones from the full set.
-                match self.memory.list(None, None).await.map(|all| {
-                    if scope == "public" {
-                        all.into_iter()
-                            .filter(|entry| entry.namespace == PUBLIC_NAMESPACE)
-                            .collect()
-                    } else {
-                        all
-                    }
-                }) {
-                    Ok(all) if all.is_empty() => Ok(ToolResult {
-                        success: true,
-                        output: "No memories found.".into(),
-                        error: None,
-                        presentation: None,
-                    }),
-                    Ok(all) => {
-                        let shown: Vec<_> = all.iter().take(limit * 2).collect();
-                        let mut output = format!(
-                            "No keyword matches for '{query}'. Listing all {} memories (showing {}):\n",
-                            all.len(),
-                            shown.len(),
-                        );
-                        for entry in &shown {
-                            let _ = writeln!(
-                                output,
-                                "- [{}][{}] {}: {}",
-                                entry.category, entry.namespace, entry.key, entry.content
-                            );
-                        }
-                        Ok(ToolResult {
-                            success: true,
-                            output,
-                            error: None,
-                            presentation: None,
-                        })
-                    }
-                    Err(_) => Ok(ToolResult {
-                        success: true,
-                        output: "No memories found.".into(),
-                        error: None,
-                        presentation: None,
-                    }),
-                }
-            }
-            Ok(entries) => {
-                let mut output = format!("Found {} memories:\n", entries.len());
-                for entry in &entries {
-                    let score = entry
-                        .score
-                        .map_or_else(String::new, |s| format!(" [{:.0}%]", s * 100.0));
-                    let _ = writeln!(
-                        output,
-                        "- [{}][{}] {}: {}{score}",
-                        entry.category, entry.namespace, entry.key, entry.content
-                    );
-                }
-                Ok(ToolResult {
-                    success: true,
-                    output,
-                    error: None,
-                    presentation: None,
+        // A blank query is a time-range listing, not a search: there is nothing
+        // to score, so the relevance minimum must not apply.
+        let has_query = !query.trim().is_empty();
+        let min_relevance_score = has_query.then_some(self.min_relevance_score);
+        let mut entries = Vec::new();
+        let mut failure = None;
+        for namespace in &namespaces {
+            let recalled = self
+                .memory
+                .recall_scoped(MemoryQuery {
+                    query,
+                    scope: MemoryScope {
+                        namespace,
+                        session_id: None,
+                    },
+                    category: None,
+                    since,
+                    until,
+                    limit,
+                    min_relevance_score,
+                    search_mode,
+                    exclude_ids: &[],
+                    exclude_keys: &[],
                 })
+                .await;
+            match recalled {
+                Ok(found) => entries.extend(found),
+                Err(error) => failure = Some(error),
             }
-            Err(e) => Ok(ToolResult {
+        }
+        if entries.is_empty()
+            && let Some(error) = failure
+        {
+            return Ok(ToolResult {
                 success: false,
                 output: String::new(),
-                error: Some(format!("Memory recall failed: {e}")),
+                error: Some(format!("Memory recall failed: {error}")),
                 presentation: None,
-            }),
+            });
         }
+
+        if has_query {
+            // Backends rank by fused order and admit any positive similarity.
+            // Keep only entries with lexical support or a strong semantic match
+            // so unrelated memories never reach the model.
+            let lexical = LexicalQuery::new(query);
+            entries.retain(|entry| {
+                is_supported(
+                    lexical.score(&entry.key, &entry.content, &entry.keywords),
+                    entry.score,
+                    self.min_relevance_score,
+                )
+            });
+        }
+        entries.sort_by(|left, right| {
+            right
+                .score
+                .unwrap_or_default()
+                .partial_cmp(&left.score.unwrap_or_default())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| right.timestamp.cmp(&left.timestamp))
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        entries.truncate(limit);
+
+        if entries.is_empty() {
+            // Never fall back to listing every memory: unrelated records would
+            // be presented to the model as if they answered the query.
+            let output = if has_query {
+                format!("No relevant memories found for '{query}'.")
+            } else {
+                "No memories found in the requested time range.".to_string()
+            };
+            return Ok(ToolResult {
+                success: true,
+                output,
+                error: None,
+                presentation: None,
+            });
+        }
+
+        let mut output = format!("Found {} memories:\n", entries.len());
+        for entry in &entries {
+            let score = entry
+                .score
+                .map_or_else(String::new, |s| format!(" [{:.0}%]", s * 100.0));
+            let _ = writeln!(
+                output,
+                "- [{}][{}] {}: {}{score}",
+                entry.category, entry.namespace, entry.key, entry.content
+            );
+        }
+        Ok(ToolResult {
+            success: true,
+            output,
+            error: None,
+            presentation: None,
+        })
     }
 }
 
@@ -282,7 +312,102 @@ mod tests {
             .await
             .unwrap();
         assert!(result.success);
-        assert!(result.output.contains("No memories found"));
+        assert!(result.output.contains("No relevant memories found"));
+    }
+
+    #[tokio::test]
+    async fn recall_no_match_does_not_list_all_memories() {
+        let (_tmp, mem) = seeded_mem();
+        mem.store("lang", "User prefers Rust", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+        mem.store("tz", "Timezone is EST", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+
+        let tool = MemoryRecallTool::new(mem);
+        let result = tool
+            .execute(json!({"query": "quantum chromodynamics"}), &test_ctx())
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.output.contains("No relevant memories found"));
+        assert!(!result.output.contains("Rust"));
+        assert!(!result.output.contains("Timezone"));
+    }
+
+    #[tokio::test]
+    async fn recall_drops_weak_keyword_overlap() {
+        let (_tmp, mem) = seeded_mem();
+        mem.store(
+            "trip",
+            "The user travelled to Lisbon last spring",
+            MemoryCategory::Core,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let tool = MemoryRecallTool::new(mem);
+        // One of four query terms matches: below the lexical minimum.
+        let result = tool
+            .execute(
+                json!({"query": "Lisbon weather budget airline"}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.output.contains("No relevant memories found"));
+
+        // One of three is still below the minimum.
+        let result = tool
+            .execute(json!({"query": "Lisbon budget airline"}), &test_ctx())
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.output.contains("No relevant memories found"));
+
+        // Two of four meets the minimum exactly.
+        let result = tool
+            .execute(
+                json!({"query": "Lisbon spring budget airline"}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.output.contains("Found 1"));
+
+        // A single-term query is fully covered by the same memory.
+        let result = tool
+            .execute(json!({"query": "Lisbon"}), &test_ctx())
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.output.contains("Found 1"));
+    }
+
+    #[tokio::test]
+    async fn recall_time_only_without_results_reports_empty_range() {
+        let (_tmp, mem) = seeded_mem();
+        mem.store("lang", "User prefers Rust", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+        let tool = MemoryRecallTool::new(mem);
+        let result = tool
+            .execute(
+                json!({"since": "2020-01-01T00:00:00Z", "until": "2020-01-02T00:00:00Z"}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(
+            result
+                .output
+                .contains("No memories found in the requested time range")
+        );
     }
 
     #[tokio::test]

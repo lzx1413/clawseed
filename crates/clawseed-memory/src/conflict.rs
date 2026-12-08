@@ -93,6 +93,7 @@ pub fn find_text_conflicts(
         importance: None,
         superseded_by: None,
         embedding: None,
+        keywords: Vec::new(),
     };
 
     entries
@@ -351,6 +352,7 @@ mod tests {
             importance: Some(0.7),
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         }
     }
 
@@ -372,6 +374,7 @@ mod tests {
             importance: Some(0.7),
             superseded_by: None,
             embedding,
+            keywords: Vec::new(),
         }
     }
 

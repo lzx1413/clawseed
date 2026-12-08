@@ -253,6 +253,7 @@ mod tests {
             importance: None,
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         };
         pipeline.store_in_cache(ck, vec![fake_entry]);
 

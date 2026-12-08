@@ -115,8 +115,8 @@ pub trait Memory: Send + Sync {
 
 | Table | Fields | Description |
 |-------|--------|-------------|
-| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash | Memory storage with inline embeddings |
-| `memories_fts` | key, content (FTS5 virtual table on `memories`) | Full-text search index |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords (JSON array) | Memory storage with inline embeddings |
+| `memories_fts` | key, content, keywords (FTS5 virtual table on `memories`) | Full-text search index |
 | `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU-evicted embedding cache |
 
 **PRAGMA Tuning**: WAL mode (concurrent reads), `synchronous=NORMAL` (2× write speed), `mmap_size=8MB`, `cache_size=-2000`, `temp_store=MEMORY`.
@@ -131,11 +131,15 @@ Three-stage pipeline with early return optimization:
 2. **FTS/Vector Stages** — BM25 keyword search via FTS5, then vector cosine similarity. If top BM25 score > `fts_early_return_score` (0.85) → skip vector stage.
 3. **Merge Stage** — Combine results via configured `MergeStrategy`.
 
-**Relevance and ranking**: `MemoryEntry.score` and `min_relevance_score` use query evidence on a 0–1 scale, independently of BM25, RRF, or weighted ranking scores. Lexical evidence is the fraction of distinct meaningful query terms matched in the key/content; single characters and common English function words do not count. Latin terms require word matches; multi-character Chinese/Japanese phrases may match substrings. Hybrid relevance uses the stronger of lexical coverage and vector cosine similarity. These are heuristic relevance measures, not probabilities. Filtering precedes the final result limit.
+**Query terms** (`relevance.rs`): the query is split on non-alphanumeric characters, Chinese runs are segmented with jieba's precise mode, and the result is filtered: terms shorter than two characters, English function words, and Chinese particles, pronouns, light verbs, and conversational filler are dropped. Terms are deduplicated. The vector path still embeds the whole query.
+
+**Relevance and ranking**: `MemoryEntry.score` and `min_relevance_score` use query evidence on a 0–1 scale, independently of BM25, RRF, or weighted ranking scores. Lexical evidence is the fraction of distinct query terms matched in the key, content, or model-provided keywords; Latin terms require word matches and Chinese terms may match substrings. Hybrid relevance uses the stronger of lexical coverage and vector cosine similarity. These are heuristic relevance measures, not probabilities. Filtering precedes the final result limit.
+
+**Candidate stages**: Latin terms go through the FTS5 index. FTS5's unicode61 tokenizer keeps a whole Chinese run as one token, so Chinese terms are found with a `LIKE '%term%'` scan over key, content, and keywords instead. Both stages feed the same lexical filter. Keywords come from `store_with_keywords()` (the `memory_store` and `memory_update` tools and the idle summarizer); a write that does not supply keywords keeps the ones already stored.
 
 **Fallback**: Empty Hybrid/Bm25 results may use a literal LIKE search of the complete query in content/key, with `%`, `_`, and backslash escaped. Fallback results undergo the same lexical relevance filter; they are never assigned a synthetic full score. Embedding-only mode does not fall back to keyword search. Empty queries with a relevance threshold return no results; explicit unfiltered browsing still lists recent entries.
 
-**Automatic context**: Standalone greetings and acknowledgements such as “你好”, “Hello”, “好的”, “嗯嗯”, or “OK” skip dynamic recall. Recall considers four times the final limit before a second filter: candidates without lexical support require a semantic score of at least max(configured minimum, 0.65) for automatic injection. Explicit memory_recall remains broader. This is a conservative gate, not a probability guarantee. No qualifying results means no new `[Memory context]` block. Historical blocks remain in their original messages to preserve prompt prefixes. Android Debug labels system, historical, and current-turn messages separately while retaining their contents and order.
+**Automatic context**: Standalone greetings and acknowledgements such as “你好”, “Hello”, “好的”, “嗯嗯”, or “OK” skip dynamic recall. Recall considers four times the final limit before a second filter: candidates without lexical support require a semantic score of at least max(configured minimum, 0.65) for automatic injection. This is a conservative gate, not a probability guarantee. Explicit `memory_recall` searches wider (every category and visible namespace, plus time ranges) but applies the same evidence gate: keyword coverage of at least 0.5, or a relevance score of at least 0.65 when no keyword matches. It never falls back to listing every memory, so an empty result means nothing relevant was stored. No qualifying results means no new `[Memory context]` block. Historical blocks remain in their original messages to preserve prompt prefixes. Android Debug labels system, historical, and current-turn messages separately while retaining their contents and order.
 
 **Search Mode Configuration**:
 
@@ -310,6 +314,7 @@ pub struct MemoryEntry {
     pub importance: Option<f64>,     // 0.0–1.0
     pub superseded_by: Option<String>, // Key of superseding entry
     pub embedding: Option<Vec<f32>>,   // Populated via recall_with_embeddings()
+    pub keywords: Vec<String>,        // Model-provided keywords, empty when none
 }
 ```
 

@@ -572,6 +572,7 @@ mod tests {
             importance: Some(0.9),
             superseded_by: None,
             embedding: None,
+            keywords: Vec::new(),
         }];
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),

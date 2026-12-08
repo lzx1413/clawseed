@@ -49,6 +49,11 @@ impl Tool for MemoryUpdateTool {
                     "type": "string",
                     "enum": ["private", "public"],
                     "description": "Memory scope to update. Defaults to private."
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional replacement keywords (2-8 short words a later search would use). Omit to keep the stored keywords."
                 }
             },
             "required": ["key", "content"]
@@ -127,18 +132,43 @@ impl Tool for MemoryUpdateTool {
             Some(other) => MemoryCategory::Custom(other.to_string()),
             None => existing.category.clone(),
         };
-        match self
-            .memory
-            .store_with_metadata(
-                key,
-                content,
-                category,
-                existing.session_id.as_deref(),
-                Some(&namespace),
-                existing.importance,
-            )
-            .await
-        {
+        let keywords = args
+            .get("keywords")
+            .and_then(serde_json::Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        // Without new keywords the stored ones are kept: the backend preserves
+        // them when the caller does not supply a replacement.
+        let stored = if keywords.is_empty() {
+            self.memory
+                .store_with_metadata(
+                    key,
+                    content,
+                    category,
+                    existing.session_id.as_deref(),
+                    Some(&namespace),
+                    existing.importance,
+                )
+                .await
+        } else {
+            self.memory
+                .store_with_keywords(
+                    key,
+                    content,
+                    category,
+                    existing.session_id.as_deref(),
+                    Some(&namespace),
+                    existing.importance,
+                    &keywords,
+                )
+                .await
+        };
+        match stored {
             Ok(()) => Ok(ToolResult {
                 success: true,
                 output: format!("Updated {scope} memory: {key}"),
@@ -218,6 +248,54 @@ mod tests {
         assert_eq!(updated.category, MemoryCategory::Custom("project".into()));
         assert_eq!(updated.session_id.as_deref(), Some("session-1"));
         assert_eq!(updated.importance, Some(0.9));
+    }
+
+    #[tokio::test]
+    async fn update_keeps_keywords_unless_replaced() {
+        let (_temp, memory) = test_memory();
+        memory
+            .store_with_keywords(
+                "project_stack",
+                "The project uses Rust",
+                MemoryCategory::Core,
+                None,
+                Some("default"),
+                None,
+                &["rust".to_string(), "language".to_string()],
+            )
+            .await
+            .unwrap();
+        let tool = MemoryUpdateTool::new(memory.clone());
+
+        let result = tool
+            .execute(
+                json!({"key": "project_stack", "content": "The project uses Kotlin"}),
+                &test_context(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(
+            memory.get("project_stack").await.unwrap().unwrap().keywords,
+            vec!["rust", "language"]
+        );
+
+        let result = tool
+            .execute(
+                json!({
+                    "key": "project_stack",
+                    "content": "The project uses Kotlin",
+                    "keywords": ["kotlin"]
+                }),
+                &test_context(),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(
+            memory.get("project_stack").await.unwrap().unwrap().keywords,
+            vec!["kotlin"]
+        );
     }
 
     #[tokio::test]
