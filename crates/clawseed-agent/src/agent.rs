@@ -115,6 +115,7 @@ pub struct Agent {
     memory_min_relevance_score: f64,
     memory_conflict_mode: clawseed_api::memory_traits::ConflictMode,
     memory_conflict_threshold: f64,
+    memory_auto_save_min_importance: f64,
     stable_memory_in_system_prompt: bool,
     memory_session_id: Option<String>,
     user_profile_store: Option<Arc<dyn UserProfileStore>>,
@@ -254,6 +255,7 @@ pub struct AgentBuilder {
     memory_min_relevance_score: Option<f64>,
     memory_conflict_mode: Option<clawseed_api::memory_traits::ConflictMode>,
     memory_conflict_threshold: Option<f64>,
+    memory_auto_save_min_importance: Option<f64>,
     stable_memory_in_system_prompt: Option<bool>,
     memory_session_id: Option<String>,
     user_profile_store: Option<Arc<dyn UserProfileStore>>,
@@ -299,6 +301,7 @@ impl AgentBuilder {
             memory_min_relevance_score: None,
             memory_conflict_mode: None,
             memory_conflict_threshold: None,
+            memory_auto_save_min_importance: None,
             stable_memory_in_system_prompt: None,
             memory_session_id: None,
             user_profile_store: None,
@@ -415,6 +418,11 @@ impl AgentBuilder {
 
     pub fn memory_conflict_threshold(mut self, threshold: f64) -> Self {
         self.memory_conflict_threshold = Some(threshold);
+        self
+    }
+
+    pub fn memory_auto_save_min_importance(mut self, importance: f64) -> Self {
+        self.memory_auto_save_min_importance = Some(importance);
         self
     }
 
@@ -551,6 +559,7 @@ impl AgentBuilder {
             memory_min_relevance_score: self.memory_min_relevance_score.unwrap_or(0.4),
             memory_conflict_mode: self.memory_conflict_mode.unwrap_or_default(),
             memory_conflict_threshold: self.memory_conflict_threshold.unwrap_or(0.82),
+            memory_auto_save_min_importance: self.memory_auto_save_min_importance.unwrap_or(0.7),
             stable_memory_in_system_prompt: self.stable_memory_in_system_prompt.unwrap_or(true),
             memory_session_id: self.memory_session_id,
             user_profile_store: self.user_profile_store,
@@ -944,6 +953,7 @@ impl Agent {
             .memory_min_relevance_score(config.memory.min_relevance_score)
             .memory_conflict_mode(config.memory.effective_conflict_mode())
             .memory_conflict_threshold(config.memory.conflict_threshold)
+            .memory_auto_save_min_importance(config.memory.auto_save_min_importance)
             .stable_memory_in_system_prompt(
                 config.memory.effective_stable_memory_in_system_prompt(),
             )

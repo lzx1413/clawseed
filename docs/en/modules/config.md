@@ -155,6 +155,7 @@ pub struct MemoryConfig {
     pub provider: Option<String>,  // Post-turn learning provider; None follows the chat provider
     pub model: Option<String>,     // Post-turn learning model; None uses the active chat model
     pub auto_save: bool,
+    pub auto_save_min_importance: f64, // Min importance for summarized facts to become Core (default 0.7)
     pub auto_organize: bool,       // Incremental memory maintenance inside the gateway (default false)
     pub organize_interval_days: u8, // Days between maintenance runs, 1–7 (default 7)
     pub min_relevance_score: f64,

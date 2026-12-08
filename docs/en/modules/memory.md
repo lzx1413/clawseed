@@ -12,7 +12,7 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 `memory.namespace` selects the global agent's memory namespace. A persona's `agents.<name>.memory_namespace` overrides it for that persona. Neither setting is a session ID.
 
-`memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
+`memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. The summarizer rates each fact high, medium, or low and supplies keywords: facts at or above `memory.auto_save_min_importance` (default 0.7, i.e. high only) are stored as Core with conflict detection; the rest are stored as Daily, where hygiene prunes them. Facts returned in the legacy plain-string form count as medium. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
 
 `memory.provider` and `memory.model` select the model for background profile inference. When both are unset, they follow the current chat; with a provider configured, its default model or a manually selected model is used. Project memory consolidation keeps the existing rules. Android's “Memory management” saves these settings through the existing gateway config-update and restart flow.
 
@@ -394,6 +394,7 @@ pub async fn create_memory_with_storage_and_routes(
 [memory]
 backend = "sqlite"
 auto_save = true
+auto_save_min_importance = 0.7            # Min importance for summarized facts to become Core (default: 0.7); lower ones become Daily
 hygiene_enabled = true                    # Enable periodic cleanup (default: true)
 conversation_retention_days = 30          # Days before pruning (default: 30)
 snapshot_enabled = false                  # Export Core memories to MEMORY_SNAPSHOT.md (default: false)

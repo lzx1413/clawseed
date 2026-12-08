@@ -293,6 +293,11 @@ pub struct MemoryConfig {
     /// Auto-save user messages to memory.
     #[serde(default)]
     pub auto_save: bool,
+    /// Minimum importance (0.0–1.0) for an auto-summarized fact to be stored
+    /// as Core. The summarizer rates facts high (0.9), medium (0.6), or low
+    /// (0.3); facts below this bar are stored as Daily instead.
+    #[serde(default = "default_auto_save_min_importance")]
+    pub auto_save_min_importance: f64,
     /// Run incremental memory maintenance inside the Gateway.
     #[serde(default)]
     pub auto_organize: bool,
@@ -510,6 +515,9 @@ fn default_conflict_threshold() -> f64 {
 fn default_auto_recall_limit() -> usize {
     3
 }
+fn default_auto_save_min_importance() -> f64 {
+    0.7
+}
 
 impl Default for MemoryConfig {
     fn default() -> Self {
@@ -518,6 +526,7 @@ impl Default for MemoryConfig {
             provider: None,
             model: None,
             auto_save: false,
+            auto_save_min_importance: default_auto_save_min_importance(),
             auto_organize: false,
             organize_interval_days: default_memory_organize_interval_days(),
             min_relevance_score: default_min_relevance(),

@@ -593,6 +593,7 @@ impl Agent {
                     temperature: self.temperature,
                     conflict_mode: self.memory_conflict_mode.clone(),
                     conflict_threshold: self.memory_conflict_threshold,
+                    min_importance: self.memory_auto_save_min_importance,
                 },
             )
             .await;

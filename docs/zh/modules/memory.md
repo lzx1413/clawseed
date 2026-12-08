@@ -12,7 +12,7 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 `memory.namespace` 选择全局 Agent 的记忆 namespace；`agents.<name>.memory_namespace` 为该 Persona 覆盖此值。两者都不是 session ID。
 
-`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。摘要模型给每条事实标 high / medium / low 并提供 keywords：重要性达到 `memory.auto_save_min_importance`（默认 0.7，即只有 high）的事实经冲突检测后存为 Core，其余存为 Daily，由 hygiene 清理。仍返回旧版纯字符串格式的模型按 medium 处理。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
 
 `memory.provider` 与 `memory.model` 用于后台画像推断。两者留空时跟随当前对话，指定服务商后可使用该服务商的默认模型或手动选择模型。项目记忆整合使用现有规则。Android 的“记忆管理”通过现有 Gateway 配置更新和重启流程保存设置。
 
@@ -394,6 +394,7 @@ pub async fn create_memory_with_storage_and_routes(
 [memory]
 backend = "sqlite"
 auto_save = true
+auto_save_min_importance = 0.7            # 摘要事实进入 Core 的最低重要性（默认：0.7），低于此值存为 Daily
 hygiene_enabled = true                    # 启用定期清理（默认：true）
 conversation_retention_days = 30          # 修剪保留天数（默认：30）
 snapshot_enabled = false                  # 导出 Core 记忆到 MEMORY_SNAPSHOT.md（默认：false）
