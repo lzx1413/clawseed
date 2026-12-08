@@ -155,7 +155,7 @@ pub struct MemoryConfig {
     pub provider: Option<String>,  // 后台学习提供商；None 跟随当前对话提供商
     pub model: Option<String>,     // 后台学习模型；None 使用当前对话模型
     pub auto_save: bool,
-    pub auto_save_min_importance: f64, // Min importance for summarized facts to become Core (default 0.7)
+    pub auto_save_min_importance: f64, // 摘要事实进入 Core 的最低重要性（默认 0.7）
     pub auto_organize: bool,       // 在 Gateway 内运行增量记忆维护（默认 false）
     pub organize_interval_days: u8, // 维护间隔天数，1–7（默认 7）
     pub min_relevance_score: f64,

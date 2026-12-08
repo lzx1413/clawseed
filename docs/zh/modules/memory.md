@@ -12,7 +12,7 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 `memory.namespace` 选择全局 Agent 的记忆 namespace；`agents.<name>.memory_namespace` 为该 Persona 覆盖此值。两者都不是 session ID。
 
-`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。摘要模型给每条事实标 high / medium / low 并提供 keywords：重要性达到 `memory.auto_save_min_importance`（默认 0.7，即只有 high）的事实经冲突检测后存为 Core，其余存为 Daily，由 hygiene 清理。仍返回旧版纯字符串格式的模型按 medium 处理。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。摘要模型给每条事实标 high / medium / low 并提供 keywords：重要性达到 `memory.auto_save_min_importance`（默认 0.7，即只有 high）的事实经冲突检测后存为 Core，其余存为 Daily。Daily 不会自动注入提示词——自动召回只取 Core——因此 medium 事实只能通过显式 `memory_recall` 取回，并在 `conversation_retention_days`（默认 30 天）到期后由 hygiene 删除。只有当这些事实值得保留该窗口时，才调低 `auto_save_min_importance`。仍返回旧版纯字符串格式的模型按 medium 处理。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
 
 `memory.provider` 与 `memory.model` 用于后台画像推断。两者留空时跟随当前对话，指定服务商后可使用该服务商的默认模型或手动选择模型。项目记忆整合使用现有规则。Android 的“记忆管理”通过现有 Gateway 配置更新和重启流程保存设置。
 
@@ -137,7 +137,7 @@ pub trait Memory: Send + Sync {
 
 **候选阶段**：拉丁词走 FTS5 索引。FTS5 的 unicode61 分词把中文整段当成一个 token，所以中文词改用 `LIKE '%词%'` 在 key、content 和 keywords 上扫描。两个阶段共用同一套词法过滤。keywords 由 `store_with_keywords()` 写入（`memory_store`、`memory_update` 工具和空闲摘要）；不带 keywords 的写入会保留该键已有的 keywords。
 
-**兜底机制**：Hybrid/Bm25 返回空结果时，可对完整查询做字面量 LIKE 搜索（content/key 列），转义 `%`、`_` 和反斜杠。兜底结果仍经过同一关键词相关性过滤，不再统一赋予满分。Embedding 模式不会回退到关键词搜索。带相关性阈值的空查询返回空结果；显式、不带阈值的浏览仍可列出最近记忆。
+**兜底机制**：Hybrid/Bm25 返回空结果时，可对完整查询做字面量 LIKE 搜索（content/key/keywords 列），转义 `%`、`_` 和反斜杠。兜底结果仍经过同一关键词相关性过滤，不再统一赋予满分。Embedding 模式不会回退到关键词搜索。带相关性阈值的空查询返回空结果；显式、不带阈值的浏览仍可列出最近记忆。
 
 **自动上下文**：“你好”“您好”“Hello”“好的”“嗯嗯”“OK”等独立问候或确认语句跳过动态召回。候选扩大到最终条数的 4 倍后再次过滤：无关键词支持时，语义相关性至少达到 max(配置阈值, 0.65) 才自动注入。0.65 是保守过滤门槛，不是相关概率保证。显式 `memory_recall` 检索范围更宽（全部类别、可见空间以及时间范围），但使用同一套证据门槛：关键词覆盖至少 0.5，或在没有关键词命中时相关性得分至少 0.65。它不会回退为列出全部记忆，因此结果为空表示没有存下相关内容。没有合格结果时，不新增 `[Memory context]` 区块。历史区块保留在原消息中，维持提示前缀稳定。Android Debug 分别标注系统提示、历史消息和本轮消息，保留原始内容和顺序。
 
