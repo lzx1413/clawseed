@@ -244,9 +244,18 @@ impl SqliteMemory {
         Ok(conn)
     }
 
-    /// Initialize all tables: memories, FTS5, `embedding_cache`
+    /// Initialize all tables: memories, FTS5, `embedding_cache`.
+    ///
+    /// `PRAGMA user_version` is written as 3 even though the table shape is
+    /// version 4 (the `keywords` column). 2.4.0 rejects any `user_version`
+    /// above 3, so keeping it at 3 lets an older build open the same
+    /// `brain.db` after a downgrade. The keywords shape is detected from the
+    /// columns instead of the pragma; future schema changes must do the same
+    /// (or introduce explicit metadata).
     fn init_schema(conn: &mut Connection) -> anyhow::Result<()> {
         const SCHEMA_VERSION: i64 = 4;
+        // Highest value 2.4.0 accepts; see the method docs.
+        const COMPAT_USER_VERSION: i64 = 3;
         const MEMORY_TABLE: &str = "CREATE TABLE memories (
                 id                     TEXT PRIMARY KEY,
                 key                    TEXT NOT NULL,
@@ -265,17 +274,19 @@ impl SqliteMemory {
                 keywords               TEXT NOT NULL DEFAULT '[]',
                 UNIQUE(user_id, namespace, key)
             );";
-        const MEMORY_AUXILIARY_SCHEMA: &str =
+        const MEMORY_INDEX_SCHEMA: &str =
             "CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
              CREATE INDEX IF NOT EXISTS idx_memories_key ON memories(key);
              CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
              CREATE INDEX IF NOT EXISTS idx_memories_namespace ON memories(namespace);
              CREATE INDEX IF NOT EXISTS idx_memories_scope_category
-                 ON memories(user_id, namespace, category, session_id);
-             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                 ON memories(user_id, namespace, category, session_id);";
+        const MEMORY_FTS_SCHEMA: &str =
+            "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
                  key, content, keywords, content=memories, content_rowid=rowid
-             );
-             CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+             );";
+        const MEMORY_TRIGGER_SCHEMA: &str =
+            "CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
                  INSERT INTO memories_fts(rowid, key, content, keywords)
                  VALUES (new.rowid, new.key, new.content, new.keywords);
              END;
@@ -298,7 +309,7 @@ impl SqliteMemory {
             version <= SCHEMA_VERSION,
             "unsupported memory schema {version}"
         );
-        if version < SCHEMA_VERSION {
+        if version < COMPAT_USER_VERSION {
             if tx.table_exists(None, "memories")? {
                 for (column, definition) in [
                     ("namespace", "TEXT DEFAULT 'default'"),
@@ -360,13 +371,71 @@ impl SqliteMemory {
             tx.execute_batch(
                 "CREATE INDEX idx_cache_accessed ON embedding_cache(user_id, accessed_at)",
             )?;
-            tx.execute_batch(MEMORY_AUXILIARY_SCHEMA)?;
+            tx.execute_batch(MEMORY_INDEX_SCHEMA)?;
+            tx.execute_batch(MEMORY_FTS_SCHEMA)?;
+            tx.execute_batch(MEMORY_TRIGGER_SCHEMA)?;
             tx.execute_batch(
                 "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');
                 INSERT INTO memories_fts(memories_fts,rank) VALUES('integrity-check',1)",
             )?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else {
+            // 2.4.0 and later already have the v3 tables. Add the keywords
+            // column and refresh the FTS index only when it is missing.
+            if !tx.column_exists(None, "memories", "keywords")? {
+                tx.execute_batch(
+                    "ALTER TABLE memories ADD COLUMN keywords TEXT NOT NULL DEFAULT '[]'",
+                )?;
+            }
+            tx.execute_batch(MEMORY_INDEX_SCHEMA)?;
+            let fts_has_keywords: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories_fts') WHERE name = 'keywords')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !fts_has_keywords {
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS memories_ai;
+                     DROP TRIGGER IF EXISTS memories_ad;
+                     DROP TRIGGER IF EXISTS memories_au;
+                     DROP TABLE IF EXISTS memories_fts;",
+                )?;
+                tx.execute_batch(MEMORY_FTS_SCHEMA)?;
+                tx.execute_batch(MEMORY_TRIGGER_SCHEMA)?;
+                tx.execute_batch(
+                    "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');
+                     INSERT INTO memories_fts(memories_fts,rank) VALUES('integrity-check',1)",
+                )?;
+            } else {
+                // Recreate triggers only when they still index two columns.
+                let triggers_current = ["memories_ai", "memories_ad", "memories_au"]
+                    .into_iter()
+                    .all(|trigger| {
+                        tx.query_row(
+                            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                            [trigger],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .is_ok_and(|sql| sql.contains("keywords"))
+                    });
+                if !triggers_current {
+                    tx.execute_batch(
+                        "DROP TRIGGER IF EXISTS memories_ai;
+                         DROP TRIGGER IF EXISTS memories_ad;
+                         DROP TRIGGER IF EXISTS memories_au;",
+                    )?;
+                    tx.execute_batch(MEMORY_TRIGGER_SCHEMA)?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS embedding_cache (
+                    user_id TEXT NOT NULL, content_hash TEXT NOT NULL, embedding BLOB NOT NULL,
+                    created_at TEXT NOT NULL, accessed_at TEXT NOT NULL,
+                    PRIMARY KEY(user_id, content_hash));
+                 CREATE INDEX IF NOT EXISTS idx_cache_accessed
+                    ON embedding_cache(user_id, accessed_at);",
+            )?;
         }
+        tx.pragma_update(None, "user_version", COMPAT_USER_VERSION)?;
         if !tx.table_exists(None, "memory_maintenance_pending")? {
             tx.execute_batch(include_str!("maintenance_schema.sql"))?;
         }
@@ -3475,7 +3544,10 @@ mod tests {
             .lock()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(
+            version, 3,
+            "user_version stays at 3 for 2.4.0 downgrade compatibility"
+        );
     }
 
     #[tokio::test]
@@ -3616,7 +3688,92 @@ mod tests {
             .lock()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(
+            version, 3,
+            "user_version stays at 3 for 2.4.0 downgrade compatibility"
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_keeps_user_version_3_for_downgrade_compatibility() {
+        let tmp = TempDir::new().unwrap();
+        let mem = SqliteMemory::new(tmp.path()).unwrap();
+        mem.store_with_keywords(
+            "compat",
+            "downgrade compatible content",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+            &["兼容".into()],
+        )
+        .await
+        .unwrap();
+
+        {
+            let conn = mem.connection().lock();
+            let version: i64 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 3, "2.4.0 only accepts user_version <= 3");
+            let keywords: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name = 'keywords')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(keywords);
+            let fts_keywords: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories_fts') WHERE name = 'keywords')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(fts_keywords);
+        }
+
+        // Reopening must neither rebuild nor duplicate the keywords schema.
+        drop(mem);
+        let reopened = SqliteMemory::new(tmp.path()).unwrap();
+        assert_eq!(reopened.count().await.unwrap(), 1);
+        let entry = reopened.get("compat").await.unwrap().unwrap();
+        assert_eq!(entry.keywords, vec!["兼容"]);
+        let version: i64 = reopened
+            .connection()
+            .lock()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+    }
+
+    #[tokio::test]
+    async fn schema_accepts_and_normalizes_legacy_version_4() {
+        let tmp = TempDir::new().unwrap();
+        let mem = SqliteMemory::new(tmp.path()).unwrap();
+        mem.store("v4", "dev schema row", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+        drop(mem);
+
+        // A development build may already have stamped user_version = 4.
+        {
+            let conn = Connection::open(tmp.path().join("memory").join("brain.db")).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+        }
+
+        let reopened = SqliteMemory::new(tmp.path()).unwrap();
+        assert_eq!(
+            reopened.get("v4").await.unwrap().unwrap().content,
+            "dev schema row"
+        );
+        let version: i64 = reopened
+            .connection()
+            .lock()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
     }
 
     // ── §4.1 Concurrent write contention tests ──────────────

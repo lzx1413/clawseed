@@ -315,7 +315,8 @@ fn migrates_v1_database_without_losing_rows_or_fts() {
         )
         .unwrap();
 
-    assert_eq!(version, 4);
+    // Kept at 3 so a 2.4.0 build can still open the database after a downgrade.
+    assert_eq!(version, 3);
     assert_eq!(
         (row_count, id_count, default_count, fts_count),
         (2, 2, 2, 2)

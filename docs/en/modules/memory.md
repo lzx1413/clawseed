@@ -123,6 +123,8 @@ pub trait Memory: Send + Sync {
 
 The migration checks row counts and scoped identities, rebuilds the FTS index and verifies it against the stored content before committing.
 
+`brain.db` keeps `PRAGMA user_version = 3` for downgrade compatibility: 2.4.0 rejects any higher value. The `keywords` shape is detected from the table columns instead of the pragma, so a database created by 2.4.1 still opens in 2.4.0; only the keyword-aware recall is unavailable there.
+
 ### retrieval.rs — Multi-Stage Retrieval Pipeline
 
 Three-stage pipeline with early return optimization:

@@ -123,6 +123,8 @@ pub trait Memory: Send + Sync {
 
 迁移事务提交前会核对行数、ID、namespace 和 key，重建 FTS 索引并校验索引与正文的一致性。
 
+`brain.db` 的 `PRAGMA user_version` 保持为 3 以兼容降级：2.4.0 会拒绝更高的值。`keywords` 结构通过表列检测判断，因此 2.4.1 创建的数据库仍可被 2.4.0 打开，只是旧版无法使用基于 keywords 的召回。
+
 ### retrieval.rs — 多阶段检索管线
 
 三阶段管线，支持提前返回优化：
