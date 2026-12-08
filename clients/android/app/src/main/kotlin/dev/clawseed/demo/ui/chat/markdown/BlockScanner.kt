@@ -16,14 +16,22 @@ import kotlinx.serialization.json.jsonPrimitive
  *  - Blockquotes (`> `)
  *  - Bullet lists (`-`, `*`, `+`) and ordered lists (`1.`, `1)`), with nesting by indent
  *  - GFM tables (pipe-delimited with alignment separator row)
+ *  - Display math (`$$…$$`, `\[…\]`, and ```latex/tex/math fences)
  *  - Paragraphs
  *
  * Not supported: reference-style links, HTML blocks, footnotes, task lists, definition lists,
- * math blocks, kai-ui blocks.
+ * kai-ui blocks.
  */
 internal object BlockScanner {
 
     private val FENCE_REGEX = Regex("""^(\s{0,3})(`{3,}|~{3,})\s*(.*?)\s*$""")
+    private val MATH_DISPLAY_INLINE_REGEX = Regex("""^\s*\$\$([\s\S]+?)\$\$\s*$""")
+    private val MATH_DISPLAY_BRACKET_INLINE_REGEX = Regex("""^\s*\\\[([\s\S]+?)\\\]\s*$""")
+    private val MATH_DISPLAY_DOLLAR_FENCE_REGEX = Regex("""^\s*\$\$\s*$""")
+    private val MATH_DISPLAY_BRACKET_OPEN_REGEX = Regex("""^\s*\\\[\s*$""")
+    private val MATH_DISPLAY_BRACKET_CLOSE_REGEX = Regex("""^\s*\\\]\s*$""")
+
+    private enum class MathFence { Dollars, Brackets }
     private val ATX_HEADING_REGEX = Regex("""^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$""")
     private val SETEXT_H1_REGEX = Regex("""^\s{0,3}=+\s*$""")
     private val SETEXT_H2_REGEX = Regex("""^\s{0,3}-+\s*$""")
@@ -65,6 +73,26 @@ internal object BlockScanner {
             if (fenceMatch != null) {
                 val (block, next) = parseFence(lines, i, end, fenceMatch)
                 blocks += block
+                i = next
+                continue
+            }
+
+            val mathInline = MATH_DISPLAY_INLINE_REGEX.matchEntire(line)
+                ?: MATH_DISPLAY_BRACKET_INLINE_REGEX.matchEntire(line)
+            if (mathInline != null) {
+                blocks += DisplayMath(stripDisplayDelimiters(mathInline.groupValues[1]))
+                i++
+                continue
+            }
+            if (MATH_DISPLAY_DOLLAR_FENCE_REGEX.matchEntire(line) != null) {
+                val (math, next) = parseDisplayMath(lines, i, end, MathFence.Dollars)
+                blocks += math
+                i = next
+                continue
+            }
+            if (MATH_DISPLAY_BRACKET_OPEN_REGEX.matchEntire(line) != null) {
+                val (math, next) = parseDisplayMath(lines, i, end, MathFence.Brackets)
+                blocks += math
                 i = next
                 continue
             }
@@ -151,6 +179,12 @@ internal object BlockScanner {
         val info = openerMatch.groupValues[3].trim()
 
         val (body, closed, next) = readFenceBody(lines, start + 1, end, fenceChar, fenceLen, indent)
+        if (info.equals("latex", ignoreCase = true) ||
+            info.equals("tex", ignoreCase = true) ||
+            info.equals("math", ignoreCase = true)
+        ) {
+            return DisplayMath(stripDisplayDelimiters(body), closed = closed) to next
+        }
         val language = info.takeIf { it.isNotEmpty() }
         if (language.equals("visualize", ignoreCase = true)) {
             return Visualization(
@@ -160,6 +194,43 @@ internal object BlockScanner {
             ) to next
         }
         return CodeFence(language, body, closed) to next
+    }
+
+    private fun parseDisplayMath(
+        lines: List<String>,
+        start: Int,
+        end: Int,
+        fence: MathFence,
+    ): Pair<DisplayMath, Int> {
+        val closerRegex = when (fence) {
+            MathFence.Dollars -> MATH_DISPLAY_DOLLAR_FENCE_REGEX
+            MathFence.Brackets -> MATH_DISPLAY_BRACKET_CLOSE_REGEX
+        }
+        val bodyLines = mutableListOf<String>()
+        var i = start + 1
+        while (i < end) {
+            if (closerRegex.matchEntire(lines[i]) != null) {
+                return DisplayMath(stripDisplayDelimiters(bodyLines.joinToString("\n")), closed = true) to (i + 1)
+            }
+            bodyLines += lines[i]
+            i++
+        }
+        // Unclosed: tolerate for streaming — the renderer shows the source until it closes.
+        return DisplayMath(stripDisplayDelimiters(bodyLines.joinToString("\n")), closed = false) to i
+    }
+
+    /**
+     * Strip a redundant delimiter pair baked into a display-math body. Models sometimes nest
+     * `\[…\]` inside `$$…$$`; the inner delimiters would otherwise typeset as literal text.
+     */
+    private fun stripDisplayDelimiters(latex: String): String {
+        var body = latex.trim()
+        if (body.length > 4 && body.startsWith("\\[") && body.endsWith("\\]")) {
+            body = body.substring(2, body.length - 2).trim()
+        } else if (body.length > 4 && body.startsWith("$$") && body.endsWith("$$")) {
+            body = body.substring(2, body.length - 2).trim()
+        }
+        return body
     }
 
     private fun parseVisualizationConfig(raw: String): VisualizationConfig? {
@@ -483,6 +554,10 @@ internal object BlockScanner {
             if (line.isBlank()) break
             if (i != start) {
                 if (FENCE_REGEX.matchEntire(line) != null) break
+                if (MATH_DISPLAY_DOLLAR_FENCE_REGEX.matchEntire(line) != null) break
+                if (MATH_DISPLAY_BRACKET_OPEN_REGEX.matchEntire(line) != null) break
+                if (MATH_DISPLAY_INLINE_REGEX.matchEntire(line) != null) break
+                if (MATH_DISPLAY_BRACKET_INLINE_REGEX.matchEntire(line) != null) break
                 if (ATX_HEADING_REGEX.matchEntire(line) != null) break
                 if (HR_REGEX.matchEntire(line) != null) break
                 if (BLOCKQUOTE_REGEX.matchEntire(line) != null) break

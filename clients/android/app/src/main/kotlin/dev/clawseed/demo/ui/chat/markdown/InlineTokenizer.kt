@@ -5,7 +5,7 @@ package dev.clawseed.demo.ui.chat.markdown
  *
  * Strategy: two-phase.
  *  1. Extract "atomic" inlines whose contents are not themselves re-parsed for emphasis:
- *     inline code, images, links, hard line breaks.
+ *     inline math, inline code, images, links, hard line breaks.
  *  2. Scan for emphasis / strong / strike pairs over the full text with atomic ranges
  *     masked out, so a delimiter pair may span across an atomic (e.g. `**foo `code` bar**`)
  *     while delimiter characters inside an atomic are ignored. Unpaired delimiters degrade
@@ -15,6 +15,16 @@ package dev.clawseed.demo.ui.chat.markdown
  * Image alt text is treated as a literal string (no nested inline parsing).
  */
 internal object InlineTokenizer {
+
+    // Math delimiters. `$$…$$` and `\[…\]` are display-flavored but still accepted inline
+    // as a fallback; block-level versions are promoted to DisplayMath by BlockScanner.
+    // `$…$` follows the KaTeX rule: opener not followed by whitespace, closer not preceded by
+    // whitespace, and closer not followed by a digit (avoids `$5 – $3` currency false positives).
+    private val MATH_DOUBLE_DOLLAR_REGEX = Regex("(?<!\\\\)\\$\\$([\\s\\S]+?)\\$\\$")
+    private val MATH_DOLLAR_REGEX =
+        Regex("(?<!\\\\)(?<!\\$)\\$(?!\\s)((?:\\\\.|[^\\\\$\\n])+?)(?<!\\s)\\$(?!\\d)(?!\\$)")
+    private val MATH_PAREN_REGEX = Regex("\\\\\\(([\\s\\S]+?)\\\\\\)")
+    private val MATH_BRACKET_REGEX = Regex("\\\\\\[([\\s\\S]+?)\\\\\\]")
 
     private val CODE_REGEX = Regex("(?<!\\\\)(`+)([\\s\\S]+?)\\1")
     private val IMAGE_REGEX = Regex("(?<!\\\\)!\\[([^\\]]*)\\]\\(([^)]*)\\)")
@@ -47,7 +57,7 @@ internal object InlineTokenizer {
 
     private val ESCAPABLE = setOf(
         '*', '_', '`', '\\', '[', ']', '(', ')', '!', '~', '#', '-', '+',
-        '.', '<', '>', '{', '}', '"', '\'', '|',
+        '.', '<', '>', '{', '}', '"', '\'', '|', '$',
     )
 
     fun tokenize(text: String): List<InlineNode> {
@@ -161,6 +171,20 @@ internal object InlineTokenizer {
 
     private fun findAtomics(text: String, depth: Int): List<Pair<IntRange, InlineNode>> {
         val all = mutableListOf<Pair<IntRange, InlineNode>>()
+        if ('$' in text || '\\' in text) {
+            for (m in MATH_DOUBLE_DOLLAR_REGEX.findAll(text)) {
+                all += m.range to InlineMath(m.groupValues[1].trim())
+            }
+            for (m in MATH_BRACKET_REGEX.findAll(text)) {
+                all += m.range to InlineMath(m.groupValues[1].trim())
+            }
+            for (m in MATH_DOLLAR_REGEX.findAll(text)) {
+                all += m.range to InlineMath(m.groupValues[1].trim())
+            }
+            for (m in MATH_PAREN_REGEX.findAll(text)) {
+                all += m.range to InlineMath(m.groupValues[1].trim())
+            }
+        }
         for (m in CODE_REGEX.findAll(text)) {
             val content = m.groupValues[2]
             val cleaned = if (content.length >= 2 && content.startsWith(' ') && content.endsWith(' ')) {

@@ -30,9 +30,10 @@ private fun BlockNode.collectSpeakableText(parts: MutableList<String>) {
             headers.forEach { col -> parts += col.toSpeakable() }
             rows.forEach { row -> row.forEach { col -> parts += col.toSpeakable() } }
         }
-        // Code blocks and rules carry no value when read aloud.
+        // Code blocks, rules and formulas carry no value when read aloud.
         is CodeFence -> Unit
         is Visualization -> Unit
+        is DisplayMath -> Unit
         is HorizontalRule -> Unit
     }
 }
@@ -54,6 +55,8 @@ private fun InlineNode.toSpeakable(): String =
         is Strong -> children.toSpeakable()
         is Strike -> children.toSpeakable()
         is InlineCode -> code
+        // Reading raw LaTeX aloud is noise; the surrounding sentence still makes sense.
+        is InlineMath -> ""
         is Link -> children.toSpeakable()
         // Images contribute nothing useful when spoken; skip the alt text.
         is Image -> ""

@@ -24,6 +24,21 @@ internal fun List<InlineNode>.toAnnotatedString(): AnnotatedString {
     }
 }
 
+/**
+ * Same as [toAnnotatedString], with [span] applied over the whole run. Used by the math layout
+ * when emphasis/strong/strike were flattened away around an inline formula.
+ */
+@Composable
+internal fun List<InlineNode>.toAnnotatedString(span: SpanStyle?): AnnotatedString {
+    if (span == null) return toAnnotatedString()
+    val colors = MaterialTheme.colorScheme
+    return remember(this, colors, span) {
+        buildAnnotatedString {
+            withStyle(span) { appendInlines(this@toAnnotatedString, colors) }
+        }
+    }
+}
+
 private fun AnnotatedString.Builder.appendInlines(nodes: List<InlineNode>, colors: ColorScheme) {
     for (n in nodes) appendInline(n, colors)
 }
@@ -69,6 +84,12 @@ private fun AnnotatedString.Builder.appendInline(node: InlineNode, colors: Color
         }
 
         is Image -> append(node.alt)
+
+        // Fallback path: if math reaches the AnnotatedString builder it means the caller
+        // didn't use [InlineContent]. Emit the raw LaTeX so nothing is lost.
+        is InlineMath -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+            append(node.latex)
+        }
 
         LineBreak -> append('\n')
     }
