@@ -48,7 +48,6 @@ import dev.clawseed.demo.ui.components.GlassBackdropHost
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -100,6 +99,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.ui.chat.components.ChatBottomBar
+import dev.clawseed.demo.ui.chat.components.ChatErrorDialog
 import dev.clawseed.demo.ui.chat.components.AskUserPrompt
 import dev.clawseed.demo.ui.chat.components.EmptyChatState
 import dev.clawseed.demo.ui.chat.components.MessageBubble
@@ -519,25 +519,6 @@ fun ChatScreen(
                         Spacer(Modifier.size(1.dp))
                     }
                 }
-
-                // Error banner
-                if (uiState.error != null) {
-                    Snackbar(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        action = {
-                            ClawSeedTextButton(onClick = { viewModel.retryLastRequest() }) {
-                                Text(stringResource(R.string.common_retry))
-                        }
-                    },
-                    dismissAction = {
-                        ClawSeedTextButton(onClick = { viewModel.clearError() }) {
-                            Text(stringResource(R.string.common_close))
-                        }
-                    },
-                ) {
-                    Text(uiState.error!!, maxLines = 2)
-                }
-                }
             }
 
         },
@@ -665,6 +646,13 @@ fun ChatScreen(
                         }
                     }
                 }
+            }
+            if (uiState.error != null) {
+                ChatErrorDialog(
+                    message = uiState.error!!,
+                    onDismiss = viewModel::clearError,
+                    onRetry = viewModel::retryLastRequest,
+                )
             }
             if (showRenameDialog) {
                 RenameChatDialog(

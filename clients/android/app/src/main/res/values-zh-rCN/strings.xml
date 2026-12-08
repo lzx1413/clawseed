@@ -61,6 +61,7 @@
     <string name="tools_group_count">%1$s（%2$d）</string>
     <string name="enum_task_repeat_custom">指定星期</string>
     <string name="chat_connection_interrupted">连接中断，请重试。</string>
+    <string name="chat_error_title">请求失败</string>
     <string name="chat_compaction_divider">──────── 开始压缩上下文 ────────</string>
     <string name="chat_compaction_divider_complete">──── 上下文压缩完成 ────</string>
     <string name="chat_compaction_divider_failed">──── 上下文压缩跳过 ────</string>
