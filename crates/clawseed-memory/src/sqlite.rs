@@ -3478,6 +3478,147 @@ mod tests {
         assert_eq!(version, 4);
     }
 
+    #[tokio::test]
+    async fn schema_migration_replaces_legacy_fts_and_triggers() {
+        // The v3 fixture above only creates `memories`, so it never exercises
+        // the DROP TRIGGER / DROP TABLE half of the migration. This one builds
+        // the real pre-keywords shape: a two-column external-content FTS table
+        // plus the three triggers that fed it.
+        let tmp = TempDir::new().unwrap();
+        let db_dir = tmp.path().join("memory");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        {
+            let conn = Connection::open(db_dir.join("brain.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE memories (
+                    id TEXT PRIMARY KEY,
+                    key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'core',
+                    embedding BLOB,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    session_id TEXT,
+                    namespace TEXT NOT NULL DEFAULT 'default',
+                    importance REAL DEFAULT 0.5,
+                    superseded_by TEXT,
+                    embedding_content_hash TEXT DEFAULT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'owner',
+                    source_status TEXT NOT NULL DEFAULT 'unlinked',
+                    UNIQUE(user_id, namespace, key)
+                 );
+                 CREATE VIRTUAL TABLE memories_fts USING fts5(
+                     key, content, content=memories, content_rowid=rowid
+                 );
+                 CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+                     INSERT INTO memories_fts(rowid, key, content)
+                     VALUES (new.rowid, new.key, new.content);
+                 END;
+                 CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+                     INSERT INTO memories_fts(memories_fts, rowid, key, content)
+                     VALUES ('delete', old.rowid, old.key, old.content);
+                 END;
+                 CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+                     INSERT INTO memories_fts(memories_fts, rowid, key, content)
+                     VALUES ('delete', old.rowid, old.key, old.content);
+                     INSERT INTO memories_fts(rowid, key, content)
+                     VALUES (new.rowid, new.key, new.content);
+                 END;
+                 INSERT INTO memories (id, key, content, category, created_at, updated_at, namespace, user_id)
+                 VALUES ('id1', 'legacy', '旧记忆内容', 'core', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 'default', 'owner'),
+                        ('id2', 'second', 'another legacy row', 'core', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 'default', 'owner');
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+            // The legacy triggers really did populate the old index.
+            let legacy_fts: i64 = conn
+                .query_row("SELECT count(*) FROM memories_fts", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(legacy_fts, 2);
+        }
+
+        let mem = SqliteMemory::new(tmp.path()).unwrap();
+        for key in ["legacy", "second"] {
+            let entry = mem.get(key).await.unwrap().unwrap();
+            assert!(entry.keywords.is_empty(), "{key} should default to []");
+        }
+        assert_eq!(
+            mem.get("legacy").await.unwrap().unwrap().content,
+            "旧记忆内容"
+        );
+
+        // The rebuilt three-column index still finds migrated rows by content.
+        let results = mem
+            .recall("another", 5, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].key, "second");
+
+        // New writes must reach the keywords column, which the old two-column
+        // index and its triggers could not carry.
+        mem.store_with_keywords(
+            "fresh",
+            "brand new content",
+            MemoryCategory::Core,
+            None,
+            None,
+            None,
+            &["迁移关键词".into()],
+        )
+        .await
+        .unwrap();
+        let hits = mem
+            .recall("迁移关键词", 5, None, None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            hits.iter().any(|e| e.key == "fresh"),
+            "keywords must be searchable after migration, got {hits:?}"
+        );
+
+        // The triggers themselves must have been replaced, not left behind.
+        for trigger in ["memories_ai", "memories_ad", "memories_au"] {
+            let sql: String = mem
+                .connection()
+                .lock()
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                    [trigger],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                sql.contains("keywords"),
+                "{trigger} was not rebuilt for the keywords column: {sql}"
+            );
+        }
+
+        // An UPDATE on a migrated row must re-index through the new au trigger.
+        mem.connection()
+            .lock()
+            .execute(
+                "UPDATE memories SET content = 'rewritten legacy text' WHERE key = 'legacy'",
+                [],
+            )
+            .unwrap();
+        let after = mem
+            .recall("rewritten", 5, None, None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            after.iter().any(|e| e.key == "legacy"),
+            "update trigger must re-index migrated rows, got {after:?}"
+        );
+
+        let version: i64 = mem
+            .connection()
+            .lock()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+    }
+
     // ── §4.1 Concurrent write contention tests ──────────────
 
     #[tokio::test]

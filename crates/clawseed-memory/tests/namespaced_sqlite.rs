@@ -257,6 +257,23 @@ fn migrates_v1_database_without_losing_rows_or_fts() {
                  created_at TEXT NOT NULL,
                  updated_at TEXT NOT NULL
              );
+             CREATE VIRTUAL TABLE memories_fts USING fts5(
+                     key, content, content=memories, content_rowid=rowid
+                 );
+                 CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+                     INSERT INTO memories_fts(rowid, key, content)
+                     VALUES (new.rowid, new.key, new.content);
+                 END;
+                 CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+                     INSERT INTO memories_fts(memories_fts, rowid, key, content)
+                     VALUES ('delete', old.rowid, old.key, old.content);
+                 END;
+                 CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+                     INSERT INTO memories_fts(memories_fts, rowid, key, content)
+                     VALUES ('delete', old.rowid, old.key, old.content);
+                     INSERT INTO memories_fts(rowid, key, content)
+                     VALUES (new.rowid, new.key, new.content);
+                 END;
              INSERT INTO memories VALUES
                  ('id-1', 'alpha', 'Rust migration fixture', 'core', NULL,
                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
@@ -306,6 +323,17 @@ fn migrates_v1_database_without_losing_rows_or_fts() {
     assert!(schema.contains("UNIQUE(user_id, namespace, key)"));
     assert!(schema.contains("namespace              TEXT NOT NULL"));
     assert!(schema.contains("keywords               TEXT NOT NULL DEFAULT '[]'"));
+
+    // The fixture now starts from the real pre-keywords FTS and triggers, so
+    // fts_count above proves the rebuild rather than a first-time creation.
+    let trigger_sql: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memories_ai'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(trigger_sql.contains("keywords"));
 }
 
 #[tokio::test]
