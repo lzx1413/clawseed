@@ -17,7 +17,11 @@ pub const MAX_KEYWORDS: usize = 12;
 /// Maximum character length of one keyword.
 pub const MAX_KEYWORD_CHARS: usize = 24;
 
-/// Whether a string contains CJK ideographs, kana, or Hangul.
+/// Whether a string contains CJK ideographs or kana.
+///
+/// Hangul is deliberately not matched: cross-language retrieval is out of
+/// scope, so Korean text takes the Latin whole-word path instead of the
+/// substring path.
 pub fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(

@@ -30,14 +30,6 @@ impl MemoryRecallTool {
             min_relevance_score: DEFAULT_MIN_RELEVANCE_SCORE,
         }
     }
-
-    /// Override the minimum lexical coverage required for a result.
-    pub fn with_min_relevance_score(memory: Arc<dyn Memory>, min_relevance_score: f64) -> Self {
-        Self {
-            memory,
-            min_relevance_score,
-        }
-    }
 }
 
 #[async_trait]

@@ -53,7 +53,7 @@ impl Tool for MemoryUpdateTool {
                 "keywords": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional replacement keywords (2-8 short words a later search would use). Omit to keep the stored keywords."
+                    "description": "Optional replacement keywords (2-8 short words a later search would use). Omit the field or pass an empty array to keep the stored keywords; clearing keywords is not supported."
                 }
             },
             "required": ["key", "content"]
@@ -143,7 +143,9 @@ impl Tool for MemoryUpdateTool {
             })
             .unwrap_or_default();
         // Without new keywords the stored ones are kept: the backend preserves
-        // them when the caller does not supply a replacement.
+        // them when the caller does not supply a replacement. An empty array is
+        // treated the same as an omitted field, so there is no way to clear
+        // keywords through this tool.
         let stored = if keywords.is_empty() {
             self.memory
                 .store_with_metadata(
