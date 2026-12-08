@@ -1492,8 +1492,19 @@ impl Memory for SqliteMemory {
             let mut keyword_candidates: std::collections::HashMap<String, (f32, f32)> =
                 std::collections::HashMap::new();
             if effective_mode != SearchMode::Embedding {
+                // With a relevance floor the SQL ordering (bm25 / updated_at)
+                // does not match the coverage score used for gating, so the cap
+                // must be looser than the candidate pool. It still has to be
+                // bounded: the CJK pass is a LIKE '%term%' scan no index can
+                // serve, so an unbounded LIMIT reads every matching row in the
+                // table on every recall. 8x the pool leaves room for coverage
+                // scoring to reorder without letting a common term drag the
+                // whole table into memory. Trade-off: CJK matches are capped by
+                // recency, so a very old matching row can be missed. An early
+                // break is not an option -- SQL order is not coverage order, so
+                // it would truncate before the reordering done below.
                 let row_limit = if minimum.is_some() {
-                    -1
+                    candidate_limit.saturating_mul(8)
                 } else {
                     candidate_limit
                 };
@@ -3356,6 +3367,46 @@ mod tests {
             "an equal-coverage Latin hit with a real BM25 rank must survive \
              truncation, got {}",
             results[1].key
+        );
+    }
+
+    #[tokio::test]
+    async fn threshold_scan_keeps_full_coverage_among_many_partial_hits() {
+        // The threshold path caps SQL rows at 8x the candidate pool. A common
+        // term matching far more rows than that cap must still surface the
+        // fully covering memory rather than losing it to the truncation.
+        let (_tmp, mem) = temp_sqlite();
+        for i in 0..60 {
+            mem.store(
+                &format!("partial_{i:02}"),
+                &format!("sqlite note {i}"),
+                MemoryCategory::Core,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        mem.store("zzz_full", "sqlite database", MemoryCategory::Core, None)
+            .await
+            .unwrap();
+        let results = mem
+            .recall_scoped(MemoryQuery {
+                query: "sqlite database",
+                scope: MemoryScope::default(),
+                category: None,
+                since: None,
+                until: None,
+                limit: 2,
+                min_relevance_score: Some(0.9),
+                search_mode: Some(SearchMode::Bm25),
+                exclude_ids: &[],
+                exclude_keys: &[],
+            })
+            .await
+            .unwrap();
+        assert!(
+            results.iter().any(|e| e.key == "zzz_full"),
+            "full-coverage memory must survive the bounded scan, got {results:?}"
         );
     }
 
