@@ -621,12 +621,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             result
                 .onSuccess { models ->
                     val normalized = models.map(String::trim).filter(String::isNotBlank).distinct()
-                    _uiState.value = _uiState.value.copy(
+                    // The OpenCode preset uses a single Model dropdown: make every
+                    // discovered model selectable instead of showing the separate
+                    // multi-select "pick models" dialog as well.
+                    val current = _uiState.value
+                    val autoSelectAll = current.channelId == OPENCODE_GO_PROVIDER_ID
+                    val selectedModel = if (autoSelectAll) {
+                        current.selectedModel.ifBlank { normalized.firstOrNull().orEmpty() }
+                    } else {
+                        current.selectedModel
+                    }
+                    _uiState.value = current.copy(
                         isFetchingModels = false,
                         discoveredModels = normalized,
+                        availableModels = if (autoSelectAll) normalized else current.availableModels,
+                        selectedModel = selectedModel,
                         connectionOk = true,
                     )
-
                 }
                 .onFailure { e ->
                     _uiState.value = _uiState.value.copy(

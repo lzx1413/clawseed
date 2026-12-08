@@ -1170,7 +1170,7 @@ private fun ProviderFormEditor(
                 }
             }
 
-            if (state.discoveredModels.isNotEmpty()) {
+            if (state.discoveredModels.isNotEmpty() && state.channelId != OPENCODE_GO_PROVIDER_ID) {
                 var pickModels by remember(state.channelId, state.discoveredModels) { mutableStateOf(true) }
                 ClawSeedOutlinedButton(onClick = { pickModels = true }) { Text(stringResource(R.string.channel_models)) }
                 if (pickModels) AlertDialog(onDismissRequest = { pickModels = false }, title = { Text(stringResource(R.string.channel_models)) },
