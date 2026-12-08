@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.1 — 2026-12-08
+
+### Runtime and tools
+
+- `brain.db` keeps `PRAGMA user_version = 3` while adding the keyword-bearing memory schema, so a 2.4.0 build can still open a database created by 2.4.1 after a downgrade. The `keywords` shape is detected from the table columns instead of the version pragma.
+- Memory recall now gates results on lexical evidence: queries are segmented with jieba, filler words are ignored, coverage is scored over key/content/keywords, and an empty match no longer falls back to listing every stored memory. Model-provided keywords are persisted and searchable.
+- Idle summaries are routed into Core or Daily by importance; threshold candidate scans are bounded; auto-save no longer fails silently on reasoning models.
+- Added OpenCode and OpenCode Go providers with session and agent headers, known-provider inference from `base_url`, and a corrected model catalog URL.
+- Bumped the Rust workspace and embedded SDK version to 0.7.1.
+
+### Android
+
+- Removed the duplicate model picker for OpenCode Go.
+- The update dialog shows release notes and allows skipping a specific version.
+- Custom HTTP model channels can use cleartext traffic.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and workspace tests pass.
+- The Android app builds as versionCode 24 / versionName 2.4.1, and its unit tests pass.
+
 ## 2.4.0 — 2026-12-05
 
 ### Android
