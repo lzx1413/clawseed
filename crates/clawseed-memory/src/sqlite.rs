@@ -1486,8 +1486,10 @@ impl Memory for SqliteMemory {
 
             let lexical_query = super::relevance::LexicalQuery::new(&query_text);
             let mut lexical_scores = std::collections::HashMap::new();
-            // Best rank per id: the FTS and substring stages can hit the same row.
-            let mut keyword_candidates: std::collections::HashMap<String, f32> =
+            // Per id: (term coverage, best BM25). Coverage is the only ranking
+            // dimension. BM25 and coverage are not comparable, so a row hit by
+            // both stages must not take the max of the two; BM25 only breaks ties.
+            let mut keyword_candidates: std::collections::HashMap<String, (f32, f32)> =
                 std::collections::HashMap::new();
             if effective_mode != SearchMode::Embedding {
                 let row_limit = if minimum.is_some() {
@@ -1495,11 +1497,14 @@ impl Memory for SqliteMemory {
                 } else {
                     candidate_limit
                 };
-                let mut consider = |id: String, rank: f32, score: f64| {
+                let mut consider = |id: String, bm25: f32, score: f64| {
                     lexical_scores.insert(id.clone(), score);
                     if minimum.is_none_or(|minimum| score > 0.0 && score >= minimum) {
-                        let best = keyword_candidates.entry(id).or_insert(rank);
-                        *best = (*best).max(rank);
+                        #[allow(clippy::cast_possible_truncation)]
+                        let coverage = score as f32;
+                        let best = keyword_candidates.entry(id).or_insert((coverage, bm25));
+                        best.0 = best.0.max(coverage);
+                        best.1 = best.1.max(bm25);
                     }
                 };
 
@@ -1557,9 +1562,9 @@ impl Memory for SqliteMemory {
                         },
                     )?;
                     for row in rows {
-                        let (id, rank, key, content, keywords) = row?;
+                        let (id, bm25, key, content, keywords) = row?;
                         let score = lexical_query.score(&key, &content, &keywords);
-                        consider(id, rank, score);
+                        consider(id, bm25, score);
                     }
                 }
 
@@ -1634,21 +1639,35 @@ impl Memory for SqliteMemory {
                     for row in rows {
                         let (id, key, content, keywords) = row?;
                         let score = lexical_query.score(&key, &content, &keywords);
-                        #[allow(clippy::cast_possible_truncation)]
-                        let rank = score as f32;
-                        consider(id, rank, score);
+                        // A substring hit has no BM25; coverage ranks it alone.
+                        consider(id, 0.0, score);
                     }
                 }
             }
-            let mut keyword_results: Vec<(String, f32)> = keyword_candidates.into_iter().collect();
-            keyword_results.sort_by(|left, right| {
+            // Rank by coverage alone so a Latin-only hit stays comparable with a
+            // Chinese-only hit; BM25 breaks ties, then the id keeps it stable.
+            let mut ranked: Vec<(String, f32, f32)> = keyword_candidates
+                .into_iter()
+                .map(|(id, (coverage, bm25))| (id, coverage, bm25))
+                .collect();
+            ranked.sort_by(|left, right| {
                 right
                     .1
                     .partial_cmp(&left.1)
                     .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        right
+                            .2
+                            .partial_cmp(&left.2)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
                     .then_with(|| left.0.cmp(&right.0))
             });
-            keyword_results.truncate(limit.saturating_mul(2));
+            ranked.truncate(limit.saturating_mul(2));
+            let keyword_results: Vec<(String, f32)> = ranked
+                .into_iter()
+                .map(|(id, coverage, _)| (id, coverage))
+                .collect();
 
             let vector_results = if effective_mode == SearchMode::Bm25 {
                 Vec::new()
@@ -3271,6 +3290,73 @@ mod tests {
             .await
             .unwrap();
         assert!(results.is_empty(), "unexpected hits: {results:?}");
+    }
+
+    #[tokio::test]
+    async fn mixed_script_query_ranks_by_coverage_and_keeps_latin_hits() {
+        // A query mixing a Latin term with a CJK term. The Latin term is
+        // deliberately high document-frequency so its BM25 rank collapses
+        // towards zero, which is where comparing BM25 against CJK coverage
+        // used to decide wrongly.
+        let (_tmp, mem) = temp_sqlite();
+        mem.store(
+            "aaa_full",
+            "SQLite database 配置",
+            MemoryCategory::Core,
+            None,
+        )
+        .await
+        .unwrap();
+        // FTS-only hits: coverage 1/3, BM25 rank ~1e-6.
+        for i in 0..20 {
+            mem.store(
+                &format!("latin_{i:02}"),
+                &format!("sqlite mention {i}"),
+                MemoryCategory::Core,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        // CJK-only hits: coverage 1/3, no BM25 rank at all.
+        for i in 0..5 {
+            mem.store(
+                &format!("cjk_{i}"),
+                &format!("配置{i}"),
+                MemoryCategory::Core,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        // limit=2 truncates the candidate pool to 4. Both partial groups share
+        // coverage 1/3, so the BM25 tie-break must keep the measurable Latin
+        // hits ahead of the zero-rank CJK ones; ranking by raw BM25 instead
+        // evicted every Latin hit in favour of CJK rows of equal coverage.
+        let results = mem
+            .recall_scoped(MemoryQuery {
+                query: "sqlite 配置",
+                scope: MemoryScope::default(),
+                category: None,
+                since: None,
+                until: None,
+                limit: 2,
+                min_relevance_score: Some(0.3),
+                search_mode: Some(SearchMode::Bm25),
+                exclude_ids: &[],
+                exclude_keys: &[],
+            })
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].key, "aaa_full");
+        assert_eq!(results[0].score, Some(1.0));
+        assert!(
+            results[1].key.starts_with("latin_"),
+            "an equal-coverage Latin hit with a real BM25 rank must survive \
+             truncation, got {}",
+            results[1].key
+        );
     }
 
     #[tokio::test]
