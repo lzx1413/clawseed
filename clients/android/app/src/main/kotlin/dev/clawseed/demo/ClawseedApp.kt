@@ -1,7 +1,15 @@
 package dev.clawseed.demo
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.PermanentNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -10,9 +18,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.rememberNavController
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.scheduled.ScheduledTask
+import dev.clawseed.demo.ui.components.LocalTwoPaneLayout
 import dev.clawseed.demo.ui.drawer.SessionDrawer
 import dev.clawseed.demo.ui.navigation.ClawseedNavHost
 import dev.clawseed.demo.ui.navigation.Routes
@@ -23,7 +35,7 @@ import androidx.core.content.ContextCompat
 
 @Composable
 fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.runtime.MutableState<String?> = remember { mutableStateOf(null) }) {
-    val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
     var currentSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -80,9 +92,19 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
         ContextCompat.startForegroundService(context, intent)
     }
 
-    androidx.compose.material3.ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Only tablets in landscape get a persistent side pane; portrait and
+        // narrow windows (phone, split-screen) keep the modal drawer so the
+        // chat canvas is never squeezed.
+        val configuration = LocalConfiguration.current
+        val permanentDrawer = configuration.smallestScreenWidthDp >= 600 &&
+            configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            maxWidth >= 720.dp
+        LaunchedEffect(permanentDrawer) {
+            if (permanentDrawer) drawerState.close()
+        }
+
+        val drawerContent: @Composable () -> Unit = {
             SessionDrawer(
                 currentSessionId = currentSessionId,
                 onSelectSession = { sessionId -> switchSession(sessionId) },
@@ -107,40 +129,60 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.MEMORY_MANAGEMENT)
                 },
-                isDrawerOpen = drawerState.isOpen,
+                isDrawerOpen = permanentDrawer || drawerState.isOpen,
+                permanent = permanentDrawer,
                 refreshKey = refreshKey,
             )
-        },
-    ) {
-        ClawseedNavHost(
-            navController = navController,
-            onToggleDrawer = { scope.launch { drawerState.open() } },
-            onNewSession = { persona ->
-                switchSession(null, persona, true)
-            },
-            defaultPersonaName = defaultPersonaName,
-            currentSessionId = currentSessionId,
-            onSessionIdChanged = { id ->
-                if (hasPendingNewSessionPersona && id != null) {
-                    return@ClawseedNavHost
-                }
-                currentSessionId = id
-                refreshKey++
-                scope.launch { localStore.setActiveSessionId(id) }
-            },
-            onSessionEstablished = {
-                refreshKey++
-            },
-            sessionVersion = sessionVersion,
-            newSessionPersona = pendingNewSessionPersona,
-            hasNewSessionPersona = hasPendingNewSessionPersona,
-            onNewSessionPersonaConsumed = {
-                pendingNewSessionPersona = null
-                hasPendingNewSessionPersona = false
-            },
-            localStore = localStore,
-            onRunTask = { task -> onRunTask(task) },
-            onOpenTaskSession = { sessionId -> switchSession(sessionId) },
-        )
+        }
+
+        val mainContent: @Composable () -> Unit = {
+            // Page-level app bars need to know they render in the detail pane.
+            CompositionLocalProvider(LocalTwoPaneLayout provides permanentDrawer) {
+                ClawseedNavHost(
+                    navController = navController,
+                    onToggleDrawer = { scope.launch { drawerState.open() } },
+                    showDrawerToggle = !permanentDrawer,
+                    onNewSession = { persona ->
+                        switchSession(null, persona, true)
+                    },
+                    defaultPersonaName = defaultPersonaName,
+                    currentSessionId = currentSessionId,
+                    onSessionIdChanged = { id ->
+                        if (hasPendingNewSessionPersona && id != null) {
+                            return@ClawseedNavHost
+                        }
+                        currentSessionId = id
+                        refreshKey++
+                        scope.launch { localStore.setActiveSessionId(id) }
+                    },
+                    onSessionEstablished = {
+                        refreshKey++
+                    },
+                    sessionVersion = sessionVersion,
+                    newSessionPersona = pendingNewSessionPersona,
+                    hasNewSessionPersona = hasPendingNewSessionPersona,
+                    onNewSessionPersonaConsumed = {
+                        pendingNewSessionPersona = null
+                        hasPendingNewSessionPersona = false
+                    },
+                    localStore = localStore,
+                    onRunTask = { task -> onRunTask(task) },
+                    onOpenTaskSession = { sessionId -> switchSession(sessionId) },
+                )
+            }
+        }
+
+        if (permanentDrawer) {
+            PermanentNavigationDrawer(
+                drawerContent = drawerContent,
+                content = mainContent,
+            )
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = drawerContent,
+                content = mainContent,
+            )
+        }
     }
 }

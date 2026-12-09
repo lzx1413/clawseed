@@ -111,6 +111,7 @@ import dev.clawseed.demo.ui.persona.PersonaDot
 @Composable
 fun ChatScreen(
     onToggleDrawer: () -> Unit,
+    showDrawerToggle: Boolean = true,
     onNewSession: (String?) -> Unit = {},
     defaultPersonaName: String? = null,
     sessionId: String? = null,
@@ -577,6 +578,18 @@ fun ChatScreen(
                     )
                 }
             }
+            val personaAction: @Composable () -> Unit = {
+                uiState.currentPersona?.takeIf { it.isNotEmpty() }?.let { personaName ->
+                    val visual = uiState.personaVisuals[personaName]
+                    ClawSeedFloatingIconButton(
+                        onClick = { onOpenPersona(personaName) },
+                        contentDescription = personaName,
+                    ) {
+                        PersonaDot(personaName, Modifier.size(32.dp), showInitial = true,
+                            avatar = visual?.avatar, color = visual?.color)
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -585,10 +598,16 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                    ClawSeedFloatingIconButton(
-                        onClick = { dismissInput(); onToggleDrawer() },
-                        contentDescription = stringResource(R.string.chat_menu),
-                    ) { Icon(Icons.Default.Menu, null) }
+                    if (showDrawerToggle) {
+                        ClawSeedFloatingIconButton(
+                            onClick = { dismissInput(); onToggleDrawer() },
+                            contentDescription = stringResource(R.string.chat_menu),
+                        ) { Icon(Icons.Default.Menu, null) }
+                    } else {
+                        // Two-pane mode: mirror the add button on the right so
+                        // the title pill stays centred between them.
+                        personaAction()
+                    }
                     ClawSeedFloatingSurface(
                         Modifier
                             .weight(1f)
@@ -605,15 +624,8 @@ fun ChatScreen(
                             )
                         }
                     }
-                    uiState.currentPersona?.takeIf { it.isNotEmpty() }?.let { personaName ->
-                        val visual = uiState.personaVisuals[personaName]
-                        ClawSeedFloatingIconButton(
-                            onClick = { onOpenPersona(personaName) },
-                            contentDescription = personaName,
-                        ) {
-                            PersonaDot(personaName, Modifier.size(32.dp), showInitial = true,
-                                avatar = visual?.avatar, color = visual?.color)
-                        }
+                    if (showDrawerToggle) {
+                        personaAction()
                     }
                     ClawSeedAddAction(
                         onClick = { dismissInput(); showPersonaSheet = true },

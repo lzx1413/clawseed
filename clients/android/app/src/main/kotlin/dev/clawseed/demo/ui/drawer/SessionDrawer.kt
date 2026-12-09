@@ -8,19 +8,30 @@ import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,6 +48,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -44,12 +56,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.Surface
 import dev.clawseed.demo.ui.components.ClawSeedNavigationRow
 import dev.clawseed.demo.ui.components.GlassContainer
 import dev.clawseed.demo.ui.components.GlassLevel
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +82,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.persona.PersonaDot
@@ -92,6 +109,7 @@ fun SessionDrawer(
     onPersonas: () -> Unit = {},
     onMemoryManagement: () -> Unit = {},
     isDrawerOpen: Boolean = false,
+    permanent: Boolean = false,
     refreshKey: Int = 0,
     viewModel: SessionsViewModel = viewModel(),
 ) {
@@ -155,6 +173,18 @@ fun SessionDrawer(
     // Refresh session list every time drawer opens
     LaunchedEffect(isDrawerOpen, refreshKey) {
         if (isDrawerOpen) viewModel.loadSessions()
+    }
+
+    // A permanent drawer has no "open" event to refresh on, so reload when the
+    // app returns to the foreground instead.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(permanent, lifecycleOwner) {
+        if (!permanent) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.loadSessions()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     deletionRequest?.let { request ->
@@ -237,8 +267,14 @@ fun SessionDrawer(
         )
     }
 
-    ModalDrawerSheet {
-        Column(modifier = Modifier.fillMaxWidth().imePadding()) {
+    DrawerSheetContainer(permanent) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // A persistent pane should not shrink when the IME opens in the
+                // adjacent chat pane; only the modal drawer follows the keyboard.
+                .then(if (permanent) Modifier else Modifier.imePadding()),
+        ) {
             if (selectionMode) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.drawer_selected_count, selectedIds.size), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -430,6 +466,52 @@ fun SessionDrawer(
                 icon = { Icon(Icons.Default.Info, contentDescription = null) },
             )
         }
+    }
+}
+
+/**
+ * Hosts the session list either in a modal drawer sheet (phones and narrow
+ * windows) or a fixed-width permanent sheet (tablet two-pane layout).
+ */
+/** Width of the permanent side pane on tablets. */
+private val PermanentDrawerWidth = 340.dp
+
+/** Matches the modal drawer's corner radius so both modes look the same. */
+private val PermanentDrawerCornerRadius = 16.dp
+
+@Composable
+private fun DrawerSheetContainer(
+    permanent: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (permanent) {
+        // PermanentDrawerSheet forces a rectangular shape, so draw a rounded
+        // panel inset below the status bar and above the navigation bar. The
+        // outline doubles as the seam against the content pane.
+        Surface(
+            modifier = Modifier
+                .requiredWidth(PermanentDrawerWidth)
+                .fillMaxHeight()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.only(WindowInsetsSides.Vertical),
+                )
+                // The composer's surface sits 8dp above the navigation bar;
+                // match it so the pane and the input field end on the same line.
+                .padding(bottom = 8.dp),
+            shape = RoundedCornerShape(PermanentDrawerCornerRadius),
+            color = DrawerDefaults.standardContainerColor,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                content = content,
+            )
+        }
+    } else {
+        ModalDrawerSheet { content() }
     }
 }
 

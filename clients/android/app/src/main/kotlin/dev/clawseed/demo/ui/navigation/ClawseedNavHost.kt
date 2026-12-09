@@ -42,6 +42,7 @@ object Routes {
 fun ClawseedNavHost(
     navController: NavHostController,
     onToggleDrawer: () -> Unit,
+    showDrawerToggle: Boolean = true,
     onNewSession: (String?) -> Unit = {},
     defaultPersonaName: String? = null,
     currentSessionId: String? = null,
@@ -62,6 +63,7 @@ fun ClawseedNavHost(
         composable(Routes.CHAT) {
             ChatScreen(
                 onToggleDrawer = onToggleDrawer,
+                showDrawerToggle = showDrawerToggle,
                 onNewSession = onNewSession,
                 defaultPersonaName = defaultPersonaName,
                 sessionId = currentSessionId,
