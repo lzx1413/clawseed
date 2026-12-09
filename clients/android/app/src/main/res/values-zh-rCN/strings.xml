@@ -487,6 +487,12 @@
     <string name="settings_proot_runtime_title">Linux 运行环境</string>
     <string name="settings_linux_runtime_backend">首选后端</string>
     <string name="settings_proot_runtime_desc">离线安装 Linux、Node.js 和 Python，用于脚本及命令行工具。</string>
+    <string name="first_run_runtime_title">安装 Linux 运行环境</string>
+    <string name="first_run_runtime_desc">Linux 运行环境用于在本机执行 shell 命令、Python / Node.js 脚本和命令行工具。安装包较大，建议在 Wi-Fi 下进行。你也可以先跳过，之后在「设置 → 开发者选项 → Linux 运行环境」中安装。</string>
+    <string name="first_run_runtime_install">下载并安装</string>
+    <string name="first_run_runtime_later">稍后</string>
+    <string name="first_run_runtime_error">安装失败：%1$s</string>
+    <string name="first_run_runtime_progress">%1$s / %2$s</string>
     <string name="settings_proot_runtime_status">状态</string>
     <string name="settings_proot_runtime_not_installed">未安装</string>
     <string name="settings_proot_runtime_ready">已就绪</string>

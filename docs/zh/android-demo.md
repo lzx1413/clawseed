@@ -361,6 +361,12 @@ session_persistence = true
 session_ttl_hours = 0
 require_pairing = false
 
+# 新安装默认启用所有已注册的内置工具：不设白名单，也不设黑名单。
+# 已有配置文件不会被改写，用户手动关闭的工具在升级后保持不变。
+[agent]
+allowed_tools = []
+denied_tools = []
+
 [memory]
 merge_strategy = "rrf"
 defer_embedding = true
@@ -381,6 +387,15 @@ allowed_domains = ["*"]
 enabled = true
 provider = "bing"
 ```
+
+### 首次启动
+
+全新安装启动时，所有内置工具默认启用（即上面的空 `[agent]` 白/黑名单），并会提示安装一次 Linux 运行环境：
+
+- 仅全新安装会提示：通过比较 `PackageInfo.firstInstallTime` 与 `lastUpdateTime` 判断，升级安装不会弹窗。
+- 没有安装来源（APK 内置 `clawseed-runtime` 资源或配置了 `prootRuntimeManifestUrl`）或运行环境已经是 `READY` 时跳过弹窗。
+- 点「下载并安装」会调用 `ProotRuntimeManager.ensureReady()`，在弹窗内显示阶段和字节进度；点「稍后」则不再自动提示。两种选择都会写入 `runtime_prompt_shown` DataStore 标记，该标记不进入配置备份。
+- 安装与网关并行进行，不阻塞聊天，也不需要重启网关：`linux_exec` 每次调用都会解析 `active.json`。跳过后仍可在「设置 → 开发者选项 → Linux 运行环境」中手动安装。
 
 ### 就绪检测
 

@@ -269,12 +269,27 @@ class LocalStore(private val context: Context) {
         }
     }
 
+    // --- First-run Linux runtime prompt (one-shot, fresh installs only) ---
+    private val KEY_RUNTIME_PROMPT_SHOWN = booleanPreferencesKey("runtime_prompt_shown")
+
+    val runtimePromptShown: Flow<Boolean> = store.data.map { it[KEY_RUNTIME_PROMPT_SHOWN] ?: false }
+
+    suspend fun setRuntimePromptShown(shown: Boolean) {
+        store.edit { prefs ->
+            if (shown) prefs[KEY_RUNTIME_PROMPT_SHOWN] = true
+            else prefs.remove(KEY_RUNTIME_PROMPT_SHOWN)
+        }
+    }
+
     // --- Export/import all preferences (for data transfer) ---
 
-    /** Exports all preference keys with type information for round-trip fidelity. */
+    /** Exports all preference keys with type information for round-trip fidelity.
+     *  The first-run prompt marker stays device-local: restoring a backup on a
+     *  fresh install should still offer to install the Linux runtime. */
     suspend fun exportAllPreferences(): Map<String, Map<String, Any?>> {
         val prefs = store.data.first()
-        return prefs.asMap().map { (key, value) ->
+        val deviceLocal = setOf(KEY_RUNTIME_PROMPT_SHOWN.name)
+        return prefs.asMap().filterKeys { it.name !in deviceLocal }.map { (key, value) ->
             key.name to mapOf(
                 "type" to when (value) {
                     is String -> "string"

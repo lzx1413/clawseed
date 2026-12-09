@@ -41,6 +41,7 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.tomlj:tomlj:1.1.1")
 }
 
 publishing {

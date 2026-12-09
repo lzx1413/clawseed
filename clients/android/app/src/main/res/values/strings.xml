@@ -487,6 +487,12 @@
     <string name="settings_proot_runtime_title">Linux Runtime</string>
     <string name="settings_linux_runtime_backend">Preferred backend</string>
     <string name="settings_proot_runtime_desc">Install Linux, Node.js and Python for scripts and command-line tools, including offline setup.</string>
+    <string name="first_run_runtime_title">Set up the Linux runtime</string>
+    <string name="first_run_runtime_desc">The Linux runtime lets ClawSeed run shell commands, Python and Node.js scripts, and command-line tools on this device. It is a large download, so Wi-Fi is recommended. You can skip this and install it later in Settings → Developer options → Linux runtime.</string>
+    <string name="first_run_runtime_install">Download and install</string>
+    <string name="first_run_runtime_later">Later</string>
+    <string name="first_run_runtime_error">Installation failed: %1$s</string>
+    <string name="first_run_runtime_progress">%1$s / %2$s</string>
     <string name="settings_proot_runtime_status">Status</string>
     <string name="settings_proot_runtime_not_installed">Not installed</string>
     <string name="settings_proot_runtime_ready">Ready</string>

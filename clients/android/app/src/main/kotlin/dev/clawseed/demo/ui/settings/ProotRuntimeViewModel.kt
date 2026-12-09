@@ -22,6 +22,8 @@ data class ProotRuntimeUiState(
     val progress: ProotRuntimeProgress? = null,
     val isBusy: Boolean = false,
     val manifestConfigured: Boolean = false,
+    /** True once the first filesystem status read has completed. */
+    val statusLoaded: Boolean = false,
 )
 
 class ProotRuntimeViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,7 +53,7 @@ class ProotRuntimeViewModel(application: Application) : AndroidViewModel(applica
         if (_uiState.value.isBusy) return
         viewModelScope.launch {
             val status = withContext(Dispatchers.IO) { manager.status() }
-            _uiState.update { it.copy(status = status) }
+            _uiState.update { it.copy(status = status, statusLoaded = true) }
         }
     }
 
@@ -62,7 +64,7 @@ class ProotRuntimeViewModel(application: Application) : AndroidViewModel(applica
             val status = manager.ensureReady { progress ->
                 _uiState.update { it.copy(progress = progress) }
             }
-            _uiState.update { it.copy(status = status, progress = null, isBusy = false) }
+            _uiState.update { it.copy(status = status, progress = null, isBusy = false, statusLoaded = true) }
         }
     }
 
@@ -73,7 +75,7 @@ class ProotRuntimeViewModel(application: Application) : AndroidViewModel(applica
             try {
                 withContext(Dispatchers.IO) { check(manager.clearInstalled()) { "Could not remove Linux runtime" } }
                 val status = withContext(Dispatchers.IO) { manager.status() }
-                _uiState.update { it.copy(status = status) }
+                _uiState.update { it.copy(status = status, statusLoaded = true) }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 _uiState.update { it.copy(status = it.status.copy(error = error.message)) }
@@ -97,7 +99,7 @@ class ProotRuntimeViewModel(application: Application) : AndroidViewModel(applica
             _uiState.update { it.copy(isBusy = true, progress = ProotRuntimeProgress(phase)) }
             try {
                 val status = action()
-                _uiState.update { it.copy(status = status) }
+                _uiState.update { it.copy(status = status, statusLoaded = true) }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 _uiState.update { it.copy(status = it.status.copy(error = error.message)) }

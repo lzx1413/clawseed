@@ -370,6 +370,12 @@ session_persistence = true
 session_ttl_hours = 0
 require_pairing = false
 
+# Fresh installs enable every registered built-in tool: no allow list, no deny
+# list. Existing configs are never rewritten, so user choices survive upgrades.
+[agent]
+allowed_tools = []
+denied_tools = []
+
 [memory]
 merge_strategy = "rrf"
 defer_embedding = true
@@ -390,6 +396,15 @@ allowed_domains = ["*"]
 enabled = true
 provider = "bing"
 ```
+
+### First-Run Setup
+
+A clean install starts with every built-in tool enabled (the empty `[agent]` allow/deny lists above) and offers to install the Linux runtime once:
+
+- Only clean installs prompt: the gate compares `PackageInfo.firstInstallTime` with `lastUpdateTime`, so an upgraded install never shows the dialog.
+- The dialog is skipped when the build has no install source (bundled `clawseed-runtime` assets or `prootRuntimeManifestUrl`) or the runtime is already `READY`.
+- **Download and install** calls `ProotRuntimeManager.ensureReady()` and shows the phase plus byte progress in the dialog; **Later** dismisses the prompt for good. Either choice records the `runtime_prompt_shown` DataStore flag, which is excluded from configuration backups.
+- Installing runs beside the gateway: chat is not blocked and no gateway restart is needed, because `linux_exec` resolves `active.json` on every call. A skipped install remains available under Settings → Developer options → Linux Runtime.
 
 ### Readiness Detection
 

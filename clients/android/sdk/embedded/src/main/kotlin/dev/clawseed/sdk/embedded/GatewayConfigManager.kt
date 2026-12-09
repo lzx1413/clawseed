@@ -336,13 +336,20 @@ min_retention_floor = 30
 backfill_on_startup = true""",
         )
 
-        private val INITIAL_CONFIG = """
+        internal val INITIAL_CONFIG = """
 workspace_dir = "{WORKSPACE_DIR}"
 
 [gateway]
 session_persistence = true
 session_ttl_hours = 0
 require_pairing = false
+
+# Fresh installs start with every registered built-in tool enabled: no allow
+# list and no deny list. Existing configs are never rewritten here, so a user
+# who disabled a tool through Settings keeps that choice across upgrades.
+[agent]
+allowed_tools = []
+denied_tools = []
 
 [memory]
 merge_strategy = "rrf"

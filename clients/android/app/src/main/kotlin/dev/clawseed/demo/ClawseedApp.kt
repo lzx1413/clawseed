@@ -28,6 +28,7 @@ import dev.clawseed.demo.ui.components.LocalTwoPaneLayout
 import dev.clawseed.demo.ui.drawer.SessionDrawer
 import dev.clawseed.demo.ui.navigation.ClawseedNavHost
 import dev.clawseed.demo.ui.navigation.Routes
+import dev.clawseed.demo.ui.onboarding.FirstRunRuntimePrompt
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
@@ -185,4 +186,8 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
             )
         }
     }
+
+    // Fresh installs get one chance to set up the Linux runtime before the
+    // command-line tools fail later in a conversation.
+    FirstRunRuntimePrompt(localStore)
 }
