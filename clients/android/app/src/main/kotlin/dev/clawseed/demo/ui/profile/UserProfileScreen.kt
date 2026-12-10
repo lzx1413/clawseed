@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -49,7 +48,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import androidx.compose.foundation.shape.CircleShape
+import dev.clawseed.demo.ui.components.ClawSeedBarIconButton
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.GlassContainer
+import dev.clawseed.demo.ui.components.GlassLevel
 import dev.clawseed.demo.ui.components.ClawSeedAddAction
 import dev.clawseed.demo.ui.components.ClawSeedFloatingIconButton
 import dev.clawseed.demo.ui.components.ClawSeedCheckbox
@@ -249,37 +252,49 @@ fun MemoryManagementScreen(
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.memory_management_title)) },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = if (batch) endBatch else onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.memory_management_title),
+                // The search field and tabs are a fixed header, so the title
+                // lives in the bar rather than scrolling with the list.
+                scrollOffsetPx = { Float.MAX_VALUE },
+                onBack = if (batch) endBatch else onBack,
                 actions = {
-                    ClawSeedIconButton(onClick = { settingsOpen = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.memory_settings_title))
+                    ClawSeedBarIconButton(
+                        onClick = { refresh() },
+                        contentDescription = stringResource(R.string.common_refresh),
+                        enabled = !uiState.isLoading && !uiState.isSaving,
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
                     }
-                    Box {
-                        ClawSeedIconButton(onClick = { topMenu = true }) {
-                            Icon(Icons.Default.MoreVert, stringResource(R.string.profile_more))
+                    if (!batch) {
+                        ClawSeedBarIconButton(
+                            onClick = { settingsOpen = true },
+                            contentDescription = stringResource(R.string.memory_settings_title),
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null)
                         }
-                        DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
-                            DropdownMenuItem(text = { Text(stringResource(R.string.common_refresh)) },
-                                enabled = !uiState.isLoading && !uiState.isSaving,
-                                onClick = { topMenu = false; refresh() })
-                            if (uiState.tab == KnowledgeTab.ABOUT_ME && uiState.items.isNotEmpty()) {
-                                DropdownMenuItem(text = { Text(stringResource(R.string.profile_manage)) },
-                                    enabled = !uiState.isSaving, onClick = { topMenu = false; batch = true })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.profile_clear),
-                                    color = MaterialTheme.colorScheme.error) }, enabled = !uiState.isSaving,
-                                    onClick = {
-                                        topMenu = false; deleteDescription = clearDescription
-                                        pendingDelete = viewModel::clear
-                                    })
+                    }
+                    // Batch actions only exist on About me with entries; the
+                    // overflow would otherwise hold a single item.
+                    if (!batch && uiState.tab == KnowledgeTab.ABOUT_ME && uiState.items.isNotEmpty()) {
+                        GlassContainer(level = GlassLevel.Chrome, shape = CircleShape) {
+                            Box {
+                                ClawSeedIconButton(
+                                    onClick = { topMenu = true },
+                                    contentDescription = stringResource(R.string.profile_more),
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = null)
+                                }
+                                DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.profile_manage)) },
+                                        enabled = !uiState.isSaving, onClick = { topMenu = false; batch = true })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.profile_clear),
+                                        color = MaterialTheme.colorScheme.error) }, enabled = !uiState.isSaving,
+                                        onClick = {
+                                            topMenu = false; deleteDescription = clearDescription
+                                            pendingDelete = viewModel::clear
+                                        })
+                                }
                             }
                         }
                     }

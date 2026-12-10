@@ -33,7 +33,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -57,7 +56,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import dev.clawseed.demo.ui.components.ClawSeedBarIconButton
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.ClawSeedPageTitle
+import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.ClawSeedGlassExposedDropdownMenu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -180,16 +182,14 @@ fun SettingsScreen(
         }
     }
     if (detail != null) {
+        val detailScroll = rememberScrollState()
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
             topBar = {
-                ClawSeedTopAppBar(
-                    title = { Text(stringResource(detail)) },
-                    navigationIcon = {
-                        ClawSeedIconButton(onClick = { goBack() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                        }
-                    },
+                ClawSeedPageBar(
+                    title = stringResource(detail),
+                    scrollOffsetPx = { detailScroll.pageScrollOffsetPx() },
+                    onBack = { goBack() },
                 )
             },
             bottomBar = {
@@ -210,9 +210,10 @@ fun SettingsScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
             Column(
-                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.fillMaxSize().padding(padding).verticalScroll(detailScroll).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                ClawSeedPageTitle(stringResource(detail), scrollOffsetPx = { detailScroll.pageScrollOffsetPx() })
                 when (detail) {
                     R.string.settings_llm_config -> {
                         if (!editingChannel) {
@@ -360,16 +361,16 @@ fun SettingsScreen(
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.settings_title),
+                scrollOffsetPx = { settingsListState.pageScrollOffsetPx() },
+                onBack = onBack,
                 actions = {
-                    ClawSeedIconButton(onClick = { viewModel.loadAll() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
+                    ClawSeedBarIconButton(
+                        onClick = { viewModel.loadAll() },
+                        contentDescription = stringResource(R.string.common_refresh),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
                     }
                 },
             )
@@ -392,6 +393,7 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                item { ClawSeedPageTitle(stringResource(R.string.settings_title), scrollOffsetPx = { settingsListState.pageScrollOffsetPx() }) }
                 item { SettingsModelSummary(uiState, onOpen = { page = it }) }
                 item { ModelAndChatGroup(uiState, onOpen = { page = it }) }
                 item { ToolsGroup(uiState, onManageTools, onManageSkills, onSearch = { page = R.string.settings_search_engine }) }

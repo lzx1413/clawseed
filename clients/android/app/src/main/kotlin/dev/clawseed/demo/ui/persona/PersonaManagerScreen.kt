@@ -41,9 +41,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -66,7 +67,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.ClawSeedPageTitle
+import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -112,29 +115,27 @@ fun PersonaManagerScreen(
         }
     }
 
+    val pageTitle = when {
+        uiState.editing != null -> stringResource(R.string.persona_edit_title)
+        uiState.viewing != null -> personaDisplayName(uiState.viewing!!.name)
+        else -> stringResource(R.string.persona_manager_title)
+    }
+    val personaListState = rememberLazyListState()
+    val listShowing = uiState.editing == null && uiState.viewing == null && uiState.personas.isNotEmpty()
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = {
-                    Text(
-                        when {
-                            uiState.editing != null -> stringResource(R.string.persona_edit_title)
-                            uiState.viewing != null -> personaDisplayName(uiState.viewing!!.name)
-                            else -> stringResource(R.string.persona_manager_title)
-                        },
-                    )
-                },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = {
-                        when {
-                            uiState.editing != null -> viewModel.closeEditor()
-                            uiState.viewing != null && !initialPersona.isNullOrBlank() -> onBack()
-                            uiState.viewing != null -> viewModel.closeEditor()
-                            else -> onBack()
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+            ClawSeedPageBar(
+                title = pageTitle,
+                // The list carries the large title; the editor and detail views
+                // have their own headers, so their bar title stays visible.
+                scrollOffsetPx = { if (listShowing) personaListState.pageScrollOffsetPx() else Float.MAX_VALUE },
+                onBack = {
+                    when {
+                        uiState.editing != null -> viewModel.closeEditor()
+                        uiState.viewing != null && !initialPersona.isNullOrBlank() -> onBack()
+                        uiState.viewing != null -> viewModel.closeEditor()
+                        else -> onBack()
                     }
                 },
             )
@@ -189,6 +190,7 @@ fun PersonaManagerScreen(
 
                 else -> PersonaList(
                     personas = uiState.personas,
+                    listState = personaListState,
                     defaultPersonaName = defaultPersonaName,
                     onStart = onStartChat,
                     onView = viewModel::view,
@@ -224,6 +226,7 @@ fun PersonaManagerScreen(
 @Composable
 private fun PersonaList(
     personas: List<PersonaInfo>,
+    listState: LazyListState,
     defaultPersonaName: String?,
     onStart: (String) -> Unit,
     onView: (String) -> Unit,
@@ -233,10 +236,17 @@ private fun PersonaList(
     onSetDefault: (String) -> Unit,
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item {
+            ClawSeedPageTitle(
+                stringResource(R.string.persona_manager_title),
+                scrollOffsetPx = { listState.pageScrollOffsetPx() },
+            )
+        }
         items(personas, key = { it.name }) { persona ->
             var confirmDelete by remember { mutableStateOf(false) }
             var showCardMenu by remember { mutableStateOf(false) }

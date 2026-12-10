@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -29,9 +28,10 @@ import dev.clawseed.demo.BuildConfig
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.chat.components.MarkdownContent
 import dev.clawseed.demo.ui.components.ClawSeedButton
-import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.ClawSeedPageTitle
+import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.SettingsRow
 
 @Composable
@@ -43,24 +43,26 @@ internal fun AboutScreen(onBack: () -> Unit) {
     val icon = remember(activity) {
         activity.packageManager.getApplicationIcon(activity.applicationInfo).toBitmap().asImageBitmap()
     }
+    val aboutScroll = rememberScrollState()
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.drawer_about)) },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.drawer_about),
+                scrollOffsetPx = { aboutScroll.pageScrollOffsetPx() },
+                onBack = onBack,
             )
         },
     ) { insets ->
         Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize().padding(insets).verticalScroll(aboutScroll)
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            ClawSeedPageTitle(
+                stringResource(R.string.drawer_about),
+                scrollOffsetPx = { aboutScroll.pageScrollOffsetPx() },
+            )
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

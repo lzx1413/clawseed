@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -48,7 +47,10 @@ import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedSectionHeader
 import dev.clawseed.demo.ui.components.ClawSeedTextField
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import dev.clawseed.demo.ui.components.ClawSeedBarIconButton
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.ClawSeedPageTitle
+import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.sdk.core.model.SkillInfo
@@ -70,24 +72,24 @@ fun SkillManagementScreen(onBack: () -> Unit) {
     }
     BackHandler(enabled = state.editingSkill != null) { viewModel.closeSkillEditor() }
 
+    val skillsListState = rememberLazyListState()
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.settings_skill_management)) },
-                navigationIcon = {
-                    ClawSeedIconButton(
-                        onClick = { if (state.editingSkill != null) viewModel.closeSkillEditor() else onBack() },
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.settings_skill_management),
+                scrollOffsetPx = { skillsListState.pageScrollOffsetPx() },
+                onBack = { if (state.editingSkill != null) viewModel.closeSkillEditor() else onBack() },
                 actions = {
-                    ClawSeedIconButton(onClick = viewModel::refreshSkills, enabled = !state.isRefreshingSkills) {
+                    ClawSeedBarIconButton(
+                        onClick = viewModel::refreshSkills,
+                        contentDescription = stringResource(R.string.settings_refresh_skills),
+                        enabled = !state.isRefreshingSkills,
+                    ) {
                         if (state.isRefreshingSkills) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp))
                         } else {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.settings_refresh_skills))
+                            Icon(Icons.Default.Refresh, contentDescription = null)
                         }
                     }
                 },
@@ -109,10 +111,16 @@ fun SkillManagementScreen(onBack: () -> Unit) {
             )
         } else {
             LazyColumn(
-                state = rememberLazyListState(),
+                state = skillsListState,
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                item {
+                    ClawSeedPageTitle(
+                        stringResource(R.string.settings_skill_management),
+                        scrollOffsetPx = { skillsListState.pageScrollOffsetPx() },
+                    )
+                }
                 item {
                     Text(
                         stringResource(R.string.settings_skill_management_desc, state.skills.size),
@@ -201,19 +209,20 @@ fun ToolManagementScreen(onBack: () -> Unit) {
     LaunchedEffect(state.error) {
         state.error?.let { snackbarHostState.showSnackbar(it); viewModel.clearError() }
     }
+    val toolsListState = rememberLazyListState()
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.settings_tool_management)) },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.settings_tool_management),
+                scrollOffsetPx = { toolsListState.pageScrollOffsetPx() },
+                onBack = onBack,
                 actions = {
-                    ClawSeedIconButton(onClick = viewModel::loadAll) {
-                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
+                    ClawSeedBarIconButton(
+                        onClick = viewModel::loadAll,
+                        contentDescription = stringResource(R.string.common_refresh),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
                     }
                 },
             )
@@ -222,10 +231,16 @@ fun ToolManagementScreen(onBack: () -> Unit) {
     ) { padding ->
         val groups = state.nonPluginTools.groupBySource()
         LazyColumn(
-            state = rememberLazyListState(),
+            state = toolsListState,
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item {
+                ClawSeedPageTitle(
+                    stringResource(R.string.settings_tool_management),
+                    scrollOffsetPx = { toolsListState.pageScrollOffsetPx() },
+                )
+            }
             if (state.plugins.isNotEmpty()) {
                 item(key = "plugin-manifests-header") {
                     ClawSeedSectionHeader(

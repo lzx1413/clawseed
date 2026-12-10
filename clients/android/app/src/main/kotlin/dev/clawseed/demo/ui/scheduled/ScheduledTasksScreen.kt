@@ -8,7 +8,6 @@ import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
-import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,9 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -48,7 +47,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import dev.clawseed.demo.ui.components.ClawSeedTopAppBar
+import dev.clawseed.demo.ui.components.ClawSeedPageBar
+import dev.clawseed.demo.ui.components.ClawSeedPageTitle
+import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.ClawSeedSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -146,16 +147,14 @@ fun ScheduledTasksScreen(
         })
     }
 
+    val tasksListState = rememberLazyListState()
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            ClawSeedTopAppBar(
-                title = { Text(stringResource(R.string.task_title)) },
-                navigationIcon = {
-                    ClawSeedIconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+            ClawSeedPageBar(
+                title = stringResource(R.string.task_title),
+                scrollOffsetPx = { if (tasks.isEmpty()) Float.MAX_VALUE else tasksListState.pageScrollOffsetPx() },
+                onBack = onBack,
             )
         },
         floatingActionButton = {
@@ -221,10 +220,17 @@ fun ScheduledTasksScreen(
                 }
             } else {
                 LazyColumn(
+                    state = tasksListState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
                 ) {
+                    item {
+                        ClawSeedPageTitle(
+                            stringResource(R.string.task_title),
+                            scrollOffsetPx = { tasksListState.pageScrollOffsetPx() },
+                        )
+                    }
                     items(tasks, key = { it.id }) { task ->
                         TaskCard(
                             task = task,
