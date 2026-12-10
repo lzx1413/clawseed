@@ -189,7 +189,7 @@ ADB_BIN=/mnt/c/Users/Lenovo/AppData/Local/Android/Sdk/platform-tools/adb.exe \
 - PRoot ELF 成功从 App 私有目录执行；
 - `PROOT_LOADER`、`LD_LIBRARY_PATH`、`PROOT_TMP_DIR` 和 `PROOT_L2S_DIR` 生效；
 - Ubuntu Base rootfs 中的 `/etc/lsb-release` 可被真实 guest shell 读取；
-- Gateway 日志报告真实 runtime generation 为 `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb`（历史记录；该 runtime 已被 proot 5.1.107.104（r4）取代）；
+- Gateway 日志报告真实 runtime generation 为 `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb`（历史记录；该 runtime 已被 proot 5.1.107.105（r5）取代）；
 - `/api/tools` 注册了 `runtime_status` 和 `linux_exec`。
 
 本次测试 bundle SHA-256：

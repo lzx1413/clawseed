@@ -189,7 +189,7 @@ Real-launch acceptance has been completed on a physical `arm64-v8a` device (Andr
 - The PRoot ELF executed successfully from the app's private directory;
 - `PROOT_LOADER`, `LD_LIBRARY_PATH`, `PROOT_TMP_DIR`, and `PROOT_L2S_DIR` took effect;
 - `/etc/lsb-release` in the Ubuntu Base rootfs was readable by a real guest shell;
-- Gateway logs reported the real runtime generation as `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb` (historical record; this runtime has been superseded by proot 5.1.107.104 (r4));
+- Gateway logs reported the real runtime generation as `ubuntu-24.04.5-arm64-v8a-proot-5.1.107.102-adb` (historical record; this runtime has been superseded by proot 5.1.107.105 (r5));
 - `/api/tools` registered `runtime_status` and `linux_exec`.
 
 SHA-256 of the bundle used in this test:
