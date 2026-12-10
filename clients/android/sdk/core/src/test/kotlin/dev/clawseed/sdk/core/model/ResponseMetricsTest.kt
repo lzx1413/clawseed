@@ -45,6 +45,24 @@ class ResponseMetricsTest {
     }
 
     @Test
+    fun sessionStartCarriesContextWindowWhenTheGatewayReportsOne() {
+        val started = assertIs<ChatEvent.SessionStarted>(
+            ChatEvent.parse("""{"type":"session_start","session_id":"a","context_window_tokens":512000}""", json),
+        )
+        assertEquals(512_000, started.contextWindowTokens)
+
+        val legacy = assertIs<ChatEvent.SessionStarted>(
+            ChatEvent.parse("""{"type":"session_start","session_id":"a"}""", json),
+        )
+        assertNull(legacy.contextWindowTokens)
+
+        val disabled = assertIs<ChatEvent.SessionStarted>(
+            ChatEvent.parse("""{"type":"session_start","session_id":"a","context_window_tokens":0}""", json),
+        )
+        assertNull(disabled.contextWindowTokens)
+    }
+
+    @Test
     fun contextCompactionEventsDecodeProgressAndTokenCounts() {
         val started = assertIs<ChatEvent.ContextCompactionStarted>(ChatEvent.parse(
             """{"type":"context_compaction_started","before_tokens":20100,"source_tokens":18000,"total_chunks":3}""",

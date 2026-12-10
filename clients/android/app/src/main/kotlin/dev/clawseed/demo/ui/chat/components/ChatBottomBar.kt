@@ -57,6 +57,8 @@ fun ChatBottomBar(
     hasImages: Boolean = false,
     attachmentsAvailable: Boolean = false,
     onOpenAttachments: () -> Unit = {},
+    contextFraction: Float? = null,
+    onOpenContextUsage: (() -> Unit)? = null,
     imageDrafts: @Composable () -> Unit = {},
 ) {
     var inputFocused by remember { mutableStateOf(false) }
@@ -141,10 +143,16 @@ fun ChatBottomBar(
                     },
                 )
             }
+            // The ring gives way to the send button: while there is something
+            // to send, the trailing action is send, not context usage.
+            val showSend = !isLoading && (input.isNotBlank() || hasImages) && canSend
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
             ) {
+                if (contextFraction != null && onOpenContextUsage != null && !showSend) {
+                    ContextUsageRing(fraction = contextFraction, onClick = onOpenContextUsage)
+                }
                 if (isLoading) {
                     ComposerCircleButton(
                         icon = StopIcon,
@@ -153,7 +161,7 @@ fun ChatBottomBar(
                         testTag = "chat_stop",
                         isBreathing = true,
                     )
-                } else if ((input.isNotBlank() || hasImages) && canSend) {
+                } else if (showSend) {
                     ComposerCircleButton(
                         icon = SendIcon,
                         onClick = { submitQuestion() },

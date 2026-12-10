@@ -133,6 +133,20 @@
     <string name="chat_empty_suggestion_schedule">Create a scheduled task</string>
     <string name="chat_empty_suggestion_idea">Help me think through an idea</string>
     <string name="chat_attach_image">Attach image</string>
+    <string name="chat_usage_open">Context usage: %1$s</string>
+    <string name="chat_usage_title">Usage</string>
+    <string name="chat_usage_context">Context</string>
+    <string name="chat_usage_tokens">%1$s / %2$s tokens</string>
+    <string name="chat_usage_context_waiting">Context usage appears after the first reply.</string>
+    <string name="chat_usage_context_near_full">The context is nearly full. Older messages are compacted automatically.</string>
+    <string name="chat_usage_conversation">This conversation</string>
+    <string name="chat_usage_input">Cumulative input</string>
+    <string name="chat_usage_output">Cumulative output</string>
+    <string name="chat_usage_cache_hit">Cache hit</string>
+    <string name="chat_usage_speed">Speed (tok/s)</string>
+    <string name="chat_usage_turns">%1$d turns</string>
+    <string name="chat_usage_input_includes_cache">Input includes cached tokens</string>
+    <string name="chat_usage_unavailable">—</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">Copy</string>

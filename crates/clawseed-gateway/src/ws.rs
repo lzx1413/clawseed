@@ -4,7 +4,7 @@
 //!
 //! Protocol (Server → Client):
 //! ```text
-//! {"type":"session_start","session_id":"...","name":"...","resumed":true,"message_count":42}
+//! {"type":"session_start","session_id":"...","name":"...","resumed":true,"message_count":42,"context_window_tokens":512000}
 //! {"type":"chunk","content":"Hi! "}
 //! {"type":"thinking","content":"..."}
 //! {"type":"tool_call","id":"...","name":"shell","args":{...}}
@@ -473,6 +473,9 @@ async fn handle_socket(
         "session_id": session_id,
         "resumed": resumed,
         "message_count": message_count,
+        // Lets the client show context pressure against the configured window.
+        // Absent/null means the client cannot compute a ratio and hides it.
+        "context_window_tokens": agent_config.agent.context_window_tokens,
     });
     if let Some(ref name) = effective_name {
         session_start["name"] = serde_json::Value::String(name.clone());

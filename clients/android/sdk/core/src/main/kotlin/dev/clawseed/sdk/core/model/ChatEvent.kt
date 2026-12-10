@@ -45,8 +45,10 @@ sealed class ChatEvent {
         /** Persona bound to this session, echoed by the gateway. Null = default. */
         val persona: String? = null,
         val imageAttachmentsSupported: Boolean = false,
-    val fileAttachmentsSupported: Boolean = false,
-    val modelRoutingSupported: Boolean = false,
+        val fileAttachmentsSupported: Boolean = false,
+        val modelRoutingSupported: Boolean = false,
+        /** Provider context window used by compaction and context-pressure UI. */
+        val contextWindowTokens: Int? = null,
     ) : ChatEvent()
 
     /** WebSocket connection acknowledged by the gateway. */
@@ -165,6 +167,8 @@ sealed class ChatEvent {
                     messageCount = obj["message_count"]?.jsonPrimitive?.intOrNull ?: 0,
                     version = obj["v"]?.jsonPrimitive?.intOrNull,
                     persona = obj["persona"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    contextWindowTokens = obj["context_window_tokens"]?.jsonPrimitive?.intOrNull
+                        ?.takeIf { it > 0 },
                 )
                 "connected" -> Connected(
                     message = obj["message"]?.jsonPrimitive?.content ?: "",

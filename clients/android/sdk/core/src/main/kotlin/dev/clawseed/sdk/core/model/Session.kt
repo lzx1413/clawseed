@@ -18,6 +18,8 @@ data class SessionInfo(
     val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
     val modelRoutingSupported: Boolean = false,
+    /** Provider context window used by compaction and context-pressure UI. */
+    val contextWindowTokens: Int? = null,
 )
 
 /** Summary information returned by the gateway session list API. */

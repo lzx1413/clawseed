@@ -54,10 +54,14 @@
 - `thinking` — Agent 思考过程
 - `tool_call` — 工具调用通知
 - `tool_call_request` — 请求客户端执行远程工具
-- `done` — 回合完成
+- `done` — 回合完成（provider 报告时携带 token 指标）
 - `result_acknowledged` — 确认结果已收到
 - `aborted` — 回合中止
 - `error` — 错误通知
+
+`session_start` 还携带 `context_window_tokens`（当前 agent 配置的上下文窗口，
+用于自动压缩）。客户端用它显示上下文占用；字段缺失或为 `null` 表示旧 Gateway
+或未配置窗口。
 
 ### api.rs — REST 端点
 

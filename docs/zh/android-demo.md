@@ -251,7 +251,7 @@ private fun dispatchToolCall(id: String, name: String, args: JsonObject) {
 
 | 类型 | 说明 |
 |------|------|
-| `session_start` | 会话开始（sessionId, name, resumed, messageCount） |
+| `session_start` | 会话开始（sessionId, name, resumed, messageCount, context_window_tokens） |
 | `connected` | 连接确认 |
 | `chunk` | 流式文本块 |
 | `thinking` | Agent 思考过程 |

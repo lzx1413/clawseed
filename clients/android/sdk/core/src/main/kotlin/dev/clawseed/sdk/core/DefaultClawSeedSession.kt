@@ -58,6 +58,7 @@ internal class DefaultClawSeedSession(
                         imageAttachmentsSupported = event.imageAttachmentsSupported,
                         modelRoutingSupported = event.modelRoutingSupported,
                         fileAttachmentsSupported = event.fileAttachmentsSupported,
+                        contextWindowTokens = event.contextWindowTokens,
                     )
                 }
                 when (event) {

@@ -54,10 +54,14 @@ Each WebSocket connection creates its own Agent via `Agent::from_config_with_sha
 - `thinking` — Agent thinking process
 - `tool_call` — Tool call notification
 - `tool_call_request` — Request client to execute a remote tool
-- `done` — Turn completed
+- `done` — Turn completed (carries provider token metrics when reported)
 - `result_acknowledged` — Result received acknowledgment
 - `aborted` — Turn aborted
 - `error` — Error notification
+
+`session_start` also carries `context_window_tokens` (the configured agent
+context window used by compaction). Clients use it to show context pressure;
+absence or `null` means an older gateway or no configured window.
 
 ### api.rs — REST Endpoints
 

@@ -133,6 +133,20 @@
     <string name="chat_empty_suggestion_schedule">创建定时任务</string>
     <string name="chat_empty_suggestion_idea">帮我梳理一个想法</string>
     <string name="chat_attach_image">添加图片</string>
+    <string name="chat_usage_open">上下文占用：%1$s</string>
+    <string name="chat_usage_title">用量</string>
+    <string name="chat_usage_context">上下文</string>
+    <string name="chat_usage_tokens">%1$s / %2$s tokens</string>
+    <string name="chat_usage_context_waiting">首条回复后会显示上下文占用。</string>
+    <string name="chat_usage_context_near_full">上下文接近上限，旧消息会自动压缩。</string>
+    <string name="chat_usage_conversation">本对话</string>
+    <string name="chat_usage_input">累计输入</string>
+    <string name="chat_usage_output">累计输出</string>
+    <string name="chat_usage_cache_hit">缓存命中</string>
+    <string name="chat_usage_speed">速度 (tok/s)</string>
+    <string name="chat_usage_turns">%1$d 轮</string>
+    <string name="chat_usage_input_includes_cache">输入含缓存 token</string>
+    <string name="chat_usage_unavailable">—</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">复制</string>

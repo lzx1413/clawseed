@@ -260,7 +260,7 @@ private fun dispatchToolCall(id: String, name: String, args: JsonObject) {
 
 | Type | Description |
 |------|-------------|
-| `session_start` | Session started (sessionId, name, resumed, messageCount) |
+| `session_start` | Session started (sessionId, name, resumed, messageCount, context_window_tokens) |
 | `connected` | Connection confirmed |
 | `chunk` | Streaming text chunk |
 | `thinking` | Agent thinking process |

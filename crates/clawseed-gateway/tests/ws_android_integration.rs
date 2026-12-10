@@ -764,7 +764,13 @@ async fn ws_chat_message_streams_chunks_and_done() {
 
     let done = expect_msg_type(&mut rx, "done").await;
     assert_eq!(done["full_response"], "Hello from agent!");
-    assert!(done["metrics"].is_null(), "metrics are opt-in via debug");
+    // Completion metrics accompany every finished turn, not only debug turns;
+    // token fields stay null when the provider does not report usage.
+    assert!(
+        !done["metrics"].is_null(),
+        "done should carry completion metrics"
+    );
+    assert!(done["metrics"]["elapsed_ms"].is_u64());
 
     tx.close().await.unwrap();
 }

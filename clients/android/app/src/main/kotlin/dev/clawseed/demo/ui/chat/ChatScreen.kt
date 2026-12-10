@@ -234,7 +234,17 @@ fun ChatScreen(
     var chatRootHeightPx by remember { mutableStateOf(0) }
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
+    var showUsageSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+
+    // Context pressure and token totals come from metrics already attached to
+    // assistant messages; the window is reported once at session start.
+    val usage = remember(uiState.messages, uiState.contextWindowTokens) {
+        chatUsage(uiState.messages, uiState.contextWindowTokens)
+    }
+    LaunchedEffect(uiState.currentSessionId) {
+        showUsageSheet = false
+    }
 
     // Keep the background behind the fixed composer for the glass effect, but
     // give the message list enough trailing space to scroll its last item
@@ -587,6 +597,10 @@ fun ChatScreen(
                         hasImages = selectedImages.isNotEmpty() || selectedFiles.isNotEmpty(),
                         attachmentsAvailable = imageTarget != null,
                         onOpenAttachments = { showAttachmentSheet = true },
+                        contextFraction = usage?.contextFraction,
+                        onOpenContextUsage = usage?.contextFraction?.let {
+                            { dismissInput(); showUsageSheet = true }
+                        },
                         imageDrafts = {
                             if (imageTarget != null) dev.clawseed.demo.ui.chat.components.DraftFileList(selectedFiles,
                                 { viewModel.changeFile(imageTarget, it, false) }, { viewModel.changeFile(imageTarget, it, true) })
@@ -728,6 +742,12 @@ fun ChatScreen(
                     }
                 } },
                 onPickImages = imageTarget?.let { target -> { pickerTarget = target; imagePicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+                )
+            }
+            if (showUsageSheet && usage != null) {
+                dev.clawseed.demo.ui.chat.components.ChatUsageSheet(
+                    usage = usage,
+                    onDismiss = { showUsageSheet = false },
                 )
             }
             if (showPersonaSheet) {

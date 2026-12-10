@@ -118,6 +118,8 @@ data class ChatUiState(
     val speakingMessageId: String? = null,
     /** Persona bound to the active session (from session_start echo). Null = default. */
     val currentPersona: String? = null,
+    /** Provider context window reported at session_start; null hides context pressure. */
+    val contextWindowTokens: Int? = null,
     val personaVisuals: Map<String, PersonaInfo> = emptyMap(),
 )
 
@@ -1082,6 +1084,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             sessionName = null,
             currentSessionId = null,
             currentPersona = null,
+            contextWindowTokens = null,
             isRenamingSession = false,
             renameError = null,
             imageAttachmentsSupported = false,
@@ -1136,6 +1139,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             isRenamingSession = false,
             renameError = null,
             currentPersona = slot.session.sessionInfo.value?.persona,
+            contextWindowTokens = slot.session.sessionInfo.value?.contextWindowTokens,
             currentProvider = sessionModelRoutes[sessionId]?.first,
             currentModel = sessionModelRoutes[sessionId]?.second,
             imageAttachmentsSupported = slot.session.sessionInfo.value?.imageAttachmentsSupported == true,
@@ -1568,6 +1572,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         // null is a valid value (default global agent), only set
                         // when we actually have session info so the chip clears on disconnect.
                         currentPersona = info?.persona,
+                        contextWindowTokens = info?.contextWindowTokens,
                         currentProvider = info?.sessionId?.let { sessionModelRoutes[it]?.first },
                         currentModel = info?.sessionId?.let { sessionModelRoutes[it]?.second },
                         imageAttachmentsSupported = info?.imageAttachmentsSupported == true,

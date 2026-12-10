@@ -652,11 +652,12 @@ impl Agent {
                     )));
                 self.trim_history();
 
-                if debug {
-                    let _ = event_tx
-                        .send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
-                        .await;
-                }
+                // Always report completion metrics: the Android client shows
+                // token use and context pressure outside debug mode, and the
+                // gateway persists them per assistant message.
+                let _ = event_tx
+                    .send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
+                    .await;
                 self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
                     .await;
                 return Ok(final_text);
