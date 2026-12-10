@@ -308,6 +308,8 @@
     <string name="settings_accent_graphite">Graphite</string>
     <string name="settings_accent_custom">Custom</string>
     <string name="settings_accent_hue">Hue</string>
+    <string name="settings_haptics">Haptic feedback</string>
+    <string name="settings_haptics_desc">Light vibration on taps and finished replies</string>
     <string name="settings_language">Language</string>
     <string name="settings_language_system">System</string>
     <string name="settings_language_english">English</string>

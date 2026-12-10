@@ -3,6 +3,8 @@ package dev.clawseed.demo.ui.chat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import android.Manifest
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.FileProvider
@@ -126,6 +128,17 @@ fun ChatScreen(
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
     val viewModel: ChatViewModel = viewModel(activity)
     val uiState by viewModel.uiState.collectAsState()
+    val feel = LocalFeel.current
+    var wasGenerating by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.isGenerating, uiState.error) {
+        if (wasGenerating && !uiState.isGenerating) {
+            feel.play(if (uiState.error != null) Haptic.Fail else Haptic.Done)
+        }
+        wasGenerating = uiState.isGenerating
+    }
+    LaunchedEffect(uiState.pendingQuestion) {
+        if (uiState.pendingQuestion != null) feel.play(Haptic.Waiting)
+    }
     val drafts by viewModel.drafts.collectAsState()
     val imageDrafts by viewModel.imageDrafts.collectAsState()
     val imageDraftsReady by viewModel.imageDraftsReady.collectAsState()
@@ -467,7 +480,7 @@ fun ChatScreen(
                                 modifier = Modifier.padding(bottom = 8.dp).heightIn(min = 360.dp),
                                 persona = uiState.currentPersona?.takeIf { it.isNotEmpty() },
                                 onSuggestion = { prompt ->
-                                    viewModel.sendMessage(prompt, uiState.currentSessionId)
+                                    if (viewModel.sendMessage(prompt, uiState.currentSessionId)) feel.play(Haptic.Send)
                                 },
                             )
                         }
@@ -497,7 +510,7 @@ fun ChatScreen(
                                 onSpeak = if (canSpeak) ({ viewModel.speakMessage(entry.content, entry.id) }) else null,
                                 onStop = if (canSpeak) ({ viewModel.stopSpeech() }) else null,
                                 onPresentationAction = if (!isLoading) ({ command ->
-                                    viewModel.sendMessage(command, uiState.currentSessionId)
+                                    if (viewModel.sendMessage(command, uiState.currentSessionId)) feel.play(Haptic.Send)
                                 }) else null,
                                 isSpeakingThis = canSpeak && uiState.speakingMessageId == entry.id,
                             )
@@ -558,8 +571,11 @@ fun ChatScreen(
                             val text = input
                             dismissInput()
                             if ((selectedImages.isNotEmpty() || selectedFiles.isNotEmpty()) && imageTarget != null) {
-                                viewModel.sendImageDraft(text, imageTarget)
-                            } else if (viewModel.sendMessage(text, uiState.currentSessionId)) viewModel.updateDraft(draftKey, "")
+                                if (viewModel.sendImageDraft(text, imageTarget)) feel.play(Haptic.Send)
+                            } else if (viewModel.sendMessage(text, uiState.currentSessionId)) {
+                                feel.play(Haptic.Send)
+                                viewModel.updateDraft(draftKey, "")
+                            }
                         },
                         onStop = { viewModel.abortGeneration() },
                         isLoading = isLoading,

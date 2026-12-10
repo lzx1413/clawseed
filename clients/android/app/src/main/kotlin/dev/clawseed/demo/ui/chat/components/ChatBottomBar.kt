@@ -159,6 +159,8 @@ fun ChatBottomBar(
                         onClick = { submitQuestion() },
                         contentDescription = stringResource(R.string.chat_send),
                         testTag = "chat_send",
+                        // Sending has its own swell-then-click pattern.
+                        haptic = false,
                     )
                 }
             }
@@ -177,6 +179,7 @@ private fun ComposerCircleButton(
     modifier: Modifier = Modifier,
     testTag: String? = null,
     isBreathing: Boolean = false,
+    haptic: Boolean = true,
 ) {
     val breathingModifier = if (isBreathing) {
         val transition = rememberInfiniteTransition(label = "composerBreathing")
@@ -206,6 +209,7 @@ private fun ComposerCircleButton(
             .then(breathingModifier),
         contentDescription = contentDescription,
         filled = true,
+        haptic = haptic,
     ) {
         Icon(
             icon,

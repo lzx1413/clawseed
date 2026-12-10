@@ -11,6 +11,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import dev.clawseed.demo.ui.theme.*
 
 @Composable
@@ -36,8 +38,13 @@ fun SettingsRow(title: String, modifier: Modifier = Modifier, subtitle: String? 
 fun SettingsSwitchRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier, subtitle: String? = null, enabled: Boolean = true,
     icon: (@Composable () -> Unit)? = null) {
+    val feel = LocalFeel.current
+    val toggle = { value: Boolean ->
+        feel.play(if (value) Haptic.SwitchOn else Haptic.SwitchOff)
+        onCheckedChange(value)
+    }
     SettingsRow(title, modifier.toggleable(checked, enabled = enabled, role = Role.Switch,
-        onValueChange = onCheckedChange), subtitle, icon = icon, enabled = enabled,
+        onValueChange = toggle), subtitle, icon = icon, enabled = enabled,
         trailing = { ClawSeedSwitch(checked, onCheckedChange = null, enabled = enabled,
             modifier = Modifier.clearAndSetSemantics {}) })
 }

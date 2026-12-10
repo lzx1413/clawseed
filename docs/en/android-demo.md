@@ -535,8 +535,11 @@ Colors are centralized in `ui/theme/AppColors.kt` and `ui/theme/AppAccent.kt`: n
 - **Dark** — Always dark theme
 - **OLED** — Dark theme with true black backgrounds for OLED displays
 - **Theme color** — Sea Mist (default), Mist Blue, Dusk Violet, Pine Green, Amber, Graphite, or Custom
+- **Haptic feedback** — Off by default; light vibration on taps, switches, finished replies, and waiting questions
 
 Theme color presets are derived rather than hand-picked: each role keeps the default palette's relative luminance and swaps its hue in OKLCH, and surfaces and outlines take a faint tint of the accent. Contrast is therefore preserved for every preset, and the unit tests assert the palette matrix across all six presets in light, dark, and OLED. Custom adds a hue slider after the swatches: dragging recolors the app live at the same luminance, so the contrast guarantees hold for any hue. The default Sea Mist leaves the shipped palette untouched.
+
+Haptics follow the same small-rhythm idea: buttons and rows use a light tap, tabs and segmented controls a tick, switches a bright or dull beat for on/off, sending a message a swell then a click, a finished reply weak-then-strong, a failure three falling beats, and a pending question two even knocks. The Android player uses composition primitives on Android 12+, system predefined effects on Android 10+, and an amplitude waveform on Android 8+, always with the touch usage so the system's haptics strength and master switch still apply. Emulators without a vibrator simply stay silent.
 
 ## Soul Customization
 

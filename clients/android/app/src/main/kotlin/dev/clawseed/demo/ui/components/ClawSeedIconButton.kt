@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import dev.clawseed.demo.ui.theme.ClawSeedMotion
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
@@ -20,7 +22,7 @@ import dev.clawseed.demo.ui.theme.ClawSeedSizes
 @Composable
 fun ClawSeedIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     contentDescription: String? = null, filled: Boolean = false, dangerous: Boolean = false,
-    tooltip: String? = null, content: @Composable () -> Unit) {
+    tooltip: String? = null, haptic: Boolean = true, content: @Composable () -> Unit) {
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed && enabled) 0.94f else 1f,
@@ -30,12 +32,14 @@ fun ClawSeedIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabl
     }
     val target = modifier.sizeIn(minWidth = ClawSeedSizes.TouchTarget, minHeight = ClawSeedSizes.TouchTarget)
         .semantics { contentDescription?.let { this.contentDescription = it } }
+    val feel = LocalFeel.current
+    val click = { if (haptic) feel.play(Haptic.Tap); onClick() }
     val button: @Composable () -> Unit = {
-        if (filled) FilledIconButton(onClick, target, enabled,
+        if (filled) FilledIconButton(click, target, enabled,
             colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = if (dangerous) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 contentColor = if (dangerous) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary), interactionSource = interactions, content = visual)
-        else IconButton(onClick, target, enabled, colors = IconButtonDefaults.iconButtonColors(
+        else IconButton(click, target, enabled, colors = IconButtonDefaults.iconButtonColors(
             contentColor = if (dangerous) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant), interactionSource = interactions, content = visual)
     }
     if (tooltip == null) button() else TooltipBox(

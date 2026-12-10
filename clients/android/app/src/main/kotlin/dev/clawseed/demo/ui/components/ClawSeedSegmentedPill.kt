@@ -15,6 +15,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
 import dev.clawseed.demo.ui.theme.ClawSeedSpacing
@@ -32,6 +34,7 @@ fun ClawSeedSegmentedPill(
         val widest = options.maxOfOrNull { measurer.measure(it, textStyle, maxLines = 1).size.width } ?: 0
         val segmentWidth = maxOf(ClawSeedSizes.TouchTarget, with(density) { widest.toDp() } + ClawSeedSpacing.Medium * 2)
         val vertical = maxWidth < segmentWidth * options.size + ClawSeedSpacing.Tiny * (options.size + 1) || density.fontScale > 1.3f
+        val feel = LocalFeel.current
         val select by rememberUpdatedState(onSelect)
         val current by rememberUpdatedState(selectedIndex)
         val direction = LocalLayoutDirection.current
@@ -42,7 +45,10 @@ fun ClawSeedSegmentedPill(
                 onDragEnd = {
                     val target = preview
                     preview = null
-                    if (target != null && target != current) select(target)
+                    if (target != null && target != current) {
+                        feel.play(Haptic.Tick)
+                        select(target)
+                    }
                 },
             ) { change, _ ->
                 val index = (change.position.x * options.size / size.width).toInt().coerceIn(options.indices)
@@ -67,11 +73,15 @@ fun ClawSeedSegmentedPill(
 @Composable
 private fun Segment(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
+    val feel = LocalFeel.current
     Surface(modifier, shape = ClawSeedShapes.Pill,
         color = if (selected) colors.primary else colors.surfaceContainer,
         contentColor = (if (selected) colors.onPrimary else colors.onSurfaceVariant)
             .let { if (enabled) it else it.copy(alpha = 0.38f) }) {
-        Box(Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+        Box(Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = {
+            feel.play(Haptic.Tick)
+            onClick()
+        })
             .heightIn(min = ClawSeedSizes.TouchTarget).padding(horizontal = ClawSeedSpacing.Medium, vertical = ClawSeedSpacing.Small),
             contentAlignment = Alignment.Center) {
             Text(label, style = MaterialTheme.typography.labelLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center)

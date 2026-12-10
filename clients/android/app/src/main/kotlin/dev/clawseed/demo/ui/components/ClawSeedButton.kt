@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import dev.clawseed.demo.ui.theme.*
 
 enum class ClawSeedButtonStyle { Primary, Outlined, Text, Glass }
@@ -27,6 +29,8 @@ fun ClawSeedButton(
 ) {
     val scheme = MaterialTheme.colorScheme
     val loadingLabel = stringResource(R.string.common_loading)
+    val feel = LocalFeel.current
+    val click = { feel.play(Haptic.Tap); onClick() }
     val buttonModifier = modifier.heightIn(min = ClawSeedSizes.Button).semantics {
         if (loading) stateDescription = loadingLabel
     }
@@ -43,16 +47,16 @@ fun ClawSeedButton(
         }
     }
     when (style) {
-        ClawSeedButtonStyle.Primary -> GlassButton(onClick = onClick, modifier = buttonModifier,
+        ClawSeedButtonStyle.Primary -> GlassButton(onClick = click, modifier = buttonModifier,
             enabled = enabled && !loading, dangerous = dangerous, prominent = true,
             contentPadding = contentPadding, content = body)
-        ClawSeedButtonStyle.Outlined -> GlassButton(onClick = onClick, modifier = buttonModifier,
+        ClawSeedButtonStyle.Outlined -> GlassButton(onClick = click, modifier = buttonModifier,
             enabled = enabled && !loading, dangerous = dangerous,
             contentPadding = contentPadding, content = body)
-        ClawSeedButtonStyle.Text -> TextButton(onClick, buttonModifier, enabled && !loading,
+        ClawSeedButtonStyle.Text -> TextButton(click, buttonModifier, enabled && !loading,
             shape = ClawSeedShapes.Field, contentPadding = contentPadding,
             colors = ButtonDefaults.textButtonColors(contentColor = if (dangerous) scheme.error else scheme.primary), content = body)
-        ClawSeedButtonStyle.Glass -> GlassButton(onClick = onClick, modifier = buttonModifier,
+        ClawSeedButtonStyle.Glass -> GlassButton(onClick = click, modifier = buttonModifier,
             enabled = enabled && !loading, dangerous = dangerous,
             contentPadding = contentPadding, content = body)
     }

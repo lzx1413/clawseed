@@ -308,6 +308,8 @@
     <string name="settings_accent_graphite">石墨</string>
     <string name="settings_accent_custom">自定义</string>
     <string name="settings_accent_hue">色相</string>
+    <string name="settings_haptics">触感反馈</string>
+    <string name="settings_haptics_desc">点按按钮与回复完成时轻微震动</string>
     <string name="settings_language">语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_english">English</string>

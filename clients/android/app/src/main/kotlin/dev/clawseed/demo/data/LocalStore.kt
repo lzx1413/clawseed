@@ -186,6 +186,15 @@ class LocalStore(private val context: Context) {
         store.edit { prefs -> prefs[KEY_ACCENT_HUE] = hue }
     }
 
+    // --- Haptic feedback (off by default) ---
+    private val KEY_HAPTICS = booleanPreferencesKey("haptics_enabled")
+
+    val hapticsEnabled: Flow<Boolean> = store.data.map { it[KEY_HAPTICS] ?: false }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        store.edit { prefs -> prefs[KEY_HAPTICS] = enabled }
+    }
+
     // --- Debug mode ---
     private val KEY_SHOW_DEBUG = booleanPreferencesKey("show_debug_info")
 

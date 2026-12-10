@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import dev.clawseed.demo.ui.feel.ProvideFeel
 import dev.clawseed.demo.ui.theme.AppAccent
 import dev.clawseed.demo.ui.theme.ClawSeedTheme
 import androidx.core.content.ContextCompat
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
             val oledMode by localStore.oledMode.collectAsState(initial = false)
             val accentId by localStore.accentId.collectAsState(initial = "mist")
             val accentHue by localStore.accentHue.collectAsState(initial = 224f)
+            val hapticsEnabled by localStore.hapticsEnabled.collectAsState(initial = false)
             val useDarkTheme = when (themeMode) {
                 "light" -> false
                 "dark" -> true
@@ -127,30 +129,32 @@ class MainActivity : ComponentActivity() {
                 insetsController.isAppearanceLightStatusBars = !useDarkTheme
                 insetsController.isAppearanceLightNavigationBars = !useDarkTheme
             }
-            ClawSeedTheme(dark = useDarkTheme, oled = oledMode, accent = AppAccent.fromId(accentId, accentHue)) {
-                val scheme = MaterialTheme.colorScheme
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    // Light: the chat canvas uses the page background so white cards lift off it.
-                    color = if (scheme.surface.luminance() > 0.5f) scheme.background else scheme.surface,
-                ) {
-                    ClawseedApp(
-                        localStore = localStore,
-                        notificationSessionId = pendingSessionId,
+            ProvideFeel(hapticsEnabled) {
+                ClawSeedTheme(dark = useDarkTheme, oled = oledMode, accent = AppAccent.fromId(accentId, accentHue)) {
+                    val scheme = MaterialTheme.colorScheme
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        // Light: the chat canvas uses the page background so white cards lift off it.
+                        color = if (scheme.surface.luminance() > 0.5f) scheme.background else scheme.surface,
+                    ) {
+                        ClawseedApp(
+                            localStore = localStore,
+                            notificationSessionId = pendingSessionId,
+                        )
+                    }
+                    if (shareState.receiving) dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+                        onDismissRequest = {},
+                        title = { androidx.compose.material3.Text("正在接收分享") },
+                        text = { androidx.compose.material3.Text("正在保存图片和文件，即将打开新会话…") },
+                        confirmButton = {},
                     )
+                    shareState.error?.let { error -> dev.clawseed.demo.ui.components.ClawSeedFormDialog(
+                        onDismissRequest = { shareReceiver.dismissError() },
+                        title = { androidx.compose.material3.Text("无法接收分享") },
+                        text = { androidx.compose.material3.Text(error) },
+                        confirmButton = { dev.clawseed.demo.ui.components.ClawSeedTextButton(onClick = { shareReceiver.dismissError() }) { androidx.compose.material3.Text("知道了") } },
+                    ) }
                 }
-                if (shareState.receiving) dev.clawseed.demo.ui.components.ClawSeedFormDialog(
-                    onDismissRequest = {},
-                    title = { androidx.compose.material3.Text("正在接收分享") },
-                    text = { androidx.compose.material3.Text("正在保存图片和文件，即将打开新会话…") },
-                    confirmButton = {},
-                )
-                shareState.error?.let { error -> dev.clawseed.demo.ui.components.ClawSeedFormDialog(
-                    onDismissRequest = { shareReceiver.dismissError() },
-                    title = { androidx.compose.material3.Text("无法接收分享") },
-                    text = { androidx.compose.material3.Text(error) },
-                    confirmButton = { dev.clawseed.demo.ui.components.ClawSeedTextButton(onClick = { shareReceiver.dismissError() }) { androidx.compose.material3.Text("知道了") } },
-                ) }
             }
         }
     }

@@ -153,6 +153,7 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
     val oled by store.oledMode.collectAsState(initial = false)
     val accentId by store.accentId.collectAsState(initial = "mist")
     val accentHue by store.accentHue.collectAsState(initial = 224f)
+    val haptics by store.hapticsEnabled.collectAsState(initial = false)
     val backend by store.speechBackend.collectAsState(initial = "system")
     val speech by store.speechOutputEnabled.collectAsState(initial = false)
     val scope = rememberCoroutineScope()
@@ -203,6 +204,12 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
                 },
             )
         }
+        SettingsSwitchRow(
+            stringResource(R.string.settings_haptics), haptics,
+            { value -> scope.launch { store.setHapticsEnabled(value) } },
+            subtitle = stringResource(R.string.settings_haptics_desc),
+            icon = { GroupIcon(Icons.Default.Notifications, tint) },
+        )
         SettingsRow(stringResource(R.string.settings_language), icon = { GroupIcon(Icons.Default.Edit, tint) })
         ClawSeedSegmentedPill(
             listOf(stringResource(R.string.settings_language_system), stringResource(R.string.settings_language_chinese),

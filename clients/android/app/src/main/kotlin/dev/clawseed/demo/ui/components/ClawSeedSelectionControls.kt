@@ -10,6 +10,8 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 
 @Composable
 fun ClawSeedSwitch(
@@ -84,9 +86,13 @@ fun ClawSeedTab(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
+    val feel = LocalFeel.current
     Tab(
         selected = selected,
-        onClick = onClick,
+        onClick = {
+            feel.play(Haptic.Tick)
+            onClick()
+        },
         modifier = modifier,
         enabled = enabled,
         selectedContentColor = colors.primary,
