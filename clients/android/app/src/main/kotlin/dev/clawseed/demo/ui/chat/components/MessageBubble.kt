@@ -24,6 +24,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,6 +61,11 @@ import dev.clawseed.demo.ui.theme.success
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.data.ToolCallInfo
+import dev.clawseed.demo.data.ToolGroupPhrase
+import dev.clawseed.demo.data.toolCallsGroupable
+import dev.clawseed.demo.data.toolDiffOf
+import dev.clawseed.demo.data.toolGroupCounts
+import dev.clawseed.demo.data.toolGroupLiveCalls
 import dev.clawseed.sdk.core.model.ContentBlock
 import dev.clawseed.sdk.core.model.ToolPresentation
 import androidx.compose.ui.window.Dialog
@@ -71,6 +81,7 @@ fun MessageBubble(
     onPresentationAction: ((String) -> Unit)? = null,
     isSpeakingThis: Boolean = false,
     onReadImage: (suspend (String) -> Result<ByteArray>)? = null,
+    onQuote: ((String) -> Unit)? = null,
 ) {
     when (entry) {
         is ChatEntry.UserMessage -> Column(
@@ -94,6 +105,7 @@ fun MessageBubble(
             metrics = entry.metrics,
             estimatedTokens = entry.estimatedTokens,
             estimatedToolTokens = entry.estimatedToolTokens,
+            stepCount = entry.stepCount,
             isStreaming = entry.isStreaming,
             presentation = entry.presentation,
             onRegenerate = onRegenerate,
@@ -102,11 +114,13 @@ fun MessageBubble(
             onPresentationAction = onPresentationAction,
             isSpeakingThis = isSpeakingThis,
             onReadImage = onReadImage,
+            onQuote = onQuote,
             modifier = modifier,
         )
         is ChatEntry.ToolInvocations -> ToolInvocationsCard(entry, onReadImage, modifier)
         is ChatEntry.Thinking -> ThinkingCard(entry, modifier)
         is ChatEntry.TurnActivity -> TurnActivityCard(entry, onReadImage, modifier)
+        is ChatEntry.ChangedFiles -> ChangedFilesCard(entry.files, modifier)
         is ChatEntry.SystemMessage -> SystemBubble(entry.content, modifier)
         is ChatEntry.DebugInfo -> DebugInfoCard(entry, modifier)
         is ChatEntry.ContextCompactionStatus -> ContextCompactionBubble(entry, modifier)
@@ -126,11 +140,21 @@ private fun TurnActivityCard(
     }
     var expanded by remember(entry.id) { mutableStateOf(false) }
     val calls = entry.activities.filterIsInstance<ChatEntry.ToolInvocations>().flatMap { it.invocations }
+    val messageCount = entry.activities
+        .filterIsInstance<ChatEntry.AssistantMessage>()
+        .count { it.content.isNotBlank() }
+    val summary = when {
+        entry.toolCount > 0 && messageCount > 0 ->
+            stringResource(R.string.msg_turn_summary_both, entry.toolCount, messageCount)
+        entry.toolCount > 0 -> stringResource(R.string.msg_turn_tool_summary, entry.toolCount)
+        messageCount > 0 -> stringResource(R.string.msg_turn_summary_messages, messageCount)
+        else -> stringResource(R.string.msg_thinking_process)
+    }
     Column(
         modifier = modifier.fillMaxWidth().testTag("turn_activity_${entry.id}").padding(horizontal = 16.dp),
     ) {
         ActivityHeader(
-            label = stringResource(R.string.msg_turn_tool_summary, entry.toolCount),
+            label = summary,
             preview = null,
             statusText = failedToolCount(calls),
             expanded = expanded,
@@ -184,6 +208,7 @@ private fun AssistantBubble(
     metrics: dev.clawseed.sdk.core.model.ResponseMetrics?,
     estimatedTokens: Int?,
     estimatedToolTokens: Int?,
+    stepCount: Int?,
     isStreaming: Boolean,
     presentation: dev.clawseed.sdk.core.model.ToolPresentation?,
     onRegenerate: (() -> Unit)?,
@@ -192,6 +217,7 @@ private fun AssistantBubble(
     onPresentationAction: ((String) -> Unit)?,
     isSpeakingThis: Boolean,
     onReadImage: (suspend (String) -> Result<ByteArray>)?,
+    onQuote: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -199,7 +225,7 @@ private fun AssistantBubble(
     val copiedText = stringResource(R.string.common_copied)
 
     Column(modifier = modifier.fillMaxWidth()) {
-        SelectionContainer {
+        SelectionContainer(modifier = Modifier.quoteContextMenuItem(onQuote)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 MarkdownContent(content = content, cacheDocument = !isStreaming, streaming = isStreaming)
                 presentation?.let { RichContentBlocks(it, onPresentationAction, onReadImage) }
@@ -207,20 +233,51 @@ private fun AssistantBubble(
         }
         if (!isStreaming && (metrics != null || estimatedTokens != null || estimatedToolTokens != null)) {
             val unavailable = stringResource(R.string.metrics_unavailable)
-            val ratio = metrics?.cacheHitRatio?.takeIf { it.isFinite() && it in 0.0..1.0 }
-                ?.let { String.format(java.util.Locale.getDefault(), "%.1f%%", it * 100) } ?: unavailable
-            val speed = metrics?.outputTokensPerSecond?.takeIf { it.isFinite() && it >= 0 }
-                ?.let { String.format(java.util.Locale.getDefault(), "%.1f tok/s", it) } ?: unavailable
-            val elapsed = metrics?.elapsedMs?.takeIf { it >= 0 }
-                ?.let { String.format(java.util.Locale.getDefault(), "%.2f s", it / 1000.0) } ?: unavailable
-            Text(
-                text = stringResource(R.string.msg_response_metrics,
-                    metrics?.inputTokens?.toString() ?: unavailable,
-                    metrics?.outputTokens?.toString() ?: unavailable, ratio, speed, elapsed),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            val locale = java.util.Locale.getDefault()
+            // One quiet footnote, close to dsh-Go's: time · steps · tokens · cache · speed.
+            val parts = buildList {
+                metrics?.elapsedMs?.takeIf { it >= 0 }?.let {
+                    add(String.format(locale, "%.2f s", it / 1000.0))
+                }
+                stepCount?.takeIf { it > 0 }?.let {
+                    add(stringResource(R.string.msg_footnote_steps, it))
+                }
+                if (metrics != null) {
+                    add(
+                        stringResource(
+                            R.string.msg_footnote_tokens,
+                            tokenCount(metrics.inputTokens),
+                            tokenCount(metrics.outputTokens),
+                        ),
+                    )
+                    metrics.cacheHitRatio?.takeIf { it.isFinite() && it in 0.0..1.0 }?.let {
+                        add(
+                            stringResource(
+                                R.string.msg_footnote_cache,
+                                String.format(locale, "%.1f%%", it * 100),
+                            ),
+                        )
+                    }
+                    metrics.outputTokensPerSecond?.takeIf { it.isFinite() && it >= 0 }?.let {
+                        add(
+                            stringResource(
+                                R.string.msg_footnote_speed,
+                                String.format(locale, "%.1f", it),
+                            ),
+                        )
+                    }
+                }
+            }
+            if (parts.isNotEmpty()) {
+                Text(
+                    text = parts.joinToString(" · "),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (estimatedTokens != null || estimatedToolTokens != null) {
                 Text(
                     text = stringResource(
@@ -257,8 +314,91 @@ private fun AssistantBubble(
                 if (onRegenerate != null) {
                     RegenerateButton(onClick = onRegenerate)
                 }
+                MessageMenuButton(
+                    onCopy = {
+                        clipboardManager.setText(AnnotatedString(content))
+                        Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                    },
+                    onQuote = onQuote?.let { quote -> { quote(content) } },
+                    onSpeak = onSpeak?.let { speak -> { speak(content) } },
+                    onRegenerate = onRegenerate,
+                )
             }
         }
+    }
+}
+
+/** The reply's overflow menu: copy, quote, read aloud, regenerate (no branching yet). */
+@Composable
+private fun MessageMenuButton(
+    onCopy: () -> Unit,
+    onQuote: (() -> Unit)?,
+    onSpeak: (() -> Unit)?,
+    onRegenerate: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            modifier = Modifier
+                .clip(ClawSeedShapes.Micro)
+                .clickable { open = true }
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = stringResource(R.string.msg_more_actions),
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.msg_copy)) },
+                onClick = {
+                    onCopy()
+                    open = false
+                },
+            )
+            onQuote?.let { quote ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.msg_quote)) },
+                    onClick = {
+                        quote()
+                        open = false
+                    },
+                )
+            }
+            onSpeak?.let { speak ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.msg_speak)) },
+                    onClick = {
+                        speak()
+                        open = false
+                    },
+                )
+            }
+            onRegenerate?.let { regenerate ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.msg_regenerate)) },
+                    onClick = {
+                        regenerate()
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Compact token counts for the turn footnote: `812`, `12.4k`, `—`. */
+private fun tokenCount(value: Long?): String {
+    if (value == null) return "—"
+    return if (value >= 10_000) {
+        String.format(java.util.Locale.getDefault(), "%.1fk", value / 1000.0)
+    } else {
+        value.toString()
     }
 }
 
@@ -497,6 +637,16 @@ private fun ToolInvocationsCard(
 ) {
     var expanded by remember(entry.id) { mutableStateOf(false) }
     val calls = entry.invocations
+    if (toolCallsGroupable(calls)) {
+        ToolCallGroup(
+            calls = calls,
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+            onReadImage = onReadImage,
+            modifier = modifier,
+        )
+        return
+    }
     val running = calls.firstOrNull { it.running }
     val completed = calls.count { it.toolResult != null }
     val current = running ?: calls.singleOrNull()
@@ -522,6 +672,70 @@ private fun ToolInvocationsCard(
             }
         }
     }
+}
+
+/**
+ * Folds three or more calls into one summary row. Running calls stay visible below the
+ * summary so live progress is never hidden; expanding lists every call under a thin rule.
+ */
+@Composable
+private fun ToolCallGroup(
+    calls: List<ToolCallInfo>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onReadImage: (suspend (String) -> Result<ByteArray>)?,
+    modifier: Modifier = Modifier,
+) {
+    val running = toolGroupLiveCalls(calls)
+    val completed = calls.count { it.toolResult != null }
+    val progress = if (running.isNotEmpty()) "$completed/${calls.size}" else null
+    val status = listOfNotNull(progress, failedToolCount(calls)).joinToString(" · ")
+    val resources = LocalContext.current.resources
+    val label = toolGroupCounts(calls).joinToString(" · ") { group ->
+        resources.getQuantityString(group.phrase.labelRes(), group.count, group.count)
+    }
+    val lineColor = MaterialTheme.colorScheme.outlineVariant
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        ActivityHeader(
+            label = label,
+            preview = null,
+            statusText = status,
+            expanded = expanded,
+            onClick = onToggle,
+            glyph = { ToolStatusIcon(toolStatus(calls)) },
+        )
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .drawBehind {
+                        val stroke = 1.dp.toPx()
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(stroke / 2f, 0f),
+                            end = Offset(stroke / 2f, size.height),
+                            strokeWidth = stroke,
+                        )
+                    }
+                    .padding(start = 10.dp),
+            ) {
+                for (inv in calls) ToolCallRow(inv, onReadImage)
+            }
+        }
+        AnimatedVisibility(visible = !expanded && running.isNotEmpty()) {
+            Column {
+                for (inv in running) ToolCallRow(inv, onReadImage)
+            }
+        }
+    }
+}
+
+private fun ToolGroupPhrase.labelRes(): Int = when (this) {
+    ToolGroupPhrase.Command -> R.plurals.msg_group_command
+    ToolGroupPhrase.Read -> R.plurals.msg_group_read
+    ToolGroupPhrase.Edit -> R.plurals.msg_group_edit
+    ToolGroupPhrase.Write -> R.plurals.msg_group_write
+    ToolGroupPhrase.Search -> R.plurals.msg_group_search
+    ToolGroupPhrase.Other -> R.plurals.msg_group_other
 }
 
 @Composable
@@ -715,6 +929,9 @@ private fun ToolCallRow(
     modifier: Modifier = Modifier,
 ) {
     var detailExpanded by remember { mutableStateOf(false) }
+    val diff = remember(inv.toolCallId, inv.toolArgs, inv.toolSuccess) {
+        if (inv.toolSuccess == false) null else toolDiffOf(inv)
+    }
     Column(
         modifier = modifier.fillMaxWidth().clip(ClawSeedShapes.Content)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
@@ -722,9 +939,14 @@ private fun ToolCallRow(
     ) {
         ActivityHeader(
             label = toolLabel(inv),
-            preview = inv.toolResult?.lineSequence()?.firstOrNull()?.take(100),
+            preview = inv.toolResult?.let { stripAnsi(it).lineSequence().firstOrNull()?.take(100) },
             expanded = detailExpanded,
             onClick = { detailExpanded = !detailExpanded },
+            statusContent = if (diff != null) {
+                { ToolDiffCounts(diff) }
+            } else {
+                null
+            },
             glyph = { ToolStatusIcon(toolStatus(listOf(inv))) },
         )
         AnimatedVisibility(visible = detailExpanded) {
@@ -736,33 +958,9 @@ private fun ToolCallRow(
 @Composable
 private fun ToolDetails(inv: ToolCallInfo, onReadImage: (suspend (String) -> Result<ByteArray>)?) {
     Column(modifier = Modifier.padding(top = 6.dp)) {
-        Text(
-            text = "${inv.toolName} · ${stringResource(R.string.msg_parameters)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = formatJson(inv.toolArgs),
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        if (inv.toolResult != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.msg_result),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            SelectionContainer {
-                Text(
-                    text = inv.toolResult,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
+        // Per-tool rendering: commands keep terminal colours, reads get line numbers,
+        // edits become a diff, writes highlight their content.
+        ToolDetailContent(inv)
         inv.presentation?.let { presentation ->
             Spacer(modifier = Modifier.height(8.dp))
             RichContentBlocks(

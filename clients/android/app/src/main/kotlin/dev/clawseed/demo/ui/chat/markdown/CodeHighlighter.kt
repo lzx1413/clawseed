@@ -137,8 +137,124 @@ private val BLOCK_COMMENT_REGEX = Regex("/\\*[\\s\\S]*?\\*/")
 
 private data class Span(val range: IntRange, val color: Color)
 
+/** Above this length the block is left plain: highlighting it would block the frame. */
+private const val MAX_HIGHLIGHT_CHARS = 20_000
+
+/** Lines per highlighted chunk; chunks are cached so a streaming tail only redoes the last. */
+private const val CHUNK_LINES = 200
+
+/** A chunk never grows past this, even when no comment/string boundary was found. */
+private const val CHUNK_MAX_LINES = 400
+
+private const val CHUNK_CACHE_ENTRIES = 64
+
+private data class ChunkKey(val code: String, val language: String, val colors: HighlightColors)
+
+private val chunkCache = object : LinkedHashMap<ChunkKey, AnnotatedString>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChunkKey, AnnotatedString>?): Boolean =
+        size > CHUNK_CACHE_ENTRIES
+}
+
+/** Long code is split and cached by chunk, so appended streaming text only re-highlights the last. */
 internal fun highlightCode(code: String, language: String?, colors: HighlightColors): AnnotatedString {
+    if (code.length > MAX_HIGHLIGHT_CHARS) return AnnotatedString(code)
     val lang = language?.lowercase() ?: return AnnotatedString(code)
+    val chunks = codeChunks(code)
+    if (chunks.size == 1) return highlightChunk(chunks[0], lang, colors)
+    return buildAnnotatedString {
+        for (chunk in chunks) append(highlightChunk(chunk, lang, colors))
+    }
+}
+
+private fun highlightChunk(code: String, language: String, colors: HighlightColors): AnnotatedString {
+    val key = ChunkKey(code, language, colors)
+    synchronized(chunkCache) { chunkCache[key] }?.let { return it }
+    val span = highlightCodeUnchunked(code, language, colors)
+    synchronized(chunkCache) { chunkCache[key] = span }
+    return span
+}
+
+/**
+ * Split [code] into chunks that can be highlighted on their own, concatenating back to the
+ * input. A cut is made at [CHUNK_LINES] when the previous line is blank and the next starts
+ * at the left margin (usually the next declaration), and never inside a block comment or a
+ * multi-line string. Without such a boundary the chunk is cut at [CHUNK_MAX_LINES].
+ */
+internal fun codeChunks(code: String): List<String> {
+    var line = 0
+    var start = 0
+    while (line < CHUNK_LINES) {
+        val end = code.indexOf('\n', start)
+        if (end < 0 || end + 1 == code.length) return listOf(code)
+        start = end + 1
+        line++
+    }
+
+    val lines = mutableListOf<String>()
+    var at = 0
+    while (at < code.length) {
+        val end = code.indexOf('\n', at)
+        val next = if (end < 0) code.length else end + 1
+        lines.add(code.substring(at, next))
+        at = next
+    }
+
+    val chunks = mutableListOf<String>()
+    var chunkStart = 0
+    var comments = 0
+    var quote: String? = null
+    for (index in lines.indices) {
+        val text = lines[index]
+        val count = index - chunkStart
+        if (count >= CHUNK_MAX_LINES ||
+            (count >= CHUNK_LINES && comments == 0 && quote == null &&
+                lines[index - 1].isBlank() && TOP_LEVEL_LINE.containsMatchIn(text))
+        ) {
+            chunks.add(lines.subList(chunkStart, index).joinToString(""))
+            chunkStart = index
+        }
+        // A rough scan: does a block comment or a multi-line string cross this line?
+        var i = 0
+        while (i < text.length) {
+            val open = quote
+            if (comments > 0) {
+                when {
+                    text.startsWith("/*", i) -> { comments++; i += 2 }
+                    text.startsWith("*/", i) -> { comments--; i += 2 }
+                    else -> i++
+                }
+            } else if (open != null) {
+                when {
+                    text[i] == '\\' -> i += 2
+                    text.startsWith(open, i) -> { quote = null; i += open.length }
+                    else -> i++
+                }
+            } else {
+                when {
+                    text.startsWith("//", i) || text[i] == '#' -> break
+                    text.startsWith("/*", i) -> { comments++; i += 2 }
+                    text[i] == '"' || text[i] == '\'' || text[i] == '`' -> {
+                        val mark = text[i]
+                        val triple = "" + mark + mark + mark
+                        quote = if (text.startsWith(triple, i)) triple else "$mark"
+                        i += quote!!.length
+                    }
+                    else -> i++
+                }
+            }
+        }
+        // A single or double quote does not cross lines (apostrophes and Rust lifetimes
+        // would otherwise swallow the rest of the file).
+        if (quote == "\"" || quote == "'") quote = null
+    }
+    chunks.add(lines.subList(chunkStart, lines.size).joinToString(""))
+    return chunks
+}
+
+private val TOP_LEVEL_LINE = Regex("^[A-Za-z0-9_]")
+
+private fun highlightCodeUnchunked(code: String, language: String, colors: HighlightColors): AnnotatedString {
+    val lang = language
     val keywordRegex = KEYWORD_REGEXES[lang]
     val hasStrings = lang !in setOf("plain", "text", "")
     val hasNumbers = hasStrings && lang !in setOf("xml", "html")

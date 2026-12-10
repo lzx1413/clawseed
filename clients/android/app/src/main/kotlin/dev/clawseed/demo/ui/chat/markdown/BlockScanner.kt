@@ -462,6 +462,12 @@ internal object BlockScanner {
     // Table
     // =========================================================================================
 
+    /** [index] is a table header whose delimiter row follows on the next line. */
+    private fun isTableHeader(lines: List<String>, index: Int, end: Int): Boolean {
+        if (index + 1 >= end || !lines[index].contains('|')) return false
+        return TABLE_SEPARATOR_REGEX.matchEntire(lines[index + 1]) != null
+    }
+
     private fun parseTable(
         lines: List<String>,
         start: Int,
@@ -562,6 +568,9 @@ internal object BlockScanner {
                 if (HR_REGEX.matchEntire(line) != null) break
                 if (BLOCKQUOTE_REGEX.matchEntire(line) != null) break
                 if (isListOpener(line)) break
+                // A table may not interrupt a paragraph in GFM, but models write it
+                // flush against the text above it; break so the main loop parses it.
+                if (isTableHeader(lines, i, end)) break
             }
             if (accum.isNotEmpty()) accum.append('\n')
             accum.append(line)

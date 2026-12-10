@@ -33,6 +33,15 @@ sealed class ChatEntry {
         val estimatedTokens: Int? = null,
         val estimatedToolTokens: Int? = null,
         val presentation: dev.clawseed.sdk.core.model.ToolPresentation? = null,
+        /** Tool calls in the completed turn this answer closes; null when it closed none. */
+        val stepCount: Int? = null,
+    ) : ChatEntry()
+
+    /** The files a completed turn changed, shown after its process fold. */
+    data class ChangedFiles(
+        override val id: String,
+        override val timestamp: Long,
+        val files: List<FileChange>,
     ) : ChatEntry()
 
     data class ToolInvocations(

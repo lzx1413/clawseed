@@ -105,6 +105,7 @@ import dev.clawseed.demo.ui.chat.components.ChatErrorDialog
 import dev.clawseed.demo.ui.chat.components.AskUserPrompt
 import dev.clawseed.demo.ui.chat.components.EmptyChatState
 import dev.clawseed.demo.ui.chat.components.MessageBubble
+import dev.clawseed.demo.ui.chat.components.appendQuote
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.persona.PersonaDot
@@ -513,6 +514,9 @@ fun ChatScreen(
                                     if (viewModel.sendMessage(command, uiState.currentSessionId)) feel.play(Haptic.Send)
                                 }) else null,
                                 isSpeakingThis = canSpeak && uiState.speakingMessageId == entry.id,
+                                onQuote = { quoted ->
+                                    viewModel.updateDraft(draftKey, appendQuote(input, quoted))
+                                },
                             )
                         }
                     }

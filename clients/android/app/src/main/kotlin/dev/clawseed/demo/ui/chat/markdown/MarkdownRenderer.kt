@@ -72,6 +72,7 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
                     language = block.language,
                     code = block.code,
                     modifier = Modifier.padding(vertical = 4.dp),
+                    streaming = cursor,
                 )
             }
         }

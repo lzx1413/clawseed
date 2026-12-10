@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import dev.clawseed.demo.ui.chat.markdown.MarkdownContent
+import dev.clawseed.demo.ui.chat.markdown.StreamingMarkdownRepair
 import dev.clawseed.demo.ui.chat.markdown.chatMarkdownCache
 import dev.clawseed.demo.ui.chat.markdown.MarkdownDocument
 import dev.clawseed.demo.ui.chat.markdown.Paragraph
@@ -33,16 +34,24 @@ fun MarkdownContent(
     cacheDocument: Boolean = true,
     streaming: Boolean = false,
 ) {
-    val cached = remember(content, cacheDocument) {
-        if (cacheDocument) chatMarkdownCache.get(content) else null
+    // A streaming snapshot is never a cache entry: every delta is a new string and
+    // would push finished documents out of the LRU.
+    val cacheable = cacheDocument && !streaming
+    val cached = remember(content, cacheable) {
+        if (cacheable) chatMarkdownCache.get(content) else null
     }
+    // One repair per row: appended text reuses the scan of its finished lines.
+    val repair = remember { StreamingMarkdownRepair() }
     val latestContent by rememberUpdatedState(content)
-    val parsed by produceState(cached, cacheDocument) {
+    val parsed by produceState(cached, cacheable, streaming) {
         // Keep one parser per row. If parsing is slower than the stream, consume
         // the latest snapshot next instead of accumulating cancelled CPU work.
         snapshotFlow { latestContent }.conflate().collect { text ->
-            value = (if (cacheDocument) chatMarkdownCache.get(text) else null)
-                ?: withContext(Dispatchers.Default) { chatMarkdownCache.parse(text, cacheDocument) }
+            value = withContext(Dispatchers.Default) {
+                val source = if (streaming) repair.repair(text) else text
+                (if (cacheable) chatMarkdownCache.get(source) else null)
+                    ?: chatMarkdownCache.parse(source, cacheable)
+            }
         }
     }
     // Keep the previous formatted stream while its next snapshot is parsed.

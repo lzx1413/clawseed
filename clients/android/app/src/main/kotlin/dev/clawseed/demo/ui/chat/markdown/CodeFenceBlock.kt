@@ -16,8 +16,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
@@ -30,18 +36,23 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** While code streams, it is highlighted again at most this often. */
+private const val HIGHLIGHT_INTERVAL_MS = 250L
 
 @Composable
 internal fun CodeFenceBlock(
     language: String?,
     code: String,
     modifier: Modifier = Modifier,
+    streaming: Boolean = false,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val highlightColors = remember(colorScheme) { codeHighlightColors(colorScheme) }
-    val highlighted = remember(code, language, highlightColors) {
-        highlightCode(code, language, highlightColors)
-    }
+    val highlighted = highlightedCode(code, language, highlightColors, streaming)
     val clipboard = LocalClipboardManager.current
 
     Surface(
@@ -80,6 +91,49 @@ internal fun CodeFenceBlock(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+        }
+    }
+}
+
+/**
+ * The highlighted span for [code]. A finished block is highlighted at once. While it streams,
+ * the last highlight is reused and only the text appended since then is drawn plain, until
+ * the next [HIGHLIGHT_INTERVAL_MS] tick highlights the latest code on a background thread.
+ */
+@Composable
+private fun highlightedCode(
+    code: String,
+    language: String?,
+    colors: HighlightColors,
+    streaming: Boolean,
+): AnnotatedString {
+    if (!streaming) {
+        return remember(code, language, colors) { highlightCode(code, language, colors) }
+    }
+    val latest by rememberUpdatedState(code)
+    var base by remember { mutableStateOf(highlightCode(code, language, colors)) }
+    var baseCode by remember { mutableStateOf(code) }
+
+    LaunchedEffect(language, colors) {
+        while (true) {
+            delay(HIGHLIGHT_INTERVAL_MS)
+            val text = latest
+            if (text == baseCode) continue
+            val span = withContext(Dispatchers.Default) { highlightCode(text, language, colors) }
+            base = span
+            baseCode = text
+        }
+    }
+
+    return remember(code, base, baseCode) {
+        when {
+            code == baseCode -> base
+            code.startsWith(baseCode) -> buildAnnotatedString {
+                append(base)
+                append(code.substring(baseCode.length))
+            }
+            // The text was replaced rather than extended: plain until the next tick.
+            else -> AnnotatedString(code)
         }
     }
 }

@@ -143,6 +143,23 @@
     <string name="msg_tool_calling">Tool calling…</string>
     <string name="msg_tool_calls">Tool calls (%1$d)</string>
     <string name="msg_turn_tool_summary">This turn called %1$d tools</string>
+    <string name="msg_turn_summary_both">This turn: %1$d tool calls · %2$d messages</string>
+    <string name="msg_turn_summary_messages">This turn: %1$d messages</string>
+    <string name="msg_command">Command</string>
+    <string name="msg_file">File</string>
+    <string name="msg_changes">Changes</string>
+    <string name="msg_content">Content</string>
+    <string name="msg_show_all_lines">Show all %1$d lines</string>
+    <string name="msg_more_lines">+%1$d more lines</string>
+    <string name="msg_file_changed">1 file changed</string>
+    <string name="msg_files_changed">%1$d files changed</string>
+    <string name="msg_footnote_steps">%1$d steps</string>
+    <string name="msg_footnote_tokens">%1$s in / %2$s out</string>
+    <string name="msg_footnote_cache">cache %1$s</string>
+    <string name="msg_footnote_speed">%1$s tok/s</string>
+    <string name="msg_quote">Quote</string>
+    <string name="msg_select_all">Select all</string>
+    <string name="msg_more_actions">More actions</string>
     <string name="msg_calling">Calling…</string>
     <string name="msg_parameters">Parameters</string>
     <string name="msg_result">Result</string>
@@ -936,4 +953,29 @@
     <string name="memory_index_failed">Index preparation failed</string>
     <string name="memory_search_hybrid">Keyword + semantic search</string>
     <string name="memory_search_keyword">Keyword search</string>
+
+    <plurals name="msg_group_command">
+        <item quantity="one">Ran %1$d command</item>
+        <item quantity="other">Ran %1$d commands</item>
+    </plurals>
+    <plurals name="msg_group_read">
+        <item quantity="one">Read %1$d file</item>
+        <item quantity="other">Read %1$d files</item>
+    </plurals>
+    <plurals name="msg_group_edit">
+        <item quantity="one">Edited %1$d file</item>
+        <item quantity="other">Edited %1$d files</item>
+    </plurals>
+    <plurals name="msg_group_write">
+        <item quantity="one">Wrote %1$d file</item>
+        <item quantity="other">Wrote %1$d files</item>
+    </plurals>
+    <plurals name="msg_group_search">
+        <item quantity="one">Searched %1$d time</item>
+        <item quantity="other">Searched %1$d times</item>
+    </plurals>
+    <plurals name="msg_group_other">
+        <item quantity="one">Called %1$d tool</item>
+        <item quantity="other">Called %1$d tools</item>
+    </plurals>
 </resources>

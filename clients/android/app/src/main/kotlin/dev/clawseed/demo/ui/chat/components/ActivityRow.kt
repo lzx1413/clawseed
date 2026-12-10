@@ -109,6 +109,7 @@ internal fun ActivityHeader(
     expanded: Boolean,
     onClick: () -> Unit,
     statusText: String? = null,
+    statusContent: (@Composable () -> Unit)? = null,
     glyph: @Composable () -> Unit,
 ) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -129,7 +130,9 @@ internal fun ActivityHeader(
                     style = MaterialTheme.typography.bodySmall, color = color)
             }
         }
-        if (!statusText.isNullOrBlank()) {
+        if (statusContent != null) {
+            statusContent()
+        } else if (!statusText.isNullOrBlank()) {
             Text(statusText, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = color)
         }
         Icon(Icons.Default.KeyboardArrowDown, null,

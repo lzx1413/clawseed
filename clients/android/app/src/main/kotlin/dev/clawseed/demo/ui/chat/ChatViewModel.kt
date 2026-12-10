@@ -16,9 +16,11 @@ import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
 import dev.clawseed.demo.BackgroundJobNotifier
 import dev.clawseed.demo.data.ChatEntry
+import dev.clawseed.demo.data.FileChange
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.data.ToolCallInfo
 import dev.clawseed.demo.data.TurnState
+import dev.clawseed.demo.data.fileChangesOf
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.TaskSessionMode
 import dev.clawseed.demo.ui.chat.markdown.toSpeakableText
@@ -330,18 +332,22 @@ internal data class SessionSlot(
             activities.clear()
         }
 
-        fun collapseActivitiesBefore(assistant: ChatEntry.AssistantMessage) {
-            if (activities.isEmpty()) return
-            val toolCount = activities
+        /** Folds the pending activities into one row and reports what they changed. */
+        fun collapseActivitiesBefore(assistant: ChatEntry.AssistantMessage): Pair<Int, List<FileChange>> {
+            val toolCalls = activities
                 .filterIsInstance<ChatEntry.ToolInvocations>()
-                .sumOf { it.invocations.size }
-            result += ChatEntry.TurnActivity(
-                id = "turn-activity-${assistant.id}",
-                timestamp = activities.first().timestamp,
-                activities = activities.toList(),
-                toolCount = toolCount,
-            )
-            activities.clear()
+                .flatMap { it.invocations }
+            val files = fileChangesOf(toolCalls)
+            if (activities.isNotEmpty()) {
+                result += ChatEntry.TurnActivity(
+                    id = "turn-activity-${assistant.id}",
+                    timestamp = activities.first().timestamp,
+                    activities = activities.toList(),
+                    toolCount = toolCalls.size,
+                )
+                activities.clear()
+            }
+            return toolCalls.size to files
         }
 
         for (entry in entries) {
@@ -352,8 +358,21 @@ internal data class SessionSlot(
                 }
                 is ChatEntry.Thinking, is ChatEntry.ToolInvocations -> activities += entry
                 is ChatEntry.AssistantMessage -> {
-                    if (!entry.isStreaming) collapseActivitiesBefore(entry) else flushActivities()
-                    result += entry
+                    if (!entry.isStreaming) {
+                        val (toolCount, files) = collapseActivitiesBefore(entry)
+                        result += if (toolCount > 0) entry.copy(stepCount = toolCount) else entry
+                        // The change card stays outside the fold, after the answer.
+                        if (files.isNotEmpty()) {
+                            result += ChatEntry.ChangedFiles(
+                                id = "changed-${entry.id}",
+                                timestamp = entry.timestamp,
+                                files = files,
+                            )
+                        }
+                    } else {
+                        flushActivities()
+                        result += entry
+                    }
                 }
                 else -> {
                     flushActivities()
