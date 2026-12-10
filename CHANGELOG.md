@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.4.2 — 2026-12-10
+
+### Android
+
+- The chat composer shows a context-pressure ring with a usage sheet for context-window use, cumulative input/output tokens, cache hit rate, and decoding speed. It appears only when the provider reports exact usage; the ring yields to the send button while the composer has text or attachments.
+- Assistant replies render LaTeX inline and display math, including formulas that are still streaming.
+- Landscape tablets use a persistent two-pane layout with the session list beside the chat; secondary pages use floating glass bars.
+- Theme settings add six color presets and a live custom hue picker; every accent keeps the contrast ratios of the tested palette.
+- Opt-in haptic feedback adds a small rhythm vocabulary for taps, send, completion, failure, and waiting prompts.
+- Chat streaming rendering follows dsh-Go: unfinished-markdown tail repair, tables, chunked code highlighting, folded turn summaries, typed tool details, and quote actions.
+- Chat errors open in a centred glass dialog with the full diagnostic chain and Retry.
+- Fresh installs enable all built-in tools and offer the Linux runtime setup once; existing configs and tool choices are preserved.
+- Removed the redundant assistant-reply overflow menu.
+
+### Runtime and tools
+
+- `session_start` reports `context_window_tokens`, and finished turns always emit response metrics (previously debug-only), so exact usage reaches the client and persisted history.
+- Bumped the Rust workspace and embedded SDK version to 0.7.2.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,639 workspace tests pass.
+- The Android app builds as versionCode 25 / versionName 2.4.2; app and SDK unit tests pass, and the context usage device tests pass on the emulator.
+- The signed release APK builds with `assembleRelease`.
+
 ## 2.4.1 — 2026-12-08
 
 ### Runtime and tools
