@@ -51,8 +51,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.theme.clawSeed
 import dev.clawseed.demo.ui.theme.success
-import dev.clawseed.demo.ui.theme.userBubble
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.data.ToolCallInfo
@@ -158,7 +158,7 @@ private fun UserBubble(content: String, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .clip(ClawSeedShapes.UserBubble)
-                .background(MaterialTheme.colorScheme.userBubble)
+                .background(MaterialTheme.clawSeed.userBubble)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             val selectionColors = TextSelectionColors(

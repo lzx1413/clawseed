@@ -526,14 +526,17 @@ The chat composer only takes focus on user interaction, so opening history does 
 
 On tablets (smallest width ≥ 600 dp) in landscape with at least 720 dp of window width, the history drawer becomes a persistent 340 dp left pane separated from the content by a vertical divider, and the chat or settings content is laid out beside it instead of being covered; the top-bar menu button is hidden. Portrait, narrow windows, and split-screen configurations keep the modal drawer.
 
-The app supports light/dark/system theme selection with an OLED mode option:
+The app supports light/dark/system theme selection, an OLED mode, and a choice of theme color:
 
-Colors are centralized in `ui/theme/AppColors.kt`: neutral gray surfaces, warm gold actions and selections, green success states, and red errors and destructive actions. The composer uses a neutral outline that turns gold on focus. Persona colors remain in avatars and labels with only a subtle tint on large surfaces; label contrast follows the selected app theme.
+Colors are centralized in `ui/theme/AppColors.kt` and `ui/theme/AppAccent.kt`: neutral gray surfaces, teal actions and selections, green success states, and red errors and destructive actions. The composer uses a neutral outline that turns to the accent on focus. Persona colors remain in avatars and labels with only a subtle tint on large surfaces; label contrast follows the selected app theme.
 
 - **System** — Follows Android system setting (default)
 - **Light** — Always light theme
 - **Dark** — Always dark theme
 - **OLED** — Dark theme with true black backgrounds for OLED displays
+- **Theme color** — Sea Mist (default), Mist Blue, Dusk Violet, Pine Green, Amber, Graphite, or Custom
+
+Theme color presets are derived rather than hand-picked: each role keeps the default palette's relative luminance and swaps its hue in OKLCH, and surfaces and outlines take a faint tint of the accent. Contrast is therefore preserved for every preset, and the unit tests assert the palette matrix across all six presets in light, dark, and OLED. Custom adds a hue slider after the swatches: dragging recolors the app live at the same luminance, so the contrast guarantees hold for any hue. The default Sea Mist leaves the shipped palette untouched.
 
 ## Soul Customization
 

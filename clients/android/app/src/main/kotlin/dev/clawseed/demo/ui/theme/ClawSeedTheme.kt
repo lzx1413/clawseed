@@ -2,6 +2,9 @@ package dev.clawseed.demo.ui.theme
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
@@ -20,13 +23,28 @@ val Typography.supporting: TextStyle get() = bodySmall
 val Typography.metadata: TextStyle get() = labelSmall
 
 @Composable
-fun ClawSeedTheme(dark: Boolean = false, oled: Boolean = false, content: @Composable () -> Unit) {
-    // Compose animation clocks already honor the system animator duration scale.
-    MaterialTheme(
-        colorScheme = appColorScheme(dark, oled),
-        typography = ClawSeedTypography,
-        shapes = Shapes(ClawSeedShapes.Compact, ClawSeedShapes.Small, ClawSeedShapes.Field,
-            ClawSeedShapes.Card, ClawSeedShapes.Input),
-        content = content,
-    )
+fun ClawSeedTheme(
+    dark: Boolean = false,
+    oled: Boolean = false,
+    accent: AppAccent = AppAccent.Mist,
+    content: @Composable () -> Unit,
+) {
+    val scheme = remember(dark, oled, accent) { appColorScheme(dark, oled, accent) }
+    val clawSeed = remember(scheme, accent) { clawSeedColors(scheme, accent) }
+    CompositionLocalProvider(LocalClawSeedColors provides clawSeed) {
+        // Compose animation clocks already honor the system animator duration scale.
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = ClawSeedTypography,
+            shapes = Shapes(ClawSeedShapes.Compact, ClawSeedShapes.Small, ClawSeedShapes.Field,
+                ClawSeedShapes.Card, ClawSeedShapes.Input),
+            content = content,
+        )
+    }
 }
+
+/** Accent-dependent roles that [ColorScheme] cannot carry. */
+val MaterialTheme.clawSeed: ClawSeedColors
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalClawSeedColors.current

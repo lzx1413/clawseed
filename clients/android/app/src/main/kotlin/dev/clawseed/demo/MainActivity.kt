@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import dev.clawseed.demo.ui.theme.AppAccent
 import dev.clawseed.demo.ui.theme.ClawSeedTheme
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -110,6 +111,8 @@ class MainActivity : ComponentActivity() {
             }
             val themeMode by localStore.themeMode.collectAsState(initial = "system")
             val oledMode by localStore.oledMode.collectAsState(initial = false)
+            val accentId by localStore.accentId.collectAsState(initial = "mist")
+            val accentHue by localStore.accentHue.collectAsState(initial = 224f)
             val useDarkTheme = when (themeMode) {
                 "light" -> false
                 "dark" -> true
@@ -124,7 +127,7 @@ class MainActivity : ComponentActivity() {
                 insetsController.isAppearanceLightStatusBars = !useDarkTheme
                 insetsController.isAppearanceLightNavigationBars = !useDarkTheme
             }
-            ClawSeedTheme(dark = useDarkTheme, oled = oledMode) {
+            ClawSeedTheme(dark = useDarkTheme, oled = oledMode, accent = AppAccent.fromId(accentId, accentHue)) {
                 val scheme = MaterialTheme.colorScheme
                 Surface(
                     modifier = Modifier.fillMaxSize(),

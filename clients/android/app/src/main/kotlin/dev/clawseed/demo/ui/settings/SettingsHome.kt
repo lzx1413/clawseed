@@ -1,9 +1,16 @@
 package dev.clawseed.demo.ui.settings
 
 import android.app.Activity
+import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -12,10 +19,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
@@ -24,6 +46,9 @@ import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
 import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.SettingsRow
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
+import dev.clawseed.demo.ui.theme.AppAccent
+import dev.clawseed.demo.ui.theme.ClawSeedSizes
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @Composable
@@ -126,6 +151,8 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
     val theme by store.themeMode.collectAsState(initial = "system")
     val language by store.languageMode.collectAsState(initial = "system")
     val oled by store.oledMode.collectAsState(initial = false)
+    val accentId by store.accentId.collectAsState(initial = "mist")
+    val accentHue by store.accentHue.collectAsState(initial = 224f)
     val backend by store.speechBackend.collectAsState(initial = "system")
     val speech by store.speechOutputEnabled.collectAsState(initial = false)
     val scope = rememberCoroutineScope()
@@ -146,6 +173,36 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
             SettingsSwitchRow(stringResource(R.string.settings_oled_mode), oled,
                 { value -> scope.launch { store.setOledMode(value) } }, icon = { GroupIcon(Icons.Default.Settings, tint) })
         }
+        val accent = AppAccent.fromId(accentId, accentHue)
+        SettingsRow(
+            stringResource(R.string.settings_accent),
+            icon = { GroupIcon(Icons.Default.Star, tint) },
+            trailing = {
+                Text(stringResource(accent.label), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+        )
+        ThemeSwatches(accent, AppAccent.presets + AppAccent.custom(accentHue), controls) { chosen ->
+            scope.launch { store.setAccentId(chosen.id) }
+        }
+        if (accent.isCustom) {
+            val lastHueWrite = remember { longArrayOf(0L) }
+            HueSlider(
+                hue = accentHue,
+                modifier = controls.padding(top = 4.dp),
+                onHue = { hue ->
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastHueWrite[0] >= 80) {
+                        lastHueWrite[0] = now
+                        scope.launch { store.setAccentHue(hue) }
+                    }
+                },
+                onHueCommit = { hue ->
+                    lastHueWrite[0] = SystemClock.uptimeMillis()
+                    scope.launch { store.setAccentHue(hue) }
+                },
+            )
+        }
         SettingsRow(stringResource(R.string.settings_language), icon = { GroupIcon(Icons.Default.Edit, tint) })
         ClawSeedSegmentedPill(
             listOf(stringResource(R.string.settings_language_system), stringResource(R.string.settings_language_chinese),
@@ -158,6 +215,125 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
         val engineName = stringResource(if (backend == "mimo") R.string.settings_voice_backend_mimo else R.string.settings_voice_backend_system)
         Entry(R.string.settings_voice, Icons.Default.PlayArrow, tint,
             if (speech) engineName else "$engineName · ${stringResource(R.string.settings_voice_off)}", onVoice)
+    }
+}
+
+/** One dot per theme color, spread evenly; the selected one carries a ring and a check. */
+@Composable
+private fun ThemeSwatches(
+    selected: AppAccent,
+    options: List<AppAccent>,
+    modifier: Modifier = Modifier,
+    onSelect: (AppAccent) -> Unit,
+) {
+    Row(modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+        options.forEach { accent ->
+            val isSelected = accent == selected
+            val label = stringResource(accent.label)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(ClawSeedSizes.TouchTarget)
+                    .clip(CircleShape)
+                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(accent) })
+                    .semantics { contentDescription = label },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .background(accent.swatch, CircleShape)
+                        .border(
+                            if (isSelected) 2.dp else 1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(Icons.Default.Check, null, Modifier.size(14.dp),
+                            tint = if (accent.swatch.luminance() > 0.5f) Color.Black else Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The custom accent's hue track: a 0–360° gradient with the knob showing the
+ * colour at that hue. The knob follows the finger; [onHue] is rate-limited by
+ * the caller so the theme follows live without writing every frame.
+ */
+@Composable
+private fun HueSlider(
+    hue: Float,
+    modifier: Modifier = Modifier,
+    onHue: (Float) -> Unit,
+    onHueCommit: (Float) -> Unit,
+) {
+    val wheel = remember { (0..360 step 15).map { AppAccent.custom(it.toFloat()).swatch } }
+    val thumb = AppAccent.custom(hue).swatch
+    val surface = MaterialTheme.colorScheme.surface
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    val label = stringResource(R.string.settings_accent_hue)
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val shown = dragging ?: hue
+    val hueNow by rememberUpdatedState(onHue)
+    val hueCommit by rememberUpdatedState(onHueCommit)
+
+    fun hueAt(x: Float, width: Float, pad: Float): Float =
+        ((x - pad) / (width - 2 * pad)).coerceIn(0f, 1f) * 360f
+
+    Canvas(
+        modifier
+            .height(48.dp)
+            .pointerInput(Unit) {
+                val pad = 14.dp.toPx()
+                detectTapGestures { offset ->
+                    hueCommit(hueAt(offset.x, size.width.toFloat(), pad))
+                }
+            }
+            .pointerInput(Unit) {
+                val pad = 14.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { offset -> dragging = hueAt(offset.x, size.width.toFloat(), pad) },
+                    onDragEnd = {
+                        dragging?.let(hueCommit)
+                        dragging = null
+                    },
+                    onDragCancel = { dragging = null },
+                ) { change, _ ->
+                    change.consume()
+                    val target = hueAt(change.position.x, size.width.toFloat(), pad)
+                    dragging = target
+                    hueNow(target)
+                }
+            }
+            .semantics {
+                contentDescription = label
+                stateDescription = "${shown.roundToInt()}°"
+                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..360f)
+                setProgress { target ->
+                    hueCommit(target.coerceIn(0f, 360f))
+                    true
+                }
+            },
+    ) {
+        val pad = 14.dp.toPx()
+        val trackHeight = 12.dp.toPx()
+        val left = pad
+        val right = size.width - pad
+        drawRoundRect(
+            brush = Brush.horizontalGradient(wheel, startX = left, endX = right),
+            topLeft = Offset(left, (size.height - trackHeight) / 2f),
+            size = Size(right - left, trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f),
+        )
+        val knobX = left + (shown / 360f) * (right - left)
+        drawCircle(surface, radius = 14.dp.toPx(), center = Offset(knobX, center.y))
+        drawCircle(outline, radius = 14.dp.toPx(), center = Offset(knobX, center.y), style = Stroke(1.dp.toPx()))
+        drawCircle(thumb, radius = 10.dp.toPx(), center = Offset(knobX, center.y))
     }
 }
 

@@ -299,6 +299,15 @@
     <string name="settings_theme_system">跟随系统</string>
     <string name="settings_oled_mode">OLED 纯黑背景</string>
     <string name="settings_oled_mode_desc">使用纯黑背景以节省 OLED 屏幕电量</string>
+    <string name="settings_accent">主题色</string>
+    <string name="settings_accent_mist">海雾</string>
+    <string name="settings_accent_blue">雾蓝</string>
+    <string name="settings_accent_violet">暮紫</string>
+    <string name="settings_accent_green">松绿</string>
+    <string name="settings_accent_amber">琥珀</string>
+    <string name="settings_accent_graphite">石墨</string>
+    <string name="settings_accent_custom">自定义</string>
+    <string name="settings_accent_hue">色相</string>
     <string name="settings_language">语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_english">English</string>

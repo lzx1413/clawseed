@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
-import dev.clawseed.demo.ui.theme.inputRestingBorder
+import dev.clawseed.demo.ui.theme.clawSeed
 import dev.clawseed.demo.ui.theme.rowTitle
 
 @Composable
@@ -36,6 +36,6 @@ fun ClawSeedTextField(value: String, onValueChange: (String) -> Unit, modifier: 
             unfocusedContainerColor = if (glass) colors.surface.copy(alpha = 0.24f) else colors.surfaceContainerLow,
             disabledContainerColor = if (glass) colors.surface.copy(alpha = 0.18f) else colors.surfaceContainerLow,
             errorContainerColor = if (glass) colors.surface.copy(alpha = 0.36f) else colors.surfaceContainerLow,
-            unfocusedBorderColor = if (glass) colors.outlineVariant.copy(alpha = 0.5f) else colors.inputRestingBorder,
+            unfocusedBorderColor = if (glass) colors.outlineVariant.copy(alpha = 0.5f) else MaterialTheme.clawSeed.inputRestingBorder,
             focusedBorderColor = colors.primary, errorBorderColor = colors.error))
 }

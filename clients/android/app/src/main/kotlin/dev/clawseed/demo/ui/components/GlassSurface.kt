@@ -45,8 +45,7 @@ import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
 import dev.clawseed.demo.ui.theme.ClawSeedSpacing
 import dev.clawseed.demo.ui.theme.cardBorder
-import dev.clawseed.demo.ui.theme.primaryActionBorder
-import dev.clawseed.demo.ui.theme.primaryActionLabel
+import dev.clawseed.demo.ui.theme.clawSeed
 
 enum class GlassLevel { Chrome, Sheet, Surface, Pill, FloatingInput, Elevated }
 
@@ -231,10 +230,10 @@ fun GlassButton(
     // Light primary actions keep the tonal fill but use a darker label and a solid
     // border so they outrank selection states on the same container.
     val prominentLight = prominent && !dangerous && scheme.surface.luminance() > 0.5f
-    val prominentAccent = if (prominentLight) scheme.primaryActionBorder else accent
+    val prominentAccent = if (prominentLight) MaterialTheme.clawSeed.primaryActionBorder else accent
     val contentColor = when {
         !enabled -> scheme.onSurface.copy(alpha = 0.38f)
-        prominentLight -> scheme.primaryActionLabel
+        prominentLight -> MaterialTheme.clawSeed.primaryActionLabel
         else -> accent
     }
     val containerColor = when {

@@ -3,6 +3,8 @@ package dev.clawseed.demo.ui.theme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 
@@ -84,11 +86,52 @@ private val LightColors = lightColorScheme(
     scrim = Color.Black,
 )
 
-internal fun appColorScheme(dark: Boolean, oled: Boolean = false): ColorScheme = when {
-    !dark -> LightColors
-    oled -> DarkColors.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black)
-    else -> DarkColors
+internal fun appColorScheme(
+    dark: Boolean,
+    oled: Boolean = false,
+    accent: AppAccent = AppAccent.Mist,
+): ColorScheme {
+    val base = when {
+        !dark -> LightColors
+        oled -> DarkColors.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black)
+        else -> DarkColors
+    }
+    return accent.applyTo(base)
 }
+
+/**
+ * Roles M3's [ColorScheme] has no slot for. They depend on the accent, so they
+ * live beside the scheme instead of being derived from it alone; [ClawSeedTheme]
+ * provides them through [LocalClawSeedColors].
+ */
+@Immutable
+data class ClawSeedColors(
+    val primaryActionLabel: Color,
+    val primaryActionBorder: Color,
+    val userBubble: Color,
+    val inputRestingBorder: Color,
+)
+
+internal val LocalClawSeedColors = staticCompositionLocalOf<ClawSeedColors> {
+    error("ClawSeedColors is only available inside ClawSeedTheme")
+}
+
+internal fun clawSeedColors(scheme: ColorScheme, accent: AppAccent): ClawSeedColors {
+    if (scheme.surface.luminance() < 0.5f) {
+        return ClawSeedColors(scheme.primary, scheme.primary, scheme.surfaceContainerHigh, scheme.outline)
+    }
+    return ClawSeedColors(
+        primaryActionLabel = accent.accentTint(LightPrimaryActionLabel),
+        primaryActionBorder = accent.accentTint(LightPrimaryActionBorder),
+        userBubble = accent.neutralTint(LightUserBubble),
+        inputRestingBorder = accent.neutralTint(LightInputRestingBorder),
+    )
+}
+
+private val LightPrimaryActionLabel = Color(0xFF24505F)
+private val LightPrimaryActionBorder = Color(0xFF2F5D6E)
+private val LightUserBubble = Color(0xFFC6CFDB)
+private val LightInputRestingBorder = Color(0xFF858E9B)
 
 // Success is separate from neutral selection containers and blue-gray actions.
 internal val ColorScheme.success: Color
@@ -99,23 +142,9 @@ internal val ColorScheme.success: Color
 private val ColorScheme.isLightSurface: Boolean
     get() = surface.luminance() > 0.5f
 
-// Tonal primary actions keep the pale container but outrank selection states,
-// which share that container with a softer border and regular label color.
-internal val ColorScheme.primaryActionLabel: Color
-    get() = if (isLightSurface) Color(0xFF24505F) else primary
-
-internal val ColorScheme.primaryActionBorder: Color
-    get() = if (isLightSurface) Color(0xFF2F5D6E) else primary
-
+// Selection states share the primary container with a softer border.
 internal val ColorScheme.selectedBorder: Color
     get() = if (isLightSurface) primary.copy(alpha = 0.55f) else primary
-
-internal val ColorScheme.userBubble: Color
-    get() = if (isLightSurface) Color(0xFFC6CFDB) else surfaceContainerHigh
-
-// Lightest resting border that still meets 3:1 against the field fill (WCAG 1.4.11).
-internal val ColorScheme.inputRestingBorder: Color
-    get() = if (isLightSurface) Color(0xFF858E9B) else outline
 
 internal val ColorScheme.cardBorder: Color
     get() = outlineVariant

@@ -296,11 +296,20 @@
     <string name="settings_voice_test_failed">Test failed: %1$s</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
-    <string name="settings_theme_system">Follow System</string>
+    <string name="settings_theme_system">System</string>
     <string name="settings_oled_mode">OLED Pure Black</string>
     <string name="settings_oled_mode_desc">Use pure black background to save OLED screen power</string>
+    <string name="settings_accent">Theme color</string>
+    <string name="settings_accent_mist">Sea Mist</string>
+    <string name="settings_accent_blue">Mist Blue</string>
+    <string name="settings_accent_violet">Dusk Violet</string>
+    <string name="settings_accent_green">Pine Green</string>
+    <string name="settings_accent_amber">Amber</string>
+    <string name="settings_accent_graphite">Graphite</string>
+    <string name="settings_accent_custom">Custom</string>
+    <string name="settings_accent_hue">Hue</string>
     <string name="settings_language">Language</string>
-    <string name="settings_language_system">Follow System</string>
+    <string name="settings_language_system">System</string>
     <string name="settings_language_english">English</string>
     <string name="settings_language_chinese">中文</string>
 

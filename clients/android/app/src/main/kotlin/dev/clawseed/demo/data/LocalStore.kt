@@ -168,6 +168,24 @@ class LocalStore(private val context: Context) {
         store.edit { prefs -> prefs[KEY_OLED_MODE] = enabled }
     }
 
+    // --- Theme color (id of an AppAccent preset, or "custom") ---
+    private val KEY_ACCENT = stringPreferencesKey("accent_id")
+
+    val accentId: Flow<String> = store.data.map { it[KEY_ACCENT] ?: "mist" }
+
+    suspend fun setAccentId(id: String) {
+        store.edit { prefs -> prefs[KEY_ACCENT] = id }
+    }
+
+    // --- Custom theme colour hue in degrees; 224 is the default Sea Mist hue ---
+    private val KEY_ACCENT_HUE = floatPreferencesKey("accent_hue")
+
+    val accentHue: Flow<Float> = store.data.map { it[KEY_ACCENT_HUE] ?: 224f }
+
+    suspend fun setAccentHue(hue: Float) {
+        store.edit { prefs -> prefs[KEY_ACCENT_HUE] = hue }
+    }
+
     // --- Debug mode ---
     private val KEY_SHOW_DEBUG = booleanPreferencesKey("show_debug_info")
 
