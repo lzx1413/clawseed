@@ -109,26 +109,6 @@ class ToolDetailDeviceTest {
     }
 
     @Test
-    fun messageMenuQuotesTheReply() {
-        var quoted: String? = null
-        compose.setContent {
-            ClawSeedTheme {
-                MessageBubble(
-                    entry = ChatEntry.AssistantMessage(
-                        id = "a",
-                        timestamp = 0,
-                        content = "Hello **world**",
-                    ),
-                    onQuote = { quoted = it },
-                )
-            }
-        }
-        compose.onNodeWithContentDescription(label(R.string.msg_more_actions)).performClick()
-        compose.onNodeWithText(label(R.string.msg_quote)).performClick()
-        assertEquals("Hello **world**", quoted)
-    }
-
-    @Test
     fun turnFootnoteShowsStepsAndDuration() {
         val metrics = ResponseMetrics(
             inputTokens = 1200,

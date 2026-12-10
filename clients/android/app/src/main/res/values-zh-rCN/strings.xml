@@ -159,7 +159,6 @@
     <string name="msg_footnote_speed">%1$s tok/s</string>
     <string name="msg_quote">引用</string>
     <string name="msg_select_all">全选</string>
-    <string name="msg_more_actions">更多操作</string>
     <string name="msg_calling">调用中…</string>
     <string name="msg_parameters">参数</string>
     <string name="msg_result">结果</string>

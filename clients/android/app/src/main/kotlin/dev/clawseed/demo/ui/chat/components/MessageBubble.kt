@@ -24,9 +24,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -314,79 +311,6 @@ private fun AssistantBubble(
                 if (onRegenerate != null) {
                     RegenerateButton(onClick = onRegenerate)
                 }
-                MessageMenuButton(
-                    onCopy = {
-                        clipboardManager.setText(AnnotatedString(content))
-                        Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
-                    },
-                    onQuote = onQuote?.let { quote -> { quote(content) } },
-                    onSpeak = onSpeak?.let { speak -> { speak(content) } },
-                    onRegenerate = onRegenerate,
-                )
-            }
-        }
-    }
-}
-
-/** The reply's overflow menu: copy, quote, read aloud, regenerate (no branching yet). */
-@Composable
-private fun MessageMenuButton(
-    onCopy: () -> Unit,
-    onQuote: (() -> Unit)?,
-    onSpeak: (() -> Unit)?,
-    onRegenerate: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier) {
-        Row(
-            modifier = Modifier
-                .clip(ClawSeedShapes.Micro)
-                .clickable { open = true }
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Default.MoreVert,
-                contentDescription = stringResource(R.string.msg_more_actions),
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.msg_copy)) },
-                onClick = {
-                    onCopy()
-                    open = false
-                },
-            )
-            onQuote?.let { quote ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.msg_quote)) },
-                    onClick = {
-                        quote()
-                        open = false
-                    },
-                )
-            }
-            onSpeak?.let { speak ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.msg_speak)) },
-                    onClick = {
-                        speak()
-                        open = false
-                    },
-                )
-            }
-            onRegenerate?.let { regenerate ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.msg_regenerate)) },
-                    onClick = {
-                        regenerate()
-                        open = false
-                    },
-                )
             }
         }
     }
