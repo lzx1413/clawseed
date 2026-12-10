@@ -24,7 +24,7 @@ Python 的 `python`/`python3` 入口使用脚本 exec 实际 `/opt/python/bin/py
 保证复制模式的 venv 能找到标准库；不能将入口改回 `/usr/local/bin` 下的符号链接。
 安装时同时检查复制模式和符号链接模式的 venv/pip。
 
-第一步下载固定版本并核对 SHA-256：Ubuntu Base 24.04.5、Termux PRoot 5.1.107.104、
+第一步下载固定版本并核对 SHA-256：Ubuntu Base 24.04.5、Termux PRoot 5.1.107.105、
 Node.js 24.22.1 和 CPython 3.12.15（python-build-standalone 20261021）。
 Git 2.43.0 和 HTTPS 传输依赖来自 Ubuntu Noble arm64 软件包，文件和哈希锁定在 `tools/proot-git-arm64.lock`。构建机不执行 arm64 解释器。缓存、staging、压缩包和 APK 输入位于忽略提交的
 `build/proot-runtime-arm64/`，无须将大型二进制文件放入 Git。

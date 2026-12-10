@@ -17,7 +17,7 @@ cd clients/android
 ```
 
 The recipe requires curl, GNU tar, ar, dpkg-deb, xz, Python 3.11+, Rust and the Android NDK. Inputs are pinned by
-version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.104, Node.js 24.22.1
+version and SHA-256: Ubuntu Base 24.04.5, Termux PRoot 5.1.107.105, Node.js 24.22.1
 and CPython 3.12.15 from python-build-standalone 20261021. Git 2.43.0 and its HTTPS transport come from Ubuntu Noble ARM64 packages pinned in `tools/proot-git-arm64.lock`. No arm64 code runs on
 the build host. Generated files are ignored under `build/proot-runtime-arm64/` and `build/tawcroot/`.
 Gradle reads its `packaged/assets` and `packaged/jniLibs` directories. A normal
