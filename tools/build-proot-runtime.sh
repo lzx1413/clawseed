@@ -17,7 +17,11 @@ TALLOC_VERSION="2.5.0"
 SHMEM_VERSION="0.7"
 UBUNTU_VERSION="24.04.5"
 TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
-UBUNTU_BASE_URL="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release"
+UBUNTU_BASE_URL="${UBUNTU_BASE_URL:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release}"
+UBUNTU_BASE_FALLBACK_URL="${UBUNTU_BASE_FALLBACK_URL:-https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release}"
+FETCH_ATTEMPTS="${FETCH_ATTEMPTS:-5}"
+FETCH_RETRY_DELAY="${FETCH_RETRY_DELAY:-5}"
+FETCH_RETRY_MAX_DELAY="${FETCH_RETRY_MAX_DELAY:-60}"
 
 [[ "$ABI" == "arm64-v8a" ]] || {
   printf 'Only arm64-v8a is supported by this builder.\n' >&2
@@ -43,10 +47,31 @@ mkdir -p "$CACHE" "$STAGE/rootfs" "$STAGE/proot-libs" "$STAGE/licenses" "$OUT"
 
 fetch() {
   local url="$1" destination="$2" expected="${3:-}"
+  local attempt status code delay
   mkdir -p "$(dirname "$destination")"
   if [[ ! -f "$destination" ]]; then
-    curl -fL --retry 3 --connect-timeout 20 -sS -o "$destination.part" "$url" || return 1
-    mv "$destination.part" "$destination" || return 1
+    for ((attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++)); do
+      if status="$(curl -fL --connect-timeout 20 -sS -w '%{http_code}' \
+        -o "$destination.part" "$url")"; then
+        mv "$destination.part" "$destination" || return 1
+        break
+      else
+        code=$?
+        rm -f "$destination.part"
+        if (( attempt == FETCH_ATTEMPTS )); then
+          printf 'Download failed after %d attempts: %s (HTTP %s, curl exit %d)\n' \
+            "$FETCH_ATTEMPTS" "$url" "${status:-000}" "$code" >&2
+          return 1
+        fi
+        delay=$(( FETCH_RETRY_DELAY << (attempt - 1) ))
+        if (( delay > FETCH_RETRY_MAX_DELAY )); then
+          delay="$FETCH_RETRY_MAX_DELAY"
+        fi
+        printf 'Download attempt %d/%d failed: %s (HTTP %s, curl exit %d); retrying in %ss\n' \
+          "$attempt" "$FETCH_ATTEMPTS" "$url" "${status:-000}" "$code" "$delay" >&2
+        sleep "$delay"
+      fi
+    done
   fi
   if [[ -n "$expected" ]]; then
     local actual
@@ -60,8 +85,13 @@ fetch() {
 }
 
 ubuntu_base="ubuntu-base-${UBUNTU_VERSION}-base-arm64.tar.gz"
-fetch "$UBUNTU_BASE_URL/$ubuntu_base" "$CACHE/$ubuntu_base" \
-  a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2
+if ! fetch "$UBUNTU_BASE_URL/$ubuntu_base" "$CACHE/$ubuntu_base" \
+  a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2; then
+  printf 'Primary Ubuntu Base mirror failed; retrying from %s\n' \
+    "$UBUNTU_BASE_FALLBACK_URL" >&2
+  fetch "$UBUNTU_BASE_FALLBACK_URL/$ubuntu_base" "$CACHE/$ubuntu_base" \
+    a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2
+fi
 tar -xzf "$CACHE/$ubuntu_base" -C "$STAGE/rootfs"
 
 packages="$CACHE/Packages-aarch64"
