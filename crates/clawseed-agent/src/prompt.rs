@@ -14,6 +14,8 @@ use crate::security::AutonomyLevel;
 /// Context for building the system prompt.
 pub struct PromptContext<'a> {
     pub workspace_dir: &'a Path,
+    /// Session-bound tool working directory, when different from the anchor.
+    pub tool_workspace_dir: Option<&'a Path>,
     pub model_name: &'a str,
     pub tool_specs: &'a [clawseed_api::tool::ToolSpec],
     pub dispatcher_instructions: &'a str,
@@ -306,7 +308,9 @@ impl PromptSection for WorkspaceSection {
     fn build(&self, ctx: &PromptContext<'_>) -> Result<String> {
         Ok(format!(
             "## Workspace\n\nWorking directory: `{}`",
-            ctx.workspace_dir.display()
+            ctx.tool_workspace_dir
+                .unwrap_or(ctx.workspace_dir)
+                .display()
         ))
     }
 }
@@ -461,6 +465,7 @@ mod tests {
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp/test"),
+            tool_workspace_dir: None,
             model_name: "test-model",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -492,6 +497,7 @@ mod tests {
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -515,6 +521,7 @@ mod tests {
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -538,6 +545,7 @@ mod tests {
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -576,6 +584,7 @@ mod tests {
         }];
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -618,6 +627,7 @@ mod tests {
         }];
         let ctx = PromptContext {
             workspace_dir: Path::new("/tmp"),
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -660,6 +670,7 @@ mod tests {
         let identity_config = IDENTITY.get_or_init(IdentityConfig::default);
         PromptContext {
             workspace_dir: Path::new("/tmp/test"),
+            tool_workspace_dir: None,
             model_name: "test-model",
             tool_specs: &[],
             dispatcher_instructions: "",
@@ -763,6 +774,7 @@ mod tests {
     ) -> String {
         let ctx = PromptContext {
             workspace_dir: workspace,
+            tool_workspace_dir: None,
             model_name: "test",
             tool_specs: &[],
             dispatcher_instructions: "",

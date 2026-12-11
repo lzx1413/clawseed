@@ -34,11 +34,17 @@ impl Agent {
     /// Build the tool context for a single tool execution.
     fn build_tool_context(&self, tool_call_id: Option<String>) -> AgentToolContext {
         AgentToolContext::new(
-            self.workspace_dir.clone(),
+            self.effective_tool_workspace().to_path_buf(),
             self.user_context.clone(),
             self.active_turn_id.clone(),
             tool_call_id,
             self.current_turn_attachments.clone(),
+        )
+        .with_home_dir(self.workspace_dir.clone())
+        .with_path_policy(
+            self.tool_extra_roots.clone(),
+            self.tool_writable_roots.clone(),
+            self.tool_linux_mounts.clone(),
         )
         .with_knowledge_namespace(
             self.config

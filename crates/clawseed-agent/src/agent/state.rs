@@ -1238,6 +1238,7 @@ impl Agent {
 
         let ctx = PromptContext {
             workspace_dir: &self.workspace_dir,
+            tool_workspace_dir: self.tool_workspace_dir.as_deref(),
             model_name: &self.model_name,
             tool_specs: &specs,
             dispatcher_instructions: &instructions,
@@ -1260,6 +1261,7 @@ impl Agent {
 
         let ctx = PromptContext {
             workspace_dir: &self.workspace_dir,
+            tool_workspace_dir: self.tool_workspace_dir.as_deref(),
             model_name: &self.model_name,
             tool_specs: &specs,
             dispatcher_instructions: &instructions,

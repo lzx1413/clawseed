@@ -107,6 +107,15 @@ pub struct Agent {
     provider_extra: Option<serde_json::Value>,
     temperature: f64,
     workspace_dir: std::path::PathBuf,
+    /// Session-bound tool working directory. When set, file/shell tools
+    /// operate here while internal state stays in `workspace_dir` (anchor).
+    tool_workspace_dir: Option<std::path::PathBuf>,
+    /// Additional readable roots for file tools (canonical paths).
+    tool_extra_roots: Vec<std::path::PathBuf>,
+    /// Roots file tools may write outside the tool workspace.
+    tool_writable_roots: Vec<std::path::PathBuf>,
+    /// Bind mounts for the local Linux runtime.
+    tool_linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
     autonomy_level: AutonomyLevel,
     identity_config: IdentityConfig,
     auto_save: bool,
@@ -551,6 +560,10 @@ impl AgentBuilder {
             workspace_dir: self
                 .workspace_dir
                 .unwrap_or_else(|| std::path::PathBuf::from(".")),
+            tool_workspace_dir: None,
+            tool_extra_roots: Vec::new(),
+            tool_writable_roots: Vec::new(),
+            tool_linux_mounts: Vec::new(),
             autonomy_level: self.autonomy_level.unwrap_or_default(),
             identity_config: self.identity_config.unwrap_or_default(),
             auto_save: self.auto_save.unwrap_or(false),
@@ -594,6 +607,19 @@ impl AgentBuilder {
 impl Agent {
     pub fn builder() -> AgentBuilder {
         AgentBuilder::new()
+    }
+
+    /// Bind the tool working directory for this session. Internal state
+    /// (memory, skills, SOUL.md) keeps using the anchor `workspace_dir`.
+    pub fn set_tool_workspace_dir(&mut self, dir: std::path::PathBuf) {
+        self.tool_workspace_dir = Some(dir);
+    }
+
+    /// Effective working directory for file/shell tools.
+    pub fn effective_tool_workspace(&self) -> &std::path::Path {
+        self.tool_workspace_dir
+            .as_deref()
+            .unwrap_or(&self.workspace_dir)
     }
 
     fn configured_provider(
@@ -901,10 +927,18 @@ impl Agent {
             Arc::new(reg)
         };
 
+        // File-tool path policy and Linux mounts, shared with plugin loading.
+        let (fs_extra_roots, fs_writable_roots, fs_mounts) =
+            clawseed_config::workspace::filesystem_policy(config);
+
         if shared_tools.is_none() && config.plugins.enabled {
-            for registration in
-                clawseed_tools::plugins::load_plugin_tools(&config.workspace_dir, &config.plugins)
-                    .await
+            for registration in clawseed_tools::plugins::load_plugin_tools_with_media_store(
+                &config.workspace_dir,
+                &config.plugins,
+                None,
+                &fs_mounts,
+            )
+            .await
             {
                 if !registry.register(registration.tool, registration.source.clone()) {
                     tracing::warn!(
@@ -966,6 +1000,12 @@ impl Agent {
             .skills_excluded(config.skills.excluded.clone());
 
         let mut agent = builder.build()?;
+        // File-tool path policy: external storage roots and Linux runtime
+        // mounts. The tool workspace defaults to the anchor; gateway
+        // connections bind a session workspace via set_tool_workspace_dir.
+        agent.tool_extra_roots = fs_extra_roots;
+        agent.tool_writable_roots = fs_writable_roots;
+        agent.tool_linux_mounts = fs_mounts;
         agent.memory_model = config
             .memory
             .model

@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 /// The real tool execution context — holds workspace dir.
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
+    home_dir: Option<PathBuf>,
+    allowed_roots: Vec<PathBuf>,
+    writable_roots: Vec<PathBuf>,
+    linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
     knowledge_namespace: String,
     image_attachments: Vec<clawseed_api::provider::ImageAttachment>,
     user_context: Option<clawseed_api::user_profile::UserContext>,
@@ -18,6 +22,23 @@ impl AgentToolContext {
         self
     }
 
+    pub(crate) fn with_home_dir(mut self, home_dir: PathBuf) -> Self {
+        self.home_dir = Some(home_dir);
+        self
+    }
+
+    pub(crate) fn with_path_policy(
+        mut self,
+        allowed_roots: Vec<PathBuf>,
+        writable_roots: Vec<PathBuf>,
+        linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+    ) -> Self {
+        self.allowed_roots = allowed_roots;
+        self.writable_roots = writable_roots;
+        self.linux_mounts = linux_mounts;
+        self
+    }
+
     pub fn new(
         workspace_dir: PathBuf,
         user_context: Option<clawseed_api::user_profile::UserContext>,
@@ -27,6 +48,10 @@ impl AgentToolContext {
     ) -> Self {
         Self {
             workspace_dir,
+            home_dir: None,
+            allowed_roots: Vec::new(),
+            writable_roots: Vec::new(),
+            linux_mounts: Vec::new(),
             knowledge_namespace: "default".into(),
             image_attachments,
             user_context,
@@ -39,6 +64,22 @@ impl AgentToolContext {
 impl clawseed_api::tool_context::ToolContext for AgentToolContext {
     fn workspace_dir(&self) -> &Path {
         &self.workspace_dir
+    }
+
+    fn home_dir(&self) -> &Path {
+        self.home_dir.as_deref().unwrap_or(&self.workspace_dir)
+    }
+
+    fn allowed_roots(&self) -> &[PathBuf] {
+        &self.allowed_roots
+    }
+
+    fn writable_roots(&self) -> &[PathBuf] {
+        &self.writable_roots
+    }
+
+    fn linux_mounts(&self) -> &[clawseed_api::tool_context::LinuxMount] {
+        &self.linux_mounts
     }
 
     fn user_context(&self) -> Option<&clawseed_api::user_profile::UserContext> {
