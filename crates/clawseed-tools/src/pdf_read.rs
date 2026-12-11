@@ -1,3 +1,4 @@
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -49,7 +50,7 @@ impl Tool for PdfReadTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the PDF file. Relative paths resolve from workspace."
+                    "description": "Path to the PDF file. Relative paths resolve from workspace; absolute paths must stay within allowed roots."
                 },
                 "max_chars": {
                     "type": "integer",
@@ -92,33 +93,23 @@ impl Tool for PdfReadTool {
             });
         }
 
-        let full_path = ctx.workspace_dir().join(path);
-
-        let resolved_path = match tokio::fs::canonicalize(&full_path).await {
+        let resolved_path = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Read,
+        ) {
             Ok(p) => p,
             Err(e) => {
                 return Ok(ToolResult {
                     success: false,
                     output: String::new(),
-                    error: Some(format!("Failed to resolve file path: {e}")),
+                    error: Some(e),
                     presentation: None,
                 });
             }
         };
-
-        // Verify resolved path is within workspace
-        let workspace_canon = match std::fs::canonicalize(ctx.workspace_dir()) {
-            Ok(p) => p,
-            Err(_) => ctx.workspace_dir().to_path_buf(),
-        };
-        if !resolved_path.starts_with(&workspace_canon) {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some("Resolved path escapes workspace".into()),
-                presentation: None,
-            });
-        }
 
         tracing::debug!("Reading PDF: {}", resolved_path.display());
 

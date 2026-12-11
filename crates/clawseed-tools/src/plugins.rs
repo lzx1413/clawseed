@@ -237,6 +237,7 @@ pub async fn validate_plugin_root(
         root.to_path_buf(),
         entry,
         workspace.to_path_buf(),
+        Vec::new(),
     )
     .await?;
     let tools = client.list_tools().await?;
@@ -255,6 +256,7 @@ struct PluginClient {
     root: PathBuf,
     entry: PathBuf,
     workspace: PathBuf,
+    mounts: Vec<clawseed_api::tool_context::LinuxMount>,
     session: Mutex<Option<PluginSession>>,
     restart_attempts: AtomicU8,
     session_token: Mutex<String>,
@@ -266,12 +268,14 @@ impl PluginClient {
         root: PathBuf,
         entry: PathBuf,
         workspace: PathBuf,
+        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
     ) -> Result<Arc<Self>> {
         let client = Arc::new(Self {
             manifest,
             root,
             entry,
             workspace,
+            mounts,
             session: Mutex::new(None),
             restart_attempts: AtomicU8::new(0),
             session_token: Mutex::new("local-session".into()),
@@ -455,6 +459,7 @@ impl PluginClient {
                 None,
                 &self.manifest.plugin_id,
                 &permissions,
+                &self.mounts,
             )
             .await
             .with_context(|| {
@@ -757,13 +762,14 @@ pub async fn load_plugin_tools(
     workspace_dir: &Path,
     config: &PluginsConfig,
 ) -> Vec<PluginToolRegistration> {
-    load_plugin_tools_with_media_store(workspace_dir, config, None).await
+    load_plugin_tools_with_media_store(workspace_dir, config, None, &[]).await
 }
 
 pub async fn load_plugin_tools_with_media_store(
     workspace_dir: &Path,
     config: &PluginsConfig,
     media_store: Option<Arc<dyn PluginMediaStore>>,
+    mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> Vec<PluginToolRegistration> {
     if !config.enabled || config.max_loaded == 0 {
         return Vec::new();
@@ -816,16 +822,21 @@ pub async fn load_plugin_tools_with_media_store(
                     continue;
                 }
             };
-            let client =
-                match PluginClient::start(manifest, plugin_dir, entry, workspace_dir.to_path_buf())
-                    .await
-                {
-                    Ok(client) => client,
-                    Err(error) => {
-                        tracing::warn!(plugin = %plugin_id, "failed to start plugin: {error:#}");
-                        continue;
-                    }
-                };
+            let client = match PluginClient::start(
+                manifest,
+                plugin_dir,
+                entry,
+                workspace_dir.to_path_buf(),
+                mounts.to_vec(),
+            )
+            .await
+            {
+                Ok(client) => client,
+                Err(error) => {
+                    tracing::warn!(plugin = %plugin_id, "failed to start plugin: {error:#}");
+                    continue;
+                }
+            };
             let specs = match client.list_tools().await {
                 Ok(specs) => specs,
                 Err(error) => {

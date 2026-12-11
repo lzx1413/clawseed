@@ -1,3 +1,4 @@
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -39,9 +40,33 @@ fn resolve_glob_pattern(pattern: &str, workspace: &Path) -> anyhow::Result<PathB
     Ok(workspace.join(pattern))
 }
 
-/// Check that a resolved canonical path is within the workspace.
-fn is_within_workspace(resolved: &Path, workspace_canon: &Path) -> bool {
-    resolved.starts_with(workspace_canon)
+/// Check that a resolved canonical path is within the workspace or an allowed root.
+fn is_within_scope(resolved: &Path, workspace_canon: &Path, roots: &[PathBuf]) -> bool {
+    resolved.starts_with(workspace_canon) || roots.iter().any(|r| resolved.starts_with(r))
+}
+
+/// Split an absolute glob pattern into its literal directory prefix and the
+/// remaining glob portion. The prefix stops before the first component that
+/// contains glob metacharacters.
+fn split_literal_prefix(pattern: &str) -> (PathBuf, String) {
+    let mut prefix = PathBuf::new();
+    let mut remainder: Vec<String> = Vec::new();
+    for component in Path::new(pattern).components() {
+        let part = component.as_os_str().to_string_lossy();
+        if remainder.is_empty() && !has_glob_meta(&part) {
+            prefix.push(component.as_os_str());
+        } else {
+            remainder.push(part.into_owned());
+        }
+    }
+    if prefix.as_os_str().is_empty() {
+        prefix.push("/");
+    }
+    (prefix, remainder.join("/"))
+}
+
+fn has_glob_meta(s: &str) -> bool {
+    s.contains(['*', '?', '[', '{'])
 }
 
 #[async_trait]
@@ -51,8 +76,8 @@ impl Tool for GlobSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search for files matching a glob pattern within the workspace. \
-         Returns a sorted list of matching file paths relative to the workspace root. \
+        "Search for files matching a glob pattern within the workspace or allowed roots. \
+         Returns a sorted list of matching file paths (workspace-relative when possible). \
          Examples: '**/*.rs' (all Rust files), 'src/**/mod.rs' (all mod.rs in src)."
     }
 
@@ -62,7 +87,7 @@ impl Tool for GlobSearchTool {
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "Glob pattern to match files, e.g. '**/*.rs', 'src/**/mod.rs'"
+                    "description": "Glob pattern to match files, e.g. '**/*.rs', 'src/**/mod.rs'; absolute patterns must stay within allowed roots"
                 }
             },
             "required": ["pattern"]
@@ -81,16 +106,6 @@ impl Tool for GlobSearchTool {
 
         let workspace = ctx.workspace_dir();
 
-        // Security: reject absolute paths
-        if pattern.starts_with('/') || pattern.starts_with('\\') {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some("Absolute paths are not allowed. Use a relative glob pattern.".into()),
-                presentation: None,
-            });
-        }
-
         // Security: reject path traversal
         if pattern.contains("../") || pattern.contains("..\\") || pattern == ".." {
             return Ok(ToolResult {
@@ -101,11 +116,37 @@ impl Tool for GlobSearchTool {
             });
         }
 
-        // Build full pattern: resolve relative to workspace
-        let full_pattern = resolve_glob_pattern(pattern, workspace)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string_lossy()
-            .to_string();
+        // Build full pattern: relative patterns resolve against the workspace;
+        // absolute patterns resolve their literal prefix through the path policy.
+        let full_pattern = if pattern.starts_with('/') || pattern.starts_with('\\') {
+            let (prefix, remainder) = split_literal_prefix(pattern);
+            let resolved_prefix = match resolve_tool_path(
+                workspace,
+                ctx.allowed_roots(),
+                ctx.writable_roots(),
+                &prefix.to_string_lossy(),
+                PathAccess::Read,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(e),
+                        presentation: None,
+                    });
+                }
+            };
+            resolved_prefix
+                .join(remainder)
+                .to_string_lossy()
+                .to_string()
+        } else {
+            resolve_glob_pattern(pattern, workspace)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .to_string_lossy()
+                .to_string()
+        };
 
         let entries = match glob::glob(&full_pattern) {
             Ok(paths) => paths,
@@ -119,64 +160,11 @@ impl Tool for GlobSearchTool {
             }
         };
 
-        let workspace_canon = match std::fs::canonicalize(workspace) {
-            Ok(p) => p,
-            Err(_) => {
-                // Workspace dir may not exist yet (e.g. fresh install on Android).
-                // Use the non-canonicalized path for comparison instead of failing.
-                let workspace_canon = workspace.to_path_buf();
-                let mut results = Vec::new();
-                let mut truncated = false;
-
-                for entry in entries {
-                    let path = match entry {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    };
-
-                    if !path.starts_with(&workspace_canon) {
-                        continue;
-                    }
-
-                    if path.is_dir() {
-                        continue;
-                    }
-
-                    if let Ok(rel) = path.strip_prefix(&workspace_canon) {
-                        results.push(rel.to_string_lossy().to_string());
-                    }
-
-                    if results.len() >= MAX_RESULTS {
-                        truncated = true;
-                        break;
-                    }
-                }
-
-                results.sort();
-
-                let output = if results.is_empty() {
-                    format!("No files matching pattern '{pattern}' found in workspace.")
-                } else {
-                    use std::fmt::Write;
-                    let mut buf = results.join("\n");
-                    if truncated {
-                        let _ = write!(
-                            buf,
-                            "\n\n[Results truncated: showing first {MAX_RESULTS} of more matches]"
-                        );
-                    }
-                    let _ = write!(buf, "\n\nTotal: {} files", results.len());
-                    buf
-                };
-
-                return Ok(ToolResult {
-                    success: true,
-                    output,
-                    error: None,
-                    presentation: None,
-                });
-            }
-        };
+        // Workspace dir may not exist yet (e.g. fresh install on Android);
+        // fall back to the non-canonicalized path for comparison.
+        let workspace_canon =
+            std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        let roots = ctx.allowed_roots();
 
         let mut results = Vec::new();
         let mut truncated = false;
@@ -187,13 +175,13 @@ impl Tool for GlobSearchTool {
                 Err(_) => continue,
             };
 
-            // Canonicalize to resolve symlinks, then verify still inside workspace
+            // Canonicalize to resolve symlinks, then verify still inside scope
             let resolved = match std::fs::canonicalize(&path) {
                 Ok(p) => p,
                 Err(_) => continue,
             };
 
-            if !is_within_workspace(&resolved, &workspace_canon) {
+            if !is_within_scope(&resolved, &workspace_canon, roots) {
                 continue;
             }
 
@@ -202,10 +190,12 @@ impl Tool for GlobSearchTool {
                 continue;
             }
 
-            // Convert to workspace-relative path
-            if let Ok(rel) = resolved.strip_prefix(&workspace_canon) {
-                results.push(rel.to_string_lossy().to_string());
-            }
+            // Workspace-relative when possible, absolute otherwise
+            let display = match resolved.strip_prefix(&workspace_canon) {
+                Ok(rel) => rel.to_string_lossy().to_string(),
+                Err(_) => resolved.to_string_lossy().to_string(),
+            };
+            results.push(display);
 
             if results.len() >= MAX_RESULTS {
                 truncated = true;
@@ -246,16 +236,28 @@ mod tests {
 
     struct TestToolContext {
         workspace: PathBuf,
+        roots: Vec<PathBuf>,
     }
 
     impl ToolContext for TestToolContext {
         fn workspace_dir(&self) -> &Path {
             &self.workspace
         }
+
+        fn allowed_roots(&self) -> &[PathBuf] {
+            &self.roots
+        }
     }
 
     fn ctx(workspace: PathBuf) -> TestToolContext {
-        TestToolContext { workspace }
+        TestToolContext {
+            workspace,
+            roots: Vec::new(),
+        }
+    }
+
+    fn ctx_with_roots(workspace: PathBuf, roots: Vec<PathBuf>) -> TestToolContext {
+        TestToolContext { workspace, roots }
     }
 
     #[test]
@@ -335,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn glob_search_rejects_absolute_path() {
+    async fn glob_search_rejects_absolute_outside_roots() {
         let tool = GlobSearchTool::new();
         let result = tool
             .execute(json!({"pattern": "/etc/**/*"}), &ctx(std::env::temp_dir()))
@@ -343,7 +345,29 @@ mod tests {
             .unwrap();
 
         assert!(!result.success);
-        assert!(result.error.as_ref().unwrap().contains("Absolute paths"));
+        assert!(result.error.as_ref().unwrap().contains("outside workspace"));
+    }
+
+    #[tokio::test]
+    async fn glob_search_absolute_pattern_within_root() {
+        let ws = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        std::fs::write(root.path().join("a.txt"), "").unwrap();
+        std::fs::write(root.path().join("b.rs"), "").unwrap();
+
+        let pattern = format!("{}/**/*.txt", root.path().display());
+        let tool = GlobSearchTool::new();
+        let result = tool
+            .execute(
+                json!({"pattern": pattern}),
+                &ctx_with_roots(ws.path().to_path_buf(), vec![root.path().to_path_buf()]),
+            )
+            .await
+            .unwrap();
+
+        assert!(result.success, "{:?}", result.error);
+        assert!(result.output.contains("a.txt"));
+        assert!(!result.output.contains("b.rs"));
     }
 
     #[tokio::test]

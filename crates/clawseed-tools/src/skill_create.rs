@@ -144,11 +144,9 @@ impl Tool for SkillCreateTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let skill_dir = ctx
-            .workspace_dir()
-            .join(".clawseed")
-            .join("skills")
-            .join(name);
+        // Skills are internal state: always write under the home anchor,
+        // never into a session-bound project directory.
+        let skill_dir = ctx.home_dir().join(".clawseed").join("skills").join(name);
 
         // Create skill directory
         tokio::fs::create_dir_all(&skill_dir).await?;

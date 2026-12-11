@@ -590,7 +590,7 @@ async fn glob_search_finds_files() {
 }
 
 #[tokio::test]
-async fn glob_search_rejects_absolute_path() {
+async fn glob_search_rejects_absolute_outside_roots() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
     let gs = tools.iter().find(|t| t.name() == "glob_search").unwrap();
@@ -602,7 +602,7 @@ async fn glob_search_rejects_absolute_path() {
         .await
         .unwrap();
     assert!(!result.success);
-    assert!(result.error.unwrap().contains("Absolute paths"));
+    assert!(result.error.unwrap().contains("outside workspace"));
 }
 
 #[tokio::test]

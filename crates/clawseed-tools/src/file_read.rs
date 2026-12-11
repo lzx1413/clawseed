@@ -40,31 +40,25 @@ impl Tool for FileReadTool {
     }
     async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let workspace = ctx.workspace_dir();
-        let full_path = workspace.join(path);
-
-        // Sandbox: path must be within workspace
-        let canonical = match std::fs::canonicalize(&full_path) {
+        // Path policy: relative paths stay in the workspace; absolute paths
+        // must resolve inside the workspace or an allowed external root.
+        let canonical = match crate::util_helpers::resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            crate::util_helpers::PathAccess::Read,
+        ) {
             Ok(c) => c,
             Err(e) => {
                 return Ok(ToolResult {
                     success: false,
                     output: String::new(),
-                    error: Some(format!("Cannot read path {}: {}", path, e)),
+                    error: Some(e),
                     presentation: None,
                 });
             }
         };
-        let workspace_canon =
-            std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-        if !canonical.starts_with(&workspace_canon) {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some(format!("Path {} is outside workspace", path)),
-                presentation: None,
-            });
-        }
 
         let metadata = std::fs::metadata(&canonical)?;
         if metadata.len() > MAX_FILE_SIZE_BYTES {

@@ -1,4 +1,4 @@
-use crate::util_helpers::resolve_workspace_write_path;
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -35,7 +35,7 @@ impl Tool for FileWriteTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the file to write (relative to workspace)"
+                    "description": "Path to the file to write (relative to workspace, or absolute within allowed roots)"
                 },
                 "content": {
                     "type": "string",
@@ -61,7 +61,13 @@ impl Tool for FileWriteTool {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'content' parameter"))?;
 
-        let full_path = match resolve_workspace_write_path(ctx.workspace_dir(), path) {
+        let full_path = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Write,
+        ) {
             Ok(path) => path,
             Err(e) => {
                 return Ok(ToolResult {

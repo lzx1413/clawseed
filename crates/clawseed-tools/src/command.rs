@@ -113,12 +113,19 @@ pub(crate) async fn execute_sync(
         Ok(options) => options,
         Err(error) => return Ok(failure(error)),
     };
-    let result =
-        match run_workspace_command(command, ctx.workspace_dir(), options, None, runtime_dir).await
-        {
-            Ok(result) => result,
-            Err(error) => return Ok(failure(error.to_string())),
-        };
+    let result = match run_workspace_command(
+        command,
+        ctx.workspace_dir(),
+        options,
+        None,
+        runtime_dir,
+        ctx.linux_mounts(),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => return Ok(failure(error.to_string())),
+    };
     let error = match result.termination {
         CommandTermination::TimedOut => Some(format!(
             "Command timed out after {} seconds",
@@ -148,6 +155,7 @@ pub(crate) async fn run_workspace_command(
     options: CommandOptions,
     cancel_rx: Option<watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
+    mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> anyhow::Result<CommandOutput> {
     if cancel_rx.as_ref().is_some_and(|cancel| *cancel.borrow()) {
         return Ok(CommandOutput {
@@ -182,13 +190,14 @@ pub(crate) async fn run_workspace_command(
                 options.max_output_bytes,
                 cancel_rx,
                 runtime_dir,
+                mounts,
             )
             .await
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (command, options, cancel_rx, runtime_dir);
+        let _ = (command, options, cancel_rx, runtime_dir, mounts);
         anyhow::bail!("command execution is only supported on Unix platforms")
     }
 }
@@ -278,6 +287,7 @@ mod tests {
                 },
                 Some(receiver),
                 None,
+                &[],
             )
             .await
             .unwrap();

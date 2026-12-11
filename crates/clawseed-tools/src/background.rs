@@ -244,6 +244,17 @@ impl BackgroundJobManager {
         options: CommandOptions,
         runtime_dir: Option<PathBuf>,
     ) -> Result<BackgroundJobSnapshot, &'static str> {
+        self.start_with_runtime_and_mounts(command, workspace, options, runtime_dir, Vec::new())
+    }
+
+    fn start_with_runtime_and_mounts(
+        self: &Arc<Self>,
+        command: String,
+        workspace: PathBuf,
+        options: CommandOptions,
+        runtime_dir: Option<PathBuf>,
+        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+    ) -> Result<BackgroundJobSnapshot, &'static str> {
         if command.trim().is_empty() {
             return Err("command_required");
         }
@@ -294,7 +305,15 @@ impl BackgroundJobManager {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             manager
-                .run_job(job_id, command, workspace, options, cancel_rx, runtime_dir)
+                .run_job(
+                    job_id,
+                    command,
+                    workspace,
+                    options,
+                    cancel_rx,
+                    runtime_dir,
+                    mounts,
+                )
                 .await;
         });
         Ok(snapshot)
@@ -344,6 +363,7 @@ impl BackgroundJobManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_job(
         self: Arc<Self>,
         job_id: String,
@@ -352,6 +372,7 @@ impl BackgroundJobManager {
         options: CommandOptions,
         mut cancel_rx: watch::Receiver<bool>,
         runtime_dir: Option<PathBuf>,
+        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
     ) {
         let permit = tokio::select! {
             permit = Arc::clone(&self.permits).acquire_owned() => match permit {
@@ -376,9 +397,15 @@ impl BackgroundJobManager {
             }
         }
 
-        let result =
-            run_workspace_command(&command, &workspace, options, Some(cancel_rx), runtime_dir)
-                .await;
+        let result = run_workspace_command(
+            &command,
+            &workspace,
+            options,
+            Some(cancel_rx),
+            runtime_dir,
+            &mounts,
+        )
+        .await;
 
         drop(permit);
 
@@ -506,10 +533,12 @@ impl Tool for BackgroundRunTool {
             Ok(options) => options,
             Err(error) => return Ok(failure(error)),
         };
-        match self.manager.start_with_options(
+        match self.manager.start_with_runtime_and_mounts(
             command.to_string(),
             ctx.workspace_dir().to_path_buf(),
             options,
+            None,
+            ctx.linux_mounts().to_vec(),
         ) {
             Ok(snapshot) => success_json(&snapshot),
             Err(code) => Ok(failure(code)),

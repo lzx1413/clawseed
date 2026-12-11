@@ -1,6 +1,6 @@
 //! Read, query, inspect, write, and append CSV files in the workspace.
 
-use crate::util_helpers::{resolve_existing_workspace_path, resolve_workspace_write_path};
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -47,7 +47,7 @@ impl Tool for CsvProcessTool {
             "type": "object",
             "properties": {
                 "operation": { "type": "string", "enum": ["inspect", "read", "query", "write", "append"] },
-                "path": { "type": "string", "description": "CSV path relative to the workspace" },
+                "path": { "type": "string", "description": "CSV path relative to the workspace, or absolute within allowed roots" },
                 "delimiter": { "type": "string", "description": "One-character delimiter; defaults to comma" },
                 "has_header": { "type": "boolean", "description": "Whether the first row contains column names; defaults to true" },
                 "offset": { "type": "integer", "minimum": 0, "description": "Rows to skip for read/query" },
@@ -116,7 +116,13 @@ impl Tool for CsvProcessTool {
             return self.append(&args, ctx, path, delimiter, has_header).await;
         }
 
-        let resolved = match resolve_existing_workspace_path(ctx.workspace_dir(), path) {
+        let resolved = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Read,
+        ) {
             Ok(value) => value,
             Err(error) => return Ok(failure(error)),
         };
@@ -175,7 +181,13 @@ impl CsvProcessTool {
             .get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
             .await;
-        let source = match resolve_existing_workspace_path(ctx.workspace_dir(), path) {
+        let source = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Write,
+        ) {
             Ok(value) => value,
             Err(error) => return Ok(failure(error)),
         };
@@ -297,7 +309,13 @@ impl CsvProcessTool {
             .get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
             .await;
-        let destination = match resolve_workspace_write_path(ctx.workspace_dir(), path) {
+        let destination = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Write,
+        ) {
             Ok(value) => value,
             Err(error) => return Ok(failure(error)),
         };

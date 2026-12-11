@@ -1,3 +1,4 @@
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -54,7 +55,7 @@ impl Tool for ContentSearchTool {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Directory to search in, relative to workspace root. Defaults to '.'",
+                    "description": "Directory to search in, relative to workspace root or absolute within allowed roots. Defaults to '.'",
                     "default": "."
                 },
                 "output_mode": {
@@ -178,33 +179,28 @@ impl Tool for ContentSearchTool {
         }
 
         // --- Resolve search directory ---
-        let resolved_path = ctx.workspace_dir().join(search_path);
-
-        let resolved_canon = match std::fs::canonicalize(&resolved_path) {
-            Ok(p) => p,
-            Err(e) => {
-                return Ok(ToolResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(format!("Cannot resolve path '{search_path}': {e}")),
-                    presentation: None,
-                });
+        let resolved_canon = if search_path == "." || search_path.is_empty() {
+            std::fs::canonicalize(ctx.workspace_dir())
+                .unwrap_or_else(|_| ctx.workspace_dir().to_path_buf())
+        } else {
+            match resolve_tool_path(
+                ctx.workspace_dir(),
+                ctx.allowed_roots(),
+                ctx.writable_roots(),
+                search_path,
+                PathAccess::Read,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(e),
+                        presentation: None,
+                    });
+                }
             }
         };
-
-        let workspace_canon = std::fs::canonicalize(ctx.workspace_dir())
-            .unwrap_or_else(|_| ctx.workspace_dir().to_path_buf());
-
-        if !resolved_canon.starts_with(&workspace_canon) {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some(format!(
-                    "Resolved path for '{search_path}' is outside the allowed workspace."
-                )),
-                presentation: None,
-            });
-        }
 
         // --- Multiline check for grep fallback ---
         if multiline && !self.has_rg {
@@ -291,6 +287,9 @@ impl Tool for ContentSearchTool {
         }
 
         let raw_stdout = String::from_utf8_lossy(&output.stdout);
+
+        let workspace_canon = std::fs::canonicalize(ctx.workspace_dir())
+            .unwrap_or_else(|_| ctx.workspace_dir().to_path_buf());
 
         // --- Parse and format output ---
         let formatted = if self.has_rg {

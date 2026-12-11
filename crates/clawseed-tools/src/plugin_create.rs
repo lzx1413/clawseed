@@ -213,10 +213,10 @@ impl Tool for PluginListTool {
     }
 
     async fn execute(&self, _args: Value, ctx: &dyn ToolContext) -> Result<ToolResult> {
-        let workspace_dir = if ctx.workspace_dir().as_os_str().is_empty() {
+        let workspace_dir = if ctx.home_dir().as_os_str().is_empty() {
             &self.workspace_dir
         } else {
-            ctx.workspace_dir()
+            ctx.home_dir()
         };
         let mut roots = vec![workspace_dir.join(".clawseed/plugins")];
         roots.extend(self.config.extra_roots.iter().map(PathBuf::from));
@@ -306,11 +306,8 @@ impl Tool for PluginValidateTool {
         if !valid_plugin_id(plugin_id) {
             return Ok(failure("invalid plugin_id"));
         }
-        let root = ctx
-            .workspace_dir()
-            .join(".clawseed/plugins")
-            .join(plugin_id);
-        match validate_plugin_root(&root, ctx.workspace_dir()).await {
+        let root = ctx.home_dir().join(".clawseed/plugins").join(plugin_id);
+        match validate_plugin_root(&root, ctx.home_dir()).await {
             Ok((manifest, tools)) => Ok(ToolResult {
                 success: true,
                 output: format!(

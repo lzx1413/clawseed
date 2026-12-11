@@ -1,4 +1,4 @@
-use crate::util_helpers::resolve_existing_workspace_path;
+use crate::util_helpers::{PathAccess, resolve_tool_path};
 use async_trait::async_trait;
 use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
@@ -35,7 +35,7 @@ impl Tool for FileEditTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the file to edit (relative to workspace)"
+                    "description": "Path to the file to edit (relative to workspace, or absolute within writable roots)"
                 },
                 "old_string": {
                     "type": "string",
@@ -70,7 +70,13 @@ impl Tool for FileEditTool {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'new_string' parameter"))?;
 
-        let full_path = match resolve_existing_workspace_path(ctx.workspace_dir(), path) {
+        let full_path = match resolve_tool_path(
+            ctx.workspace_dir(),
+            ctx.allowed_roots(),
+            ctx.writable_roots(),
+            path,
+            PathAccess::Write,
+        ) {
             Ok(path) => path,
             Err(e) => {
                 return Ok(ToolResult {

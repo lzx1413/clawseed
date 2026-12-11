@@ -49,8 +49,35 @@ pub(crate) struct LinuxPluginPermissions<'a> {
     pub environment: &'a [String],
 }
 
+/// Append extra bind mounts (`-b host:guest`) for both runtime backends.
+/// Non-existent hosts and guests colliding with reserved mounts are skipped.
+/// These are exposure hints, not a write sandbox: write restrictions are
+/// enforced by the file-tool path policy.
+fn apply_extra_mounts(
+    cmd: &mut tokio::process::Command,
+    mounts: &[clawseed_api::tool_context::LinuxMount],
+) {
+    const RESERVED: [&str; 7] = [
+        "/workspace",
+        "/tmp",
+        "/plugin",
+        "/dev",
+        "/proc",
+        "/system",
+        "/apex",
+    ];
+    for mount in mounts {
+        if !mount.host.is_dir() || RESERVED.contains(&mount.guest.as_str()) {
+            continue;
+        }
+        cmd.args(["-b"])
+            .arg(format!("{}:{}", mount.host.display(), mount.guest));
+    }
+}
+
 /// Spawn a long-lived Python or Node.js process inside the active PRoot runtime.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_linux_plugin(
     language: &str,
     entry: &Path,
@@ -59,6 +86,7 @@ pub(crate) async fn spawn_linux_plugin(
     runtime_dir: Option<PathBuf>,
     plugin_id: &str,
     permissions: &LinuxPluginPermissions<'_>,
+    mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> anyhow::Result<(tokio::process::Child, LinuxPluginGuard)> {
     anyhow::ensure!(
         workspace.is_dir(),
@@ -147,6 +175,7 @@ pub(crate) async fn spawn_linux_plugin(
         cmd.args(["-b"])
             .arg(format!("{}:/workspace", workspace_mount.display()));
     }
+    apply_extra_mounts(&mut cmd, mounts);
     #[cfg(target_os = "android")]
     if backend == RuntimeBackend::Tawcroot {
         cmd.args(["-b", "/system:/system", "-b", "/apex:/apex"]);
@@ -249,6 +278,7 @@ pub(crate) async fn spawn_linux_plugin(
                     .args(["-b"])
                     .arg(format!("{}:/workspace", workspace_mount.display()));
             }
+            apply_extra_mounts(&mut fallback, mounts);
             #[cfg(target_os = "android")]
             fallback.args(["-b", "/system", "-b", "/apex"]);
             fallback
@@ -688,6 +718,7 @@ pub(crate) async fn run_linux_command(
     max_output_bytes: usize,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
+    mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> anyhow::Result<crate::shell::CommandOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     let stopped = |termination| crate::shell::CommandOutput {
@@ -747,6 +778,7 @@ pub(crate) async fn run_linux_command(
         .arg(format!("{}:/workspace", workspace.display()))
         .args(["-b"])
         .arg(format!("{}:/tmp", task_tmp.path().display()));
+    apply_extra_mounts(&mut cmd, mounts);
     if backend == RuntimeBackend::Tawcroot {
         cmd.args(["-b", "/dev:/dev", "-b", "/proc:/proc"]);
     } else {
@@ -821,7 +853,9 @@ pub(crate) async fn run_linux_command(
                 .arg(format!("{}:/workspace", workspace.display()))
                 .args(["-b"])
                 .arg(format!("{}:/tmp", task_tmp.path().display()))
-                .args(["-b", "/dev", "-b", "/proc"])
+                .args(["-b", "/dev", "-b", "/proc"]);
+            apply_extra_mounts(&mut fallback, mounts);
+            fallback
                 .args([
                     "-w",
                     "/workspace",
@@ -1086,6 +1120,7 @@ pub(crate) mod tests {
             1024,
             Some(receiver),
             Some(PathBuf::from("/missing")),
+            &[],
         );
         let cancel = async {
             tokio::task::yield_now().await;
@@ -1104,6 +1139,7 @@ pub(crate) mod tests {
             1024,
             None,
             Some(PathBuf::from("/missing")),
+            &[],
         )
         .await
         .unwrap();

@@ -6,6 +6,9 @@ use serde_json::json;
 /// Git operations tool for structured repository management.
 /// Provides safe, parsed git operations with JSON output.
 pub struct GitOperationsTool {
+    /// Construction-time anchor, kept for constructor compatibility.
+    /// Execution resolves against `ctx.workspace_dir()` (the session tool cwd).
+    #[allow(dead_code)]
     workspace_dir: std::path::PathBuf,
 }
 
@@ -64,27 +67,37 @@ impl GitOperationsTool {
     /// Resolve a user-provided path to an absolute path within the workspace.
     /// Returns the workspace_dir if no path is provided.
     /// Rejects paths that escape the workspace via traversal.
+    #[cfg(test)]
     fn resolve_working_dir(&self, path: Option<&str>) -> anyhow::Result<std::path::PathBuf> {
+        self.resolve_working_dir_in(&self.workspace_dir, path)
+    }
+
+    /// Resolve against an explicit base workspace (the session tool cwd at
+    /// execution time, which may differ from the construction-time anchor).
+    fn resolve_working_dir_in(
+        &self,
+        workspace: &std::path::Path,
+        path: Option<&str>,
+    ) -> anyhow::Result<std::path::PathBuf> {
         let base = match path {
             Some(p) if !p.is_empty() => {
                 let candidate = if std::path::Path::new(p).is_absolute() {
                     std::path::PathBuf::from(p)
                 } else {
-                    self.workspace_dir.join(p)
+                    workspace.join(p)
                 };
                 let resolved = candidate
                     .canonicalize()
                     .map_err(|e| anyhow::anyhow!("Cannot resolve path '{}': {}", p, e))?;
-                let workspace_canonical = self
-                    .workspace_dir
+                let workspace_canonical = workspace
                     .canonicalize()
-                    .unwrap_or_else(|_| self.workspace_dir.clone());
+                    .unwrap_or_else(|_| workspace.to_path_buf());
                 if !resolved.starts_with(&workspace_canonical) {
                     anyhow::bail!("Path '{}' resolves outside the workspace directory", p);
                 }
                 resolved
             }
-            _ => self.workspace_dir.clone(),
+            _ => workspace.to_path_buf(),
         };
         Ok(base)
     }
@@ -574,7 +587,7 @@ impl Tool for GitOperationsTool {
     async fn execute(
         &self,
         args: serde_json::Value,
-        _ctx: &dyn ToolContext,
+        ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         let operation = match args.get("operation").and_then(|v| v.as_str()) {
             Some(op) => op,
@@ -589,7 +602,7 @@ impl Tool for GitOperationsTool {
         };
 
         let path = args.get("path").and_then(|v| v.as_str());
-        let working_dir = match self.resolve_working_dir(path) {
+        let working_dir = match self.resolve_working_dir_in(ctx.workspace_dir(), path) {
             Ok(d) => d,
             Err(e) => {
                 return Ok(ToolResult {
