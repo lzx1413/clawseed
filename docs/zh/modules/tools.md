@@ -179,20 +179,38 @@ impl Tool for MyTool {
 
 1. **无状态结构体** — 工具是单例，状态通过 `Arc<Mutex<T>>` 管理
 2. **参数提取** — 从 JSON Value 中提取，使用 `.and_then()` 链式处理
-3. **工作区沙箱** — 文件工具通过 `ctx.workspace_dir()` 限定路径，使用 canonicalize 防止路径穿越
+3. **路径策略** — 文件工具统一走 `resolve_tool_path`：相对路径基于会话 workspace，绝对路径必须落在 workspace 或允许根内，写入还需可写根；canonicalize 防止路径穿越与符号链接绕过
 4. **构造函数注入** — 需要依赖（Memory 等）的工具通过 `new(Arc<dyn Memory>)` 接收
 5. **错误返回** — 所有错误封装在 `ToolResult { success: false, error: Some(...) }`，而非 panic
 
 ### 路径安全模式
 
+文件工具（`file_read`、`file_write`、`file_edit`、`csv_process`、`pdf_read`、`content_search`、`glob_search`）统一调用 `util_helpers::resolve_tool_path`：
+
 ```rust
-let full_path = ctx.workspace_dir().join(path);
-let canonical = std::fs::canonicalize(&full_path)?;
-let workspace_canon = std::fs::canonicalize(ctx.workspace_dir())?;
-if !canonical.starts_with(&workspace_canon) {
-    return Ok(ToolResult { success: false, output: String::new(), error: Some("Path outside workspace".into()) });
-}
+let path = resolve_tool_path(
+    ctx.workspace_dir(),      // 会话 cwd（未绑定时为锚点）
+    ctx.allowed_roots(),      // 额外可见根
+    ctx.writable_roots(),     // 额外可写根
+    requested_path,
+    PathAccess::Write,        // 或 PathAccess::Read
+)?;
 ```
+
+- 相对路径保持原有 workspace 语义，`..` 穿越被拒绝。
+- 绝对路径 canonicalize 后必须在 workspace 或 `allowed_roots` 内；写入还要求在 workspace 或 `writable_roots` 内，否则报 `Path ... is not writable`。
+- 尚不存在的路径用 `canonicalize_lenient`：canonicalize 最近的存在祖先再拼接剩余组件，剩余组件中的 `..` 直接拒绝。
+- `csv_process` 的 append 视为写操作；`content_search` 的默认 `"."` 直接 canonicalize 会话 workspace。
+- `glob_search` 的输入是 glob pattern：绝对 pattern 先拆出首个通配符组件之前的字面目录前缀，前缀走 `resolve_tool_path(Read)`，再拼回剩余 glob。
+- `git_operations` 使用执行期 `ctx.workspace_dir()`（`resolve_working_dir_in`），而非构造期捕获的目录。
+
+### 锚点与外部挂载
+
+- `skill_create` / `plugin_create`（含 `PluginListTool`）显式使用 `ctx.home_dir()`，保证技能与插件写入内部锚点而不是会话目录；插件工具的 workspace 固定为锚点。
+- `linux_exec`、`command`、`background` 与插件客户端从 `ctx.linux_mounts()` 取额外 `-b host:guest` 挂载（主路径与 PRoot fallback 均适用），跳过不存在的 host 与保留 guest（`/workspace`、`/tmp`、`/plugin`、`/dev`、`/proc`、`/system`、`/apex`）。
+- **shell / `linux_exec` 不是沙箱**：cwd 与挂载只描述暴露范围，真正的写入约束只在文件工具层。
+
+完整语义见[多 Workspace 与路径策略](workspaces.md)。
 
 ### 构造函数注入模式
 

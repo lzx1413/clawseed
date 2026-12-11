@@ -33,6 +33,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 - **定时任务与语音** — 可重复的定时提示（每日/工作日/单次），可选的语音播报
 - **跨应用工具** — 通过 CETP 调用其他 Android App 暴露的能力，例如九财花的持仓与行情数据
 - **端内与 Linux 工具** — 内置设备信息、位置工具；可选 arm64 Linux 运行时承载 Python/Node.js 插件和 CLI 工具
+- **多 Workspace** — 每个会话绑定到独立项目目录，记忆、技能与人格仍集中在同一锚点；Android 可选开启共享存储访问
 - **提供商自由** — DeepSeek、通义千问、OpenAI 兼容接口、Anthropic、Ollama 等预设，以及支持 ChatGPT 登录的自定义渠道
 - **思考与掌控** — 可折叠的扩展思维链卡片、一键重新生成、会话管理和 token 用量统计
 - **主题** — 浅色、深色和 OLED 模式
@@ -57,6 +58,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 - [架构总览](docs/zh/architecture.md) · [构建与测试](docs/zh/build-and-test.md) · [模块参考](docs/zh/modules/index.md)
 - [远程工具调用](docs/zh/remote-tool-call.md) · [Android 客户端](clients/android/README_zh.md) · [教程](docs/zh/tutorials/index.md)
+- [多 Workspace 与路径策略](docs/zh/modules/workspaces.md) — 会话工作目录、workspace 注册表、删除语义与外部存储根
 
 ClawSeed 的 trait 驱动架构源自 [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)，但定位为运行时而非应用，并在其上提供了完整的 Android 应用。
 

@@ -11,3 +11,5 @@ ClawSeed 采用 Cargo workspace 组织，各 crate 之间依赖关系清晰。
 | [clawseed-memory](memory.md) | SQLite 记忆 + 向量搜索 |
 | [clawseed-config](config.md) | TOML 配置 schema 与加载 |
 | [clawseed-gateway](gateway.md) | Axum HTTP/WS 服务器 + 远程工具桥 |
+
+跨模块专题：[多 Workspace 与路径策略](workspaces.md) — 锚点与会话 cwd 分离、workspace 注册表与 API、会话绑定与删除事务、外部存储根与 Linux 挂载。

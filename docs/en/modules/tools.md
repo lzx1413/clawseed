@@ -187,20 +187,38 @@ impl Tool for MyTool {
 
 1. **Stateless struct** — Tools are singletons; state managed via `Arc<Mutex<T>>`
 2. **Parameter extraction** — Extract from JSON Value using `.and_then()` chains
-3. **Workspace sandboxing** — File tools use `ctx.workspace_dir()` to scope paths, with canonicalize to prevent path traversal
+3. **Path policy** — File tools resolve paths through `resolve_tool_path`: relative paths are based on the session workspace, absolute paths must land inside the workspace or an allowed root, and writes additionally require a writable root; canonicalize prevents traversal and symlink bypasses
 4. **Constructor injection** — Tools that need dependencies (Memory, etc.) receive them via `new(Arc<dyn Memory>)`
 5. **Error returns** — All errors wrapped in `ToolResult { success: false, error: Some(...) }`, never panic
 
 ### Path Safety Pattern
 
+File tools (`file_read`, `file_write`, `file_edit`, `csv_process`, `pdf_read`, `content_search`, `glob_search`) all call `util_helpers::resolve_tool_path`:
+
 ```rust
-let full_path = ctx.workspace_dir().join(path);
-let canonical = std::fs::canonicalize(&full_path)?;
-let workspace_canon = std::fs::canonicalize(ctx.workspace_dir())?;
-if !canonical.starts_with(&workspace_canon) {
-    return Ok(ToolResult { success: false, output: String::new(), error: Some("Path outside workspace".into()) });
-}
+let path = resolve_tool_path(
+    ctx.workspace_dir(),      // Session cwd (the anchor when unbound)
+    ctx.allowed_roots(),      // Extra readable roots
+    ctx.writable_roots(),     // Extra writable roots
+    requested_path,
+    PathAccess::Write,        // or PathAccess::Read
+)?;
 ```
+
+- Relative paths keep the existing workspace semantics; `..` traversal is rejected.
+- Absolute paths must canonicalize inside the workspace or `allowed_roots`; writes additionally require the workspace or `writable_roots`, otherwise `Path ... is not writable`.
+- Paths that do not exist yet use `canonicalize_lenient`: canonicalize the nearest existing ancestor, then append the remaining components, rejecting any `..` among them.
+- `csv_process` treats append as a write; `content_search`'s default `"."` canonicalizes the session workspace directly.
+- `glob_search` takes a glob pattern: for absolute patterns the literal directory prefix before the first wildcard component is split off, resolved through `resolve_tool_path(Read)`, then joined back with the remaining glob.
+- `git_operations` uses the execution-time `ctx.workspace_dir()` (`resolve_working_dir_in`) rather than a directory captured at construction.
+
+### Anchor and External Mounts
+
+- `skill_create` / `plugin_create` (including `PluginListTool`) explicitly use `ctx.home_dir()` so skills and plugins are written to the internal anchor, never a session directory; plugin tools keep the anchor as their workspace.
+- `linux_exec`, `command`, `background` and the plugin client take extra `-b host:guest` mounts from `ctx.linux_mounts()` (both the main path and the PRoot fallback), skipping non-existent hosts and the reserved guests (`/workspace`, `/tmp`, `/plugin`, `/dev`, `/proc`, `/system`, `/apex`).
+- **shell / `linux_exec` is not a sandbox**: cwd and mounts only describe exposure; real write constraints live in the file-tool layer.
+
+Full semantics in [Workspaces and path policy](workspaces.md).
 
 ### Constructor Injection Pattern
 

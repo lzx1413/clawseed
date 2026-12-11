@@ -49,7 +49,7 @@ Each WebSocket connection creates its own Agent via `Agent::from_config_with_sha
 - `{"type": "tool_error", "call_id": "...", "error": "..."}` — Return tool execution error
 
 **Server → Client**:
-- `session_start` — Session started
+- `session_start` — Session started (includes `workspace_id`, `cwd`, `workspace_title`; see [Workspaces and path policy](workspaces.md))
 - `chunk` — Streaming text chunk
 - `thinking` — Agent thinking process
 - `tool_call` — Tool call notification
@@ -62,6 +62,8 @@ Each WebSocket connection creates its own Agent via `Agent::from_config_with_sha
 `session_start` also carries `context_window_tokens` (the configured agent
 context window used by compaction). Clients use it to show context pressure;
 absence or `null` means an older gateway or no configured window.
+
+Connection query parameters are `?session_id=&workspace_id=&cwd=&name=&persona=`. On first connect, `workspace_id` (remote clients) or `cwd` (local/embedded clients) binds the session's tool working directory to a workspace. The binding is write-once: on resume the stored `cwd` wins and different query values are ignored; if the bound directory was deleted the connection fails with `WORKSPACE_NOT_FOUND` instead of falling back to another directory. The internal data anchor never follows the session cwd.
 
 ### api.rs — REST Endpoints
 
@@ -90,8 +92,20 @@ request/response shapes, or authentication behavior.
 - `GET /api/sessions/{id}/messages` — Get session messages
 - `GET /api/sessions/{id}/state` — Get session state
 - `PUT /api/sessions/{id}` — Rename session
-- `DELETE /api/sessions/{id}` — Delete session
+- `DELETE /api/sessions/{id}` — Delete session (tombstone transaction, supports `?purge_memory=true`)
 - `POST /api/sessions/{id}/abort` — Abort running session
+
+Session deletion runs in a fixed order: write the tombstone → cancel the running turn → wait for the session actor queue → purge messages/persona binding/compaction (optionally the session's long-term memory) → reclaim orphaned images. After the tombstone is written every write is rejected (`SESSION_DELETING`), repeated deletes are idempotent, and a turn that does not exit in time returns 409 `SESSION_BUSY` with the tombstone retained for retry. Long-term memory is kept by default and only purged with `?purge_memory=true`. See [Workspaces and path policy](workspaces.md).
+
+#### Workspaces & Directories
+- `GET /api/workspaces` — List registered workspaces (default anchor entry first)
+- `POST /api/workspaces` — Register a directory `{"path","title"?}`; canonical duplicates return the existing entry
+- `PATCH /api/workspaces/{id}` — Rename (title only; path is immutable)
+- `DELETE /api/workspaces/{id}` — Unregister (files and session bindings untouched; the default entry cannot be removed)
+- `GET /api/workspaces/{id}/sessions` — Sessions in that workspace; the default workspace also includes legacy sessions without a binding
+- `GET /api/directories?path=` — Directory picker browsing; directories only, sorted by name, capped at 500 entries
+
+Registration, `?cwd=` and directory browsing are all constrained by the `gateway.workspace_roots` allowlist (the anchor is always allowed); internal state directories `gateway/`, `memory/`, `user_model/`, `cron/` are always rejected. Error codes: `WORKSPACE_INVALID`(400), `WORKSPACE_FORBIDDEN`(403), `WORKSPACE_NOT_FOUND`(404), `WORKSPACE_CONFLICT`(400). Full contract in [Workspaces and path policy](workspaces.md).
 
 #### Memory
 - `GET /api/memory` — List memories
@@ -189,6 +203,12 @@ impl Tool for RemoteTool {
 - `session_backend.rs` — `SessionBackend` trait
 - `session_sqlite.rs` — SQLite persistence backend (default)
 - `session_queue.rs` — In-memory queue backend (fallback)
+
+The `sessions` table gains `workspace_id`, `cwd` and `deleted_at` plus the `idx_sessions_workspace` index through an additive migration; legacy sessions with a NULL `cwd` are treated as the default workspace. All lists and queries filter tombstones, and expired tombstones are physically removed by `cleanup_stale`. Asset GC joins carry `deleted_at IS NULL`, so a deleted session's assets are reclaimed while files referenced by live sessions are never removed.
+
+### workspace_registry.rs — Workspace Registry
+
+Persisted to `<anchor>/gateway/workspaces.json` (atomic writes: tmp + fsync + rename; a corrupt file is logged and rebuilt). Provides `ensure_default` / `set_anchor` / `create` / `rename` / `delete` and the `resolve_session_workspace` binding resolver. The plain `Workspace` type and path helpers live in `clawseed-config/src/workspace.rs`. After `PUT /api/config` changes `workspace_dir`, `set_anchor()` syncs the default entry. See [Workspaces and path policy](workspaces.md).
 
 ### Security and Rate Limiting
 

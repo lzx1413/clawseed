@@ -54,6 +54,7 @@ pub struct Config {
     pub web_search: WebSearchConfig,
     pub agents: HashMap<String, AgentEntryConfig>,
     pub identity: IdentityConfig,
+    pub filesystem: FilesystemConfig,
     pub locale: Option<String>,
     // ...
 }
@@ -144,8 +145,23 @@ pub struct GatewayConfig {
     pub trust_forwarded_headers: bool,
     pub web_dist_dir: Option<String>,
     pub pairing_dashboard: PairingDashboardConfig,
+    pub workspace_roots: Vec<PathBuf>,   // Roots clients may register/select; empty = anchor only
 }
 ```
+
+`workspace_roots` constrains `POST /api/workspaces`, the session `?cwd=` parameter and `GET /api/directories`. The effective roots always include the anchor `workspace_dir` (deduplicated, non-existent configured roots skipped), so an empty allowlist means "anchor only". Internal state directories (`gateway/`, `memory/`, `user_model/`, `cron/`) cannot be registered even when inside a root. See [Workspaces and path policy](workspaces.md).
+
+### FilesystemConfig — External Roots for File Tools
+
+```rust
+pub struct FilesystemConfig {
+    pub phone_access: bool,          // Android: set after an explicit shared-storage grant; ignored elsewhere
+    pub extra_roots: Vec<PathBuf>,   // Additional readable roots, read-only by default
+    pub writable_roots: Vec<PathBuf>,// Subset of extra_roots where file tools may write
+}
+```
+
+The whole `[filesystem]` section is optional and defaults to empty/false. These settings widen **file tool** access only; they are not a sandbox for shell commands. `filesystem_policy()` is the single computation entry shared by the agent and the gateway, returning `(extra_roots, writable_roots, mounts)`; Android shared storage mounts as `/sdcard` and the app-private external directory as `/external`. See [Workspaces and path policy](workspaces.md).
 
 ### MemoryConfig — Memory Configuration
 
@@ -242,6 +258,11 @@ Environment variables take precedence over the config file:
 | `CLAWSEED_EMBEDDING_MODEL` | Memory embedding model |
 | `CLAWSEED_EMBEDDING_API_KEY` | First embedding route API key |
 | `CLAWSEED_EMBEDDING_DIMENSIONS` | Memory embedding dimensions |
+| `CLAWSEED_GATEWAY_WORKSPACE_ROOTS` | Workspace root allowlist (`:`-separated path list) |
+| `CLAWSEED_FS_EXTRA_ROOTS` | Extra readable roots for file tools (`:`-separated) |
+| `CLAWSEED_FS_WRITABLE_ROOTS` | Writable roots for file tools (`:`-separated) |
+| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` enables Android shared-storage access |
+| `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` | Android app-private external dir, mounted as `/external` (set by the embedded gateway) |
 
 ## Configuration Example
 

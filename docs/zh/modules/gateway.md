@@ -49,7 +49,7 @@
 - `{"type": "tool_error", "call_id": "...", "error": "..."}` — 返回工具执行错误
 
 **服务器 → 客户端**：
-- `session_start` — 会话开始
+- `session_start` — 会话开始（含 `workspace_id`、`cwd`、`workspace_title`，见[多 Workspace 与路径策略](workspaces.md)）
 - `chunk` — 流式文本块
 - `thinking` — Agent 思考过程
 - `tool_call` — 工具调用通知
@@ -62,6 +62,8 @@
 `session_start` 还携带 `context_window_tokens`（当前 agent 配置的上下文窗口，
 用于自动压缩）。客户端用它显示上下文占用；字段缺失或为 `null` 表示旧 Gateway
 或未配置窗口。
+
+连接查询参数为 `?session_id=&workspace_id=&cwd=&name=&persona=`。`workspace_id`（远程客户端）或 `cwd`（本地/嵌入式客户端）在首次连接时把会话的工具工作目录绑定到一个 workspace，绑定是 write-once：恢复连接时以已存 `cwd` 为准并忽略不同的 query 值；绑定目录已被删除时连接报 `WORKSPACE_NOT_FOUND`，不回退到其它目录。内部数据锚点不随会话 cwd 变化。
 
 ### api.rs — REST 端点
 
@@ -87,8 +89,20 @@
 - `GET /api/sessions/{id}/messages` — 获取会话消息
 - `GET /api/sessions/{id}/state` — 获取会话状态
 - `PUT /api/sessions/{id}` — 重命名会话
-- `DELETE /api/sessions/{id}` — 删除会话
+- `DELETE /api/sessions/{id}` — 删除会话（tombstone 事务，支持 `?purge_memory=true`）
 - `POST /api/sessions/{id}/abort` — 中止运行中的会话
+
+会话删除按固定顺序执行：写 tombstone → 取消运行中的 turn → 等待会话 actor 队列 → 清理消息/分身绑定/压缩摘要（可选清理该会话长期记忆）→ 回收孤儿图片。tombstone 写入后所有写入被拒（`SESSION_DELETING`），重复删除幂等；turn 未在超时内退出返回 409 `SESSION_BUSY` 且保留 tombstone 供重试。默认保留长期记忆，`?purge_memory=true` 才清理。详见[多 Workspace 与路径策略](workspaces.md)。
+
+#### Workspace 与目录
+- `GET /api/workspaces` — 列出已注册 workspace（默认锚点项在前）
+- `POST /api/workspaces` — 注册目录 `{"path","title"?}`；canonical 重复返回已有条目
+- `PATCH /api/workspaces/{id}` — 重命名（只改 title，path 不可变）
+- `DELETE /api/workspaces/{id}` — 注销（磁盘文件与会话绑定不动；默认项不可注销）
+- `GET /api/workspaces/{id}/sessions` — 该 workspace 下的会话；默认 workspace 额外包含无绑定的历史会话
+- `GET /api/directories?path=` — 目录选择器浏览，只返回目录、按名排序、最多 500 条
+
+注册、`?cwd=` 与目录浏览都受 `gateway.workspace_roots` 白名单约束（锚点始终允许）；内部状态目录 `gateway/`、`memory/`、`user_model/`、`cron/` 一律拒绝。错误码：`WORKSPACE_INVALID`(400)、`WORKSPACE_FORBIDDEN`(403)、`WORKSPACE_NOT_FOUND`(404)、`WORKSPACE_CONFLICT`(400)。完整契约见[多 Workspace 与路径策略](workspaces.md)。
 
 #### 记忆
 - `GET /api/memory` — 列出记忆
@@ -185,6 +199,12 @@ impl Tool for RemoteTool {
 - `session_backend.rs` — `SessionBackend` trait
 - `session_sqlite.rs` — SQLite 持久化后端（默认）
 - `session_queue.rs` — 内存队列后端（兜底）
+
+`sessions` 表以 additive migration 增加 `workspace_id`、`cwd`、`deleted_at` 三列与 `idx_sessions_workspace` 索引；旧会话 `cwd` 为 NULL 时按默认 workspace 处理。所有列表与查询过滤 tombstone，过期 tombstone 由 `cleanup_stale` 物理清除；资产 GC 的 join 带 `deleted_at IS NULL`，因此已删会话的资产会被回收而活会话引用的文件不会误删。
+
+### workspace_registry.rs — Workspace 注册表
+
+持久化到 `<锚点>/gateway/workspaces.json`（原子写：tmp + fsync + rename；损坏时告警重建）。提供 `ensure_default` / `set_anchor` / `create` / `rename` / `delete` 与 `resolve_session_workspace` 会话绑定解析。纯类型 `Workspace` 与路径助手在 `clawseed-config/src/workspace.rs`。`PUT /api/config` 修改 `workspace_dir` 后调用 `set_anchor()` 同步默认项。详见[多 Workspace 与路径策略](workspaces.md)。
 
 ### 安全与限流
 

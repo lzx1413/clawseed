@@ -18,11 +18,14 @@ pub struct Agent {
     observer: Arc<dyn Observer>,
     tool_dispatcher: Box<dyn ToolDispatcher>,
     workspace_dir: PathBuf,
+    tool_workspace_dir: Option<PathBuf>,
     // ...
 }
 ```
 
 Agent is a **registry** that manages all tool sources (built-in, MCP, remote) through the `ToolRegistry` trait, and manages the Hook pipeline through `HookRunner`. Core code has no knowledge of specific tool implementations — extensions simply add entries to the registry.
+
+**Dual workspace fields**: `workspace_dir` is the internal data anchor (memory, skills, SOUL.md, identity, session DB); `tool_workspace_dir` is this session's tool working directory. The gateway calls `set_tool_workspace_dir()` after a successful session bind, and `effective_tool_workspace()` returns the effective directory (falling back to the anchor when unset). The tool execution context is built with the effective directory, while read paths for skills / knowledge / personality / memory stay unchanged. See [Workspaces and path policy](workspaces.md).
 
 > **Note on MCP:** All MCP types (`McpRegistry`, `DeferredMcpToolSet`, `McpToolWrapper`, `ToolSearchTool`) in `crates/clawseed-agent/src/tools.rs` are **stubs** — they return empty collections or errors. The `ToolSource::Mcp` enum variant and `McpConfig` schema exist, but there is no actual MCP protocol client. Do not treat MCP as a usable capability.
 
@@ -117,6 +120,10 @@ Multi-format tool call parsing supporting 12+ LLM output formats:
 ```rust
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
+    home_dir: Option<PathBuf>,
+    allowed_roots: Vec<PathBuf>,
+    writable_roots: Vec<PathBuf>,
+    linux_mounts: Vec<LinuxMount>,
     knowledge_namespace: String,
     image_attachments: Vec<ImageAttachment>,
     user_context: Option<UserContext>,
@@ -126,6 +133,10 @@ pub struct AgentToolContext {
 
 impl ToolContext for AgentToolContext {
     fn workspace_dir(&self) -> &Path { &self.workspace_dir }
+    fn home_dir(&self) -> &Path { self.home_dir.as_deref().unwrap_or(&self.workspace_dir) }
+    fn allowed_roots(&self) -> &[PathBuf] { &self.allowed_roots }
+    fn writable_roots(&self) -> &[PathBuf] { &self.writable_roots }
+    fn linux_mounts(&self) -> &[LinuxMount] { &self.linux_mounts }
     fn user_context(&self) -> Option<&UserContext> { self.user_context.as_ref() }
     fn knowledge_namespace(&self) -> &str { &self.knowledge_namespace }
     fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
@@ -134,7 +145,9 @@ impl ToolContext for AgentToolContext {
 }
 ```
 
-`AgentToolContext` holds the tool execution context in explicit fields; there is no `capabilities` map. The [ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) has no generic `get<T>()` capability lookup either: besides the required `workspace_dir()`, `user_context()`, `knowledge_namespace()`, `turn_id()`, `tool_call_id()`, and `image_attachments()` all have default implementations, which `AgentToolContext` overrides one by one.
+`AgentToolContext` holds the tool execution context in explicit fields; there is no `capabilities` map. The [ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) has no generic `get<T>()` capability lookup either: besides the required `workspace_dir()`, `home_dir()`, `allowed_roots()`, `writable_roots()`, `linux_mounts()`, `user_context()`, `knowledge_namespace()`, `turn_id()`, `tool_call_id()`, and `image_attachments()` all have default implementations, which `AgentToolContext` overrides one by one.
+
+`new()` keeps its five-argument signature; the anchor and path policy are injected through `with_home_dir()` / `with_path_policy()`. `home_dir()` falls back to `workspace_dir()` when unset and is what `skill_create` / `plugin_create` write to. `allowed_roots` / `writable_roots` / `linux_mounts` come from `clawseed_config::workspace::filesystem_policy()`.
 
 ### hooks.rs — Hook Runner
 
@@ -204,7 +217,7 @@ The system prompt is assembled from pluggable `PromptSection` implementations vi
 SystemPromptBuilder::with_defaults()
   ├── IdentitySection       — AIEOS identity + personality markdown files
   ├── PlatformSection       — Platform and environment info
-  ├── WorkspaceSection      — Working directory path
+  ├── WorkspaceSection      — Working directory path (session cwd, anchor when unbound)
   ├── ToolsSection          — Available tool descriptions
   ├── MemorySection         — Memory system instructions
   ├── SafetySection         — Safety rules (autonomy-level-aware)

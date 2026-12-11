@@ -33,6 +33,7 @@ ClawSeed is an AI agent app that runs on your Android phone. The gateway, agent 
 - **Scheduled tasks & voice** — repeatable scheduled prompts (daily / weekday / once) and optional text-to-speech playback
 - **Cross-app tools** — capabilities exposed by other Android apps through CETP, such as Jiucaihua portfolio and market data
 - **On-device & Linux tools** — device info and location built in; an optional arm64 Linux runtime runs Python/Node.js plugins and CLI tools
+- **Multiple workspaces** — bind each session to a project directory while memory, skills and personality stay in one anchor; optional shared-storage access on Android
 - **Provider freedom** — presets for DeepSeek, Qwen, OpenAI-compatible APIs, Anthropic, Ollama, and more, plus custom channels with ChatGPT sign-in
 - **Thinking & control** — collapsible extended-thinking cards, one-tap regenerate, session management, and token usage metrics
 - **Themes** — light, dark, and OLED modes
@@ -57,6 +58,7 @@ The app is built on ClawSeed's open-source Rust agent runtime: a static, auditab
 
 - [Architecture overview](docs/en/architecture.md) · [Build and test](docs/en/build-and-test.md) · [Module reference](docs/en/modules/index.md)
 - [Remote tool calls](docs/en/remote-tool-call.md) · [Android client](clients/android/README.md) · [Tutorials](docs/en/tutorials/index.md)
+- [Workspaces and path policy](docs/en/modules/workspaces.md) — session working directories, the workspace registry, deletion semantics and external storage roots
 
 ClawSeed's trait-based architecture is derived from [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw), with a runtime-not-application positioning and a full Android app on top.
 

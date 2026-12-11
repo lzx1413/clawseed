@@ -18,11 +18,14 @@ pub struct Agent {
     observer: Arc<dyn Observer>,
     tool_dispatcher: Box<dyn ToolDispatcher>,
     workspace_dir: PathBuf,
+    tool_workspace_dir: Option<PathBuf>,
     // ...
 }
 ```
 
 Agent 是一个**注册中心**，通过 `ToolRegistry` trait 统一管理所有来源的工具（内置、MCP、远程），通过 `HookRunner` 管理 Hook 管线。核心代码不感知具体工具实现，扩展只需向注册表中添加条目。
+
+**双 workspace 字段**：`workspace_dir` 是内部数据锚点（memory、skills、SOUL.md、identity、会话 DB），`tool_workspace_dir` 是本会话的工具工作目录。`set_tool_workspace_dir()` 由网关在会话绑定成功后调用，`effective_tool_workspace()` 返回生效目录（未设置时回落锚点）。工具执行上下文用生效目录构造，而 skills / knowledge / 人格 / 记忆的读取路径不变。详见[多 Workspace 与路径策略](workspaces.md)。
 
 > **MCP 注意事项：** `crates/clawseed-agent/src/tools.rs` 中的所有 MCP 类型（`McpRegistry`、`DeferredMcpToolSet`、`McpToolWrapper`、`ToolSearchTool`）都是 **stub**——返回空集合或错误。`ToolSource::Mcp` 枚举变体和 `McpConfig` schema 已存在，但没有实际的 MCP 协议客户端。请勿将 MCP 视为可用能力。
 
@@ -111,6 +114,10 @@ let agent = Agent::from_config_with_registry(&config, Some(provider_factory_regi
 ```rust
 pub struct AgentToolContext {
     workspace_dir: PathBuf,
+    home_dir: Option<PathBuf>,
+    allowed_roots: Vec<PathBuf>,
+    writable_roots: Vec<PathBuf>,
+    linux_mounts: Vec<LinuxMount>,
     knowledge_namespace: String,
     image_attachments: Vec<ImageAttachment>,
     user_context: Option<UserContext>,
@@ -120,6 +127,10 @@ pub struct AgentToolContext {
 
 impl ToolContext for AgentToolContext {
     fn workspace_dir(&self) -> &Path { &self.workspace_dir }
+    fn home_dir(&self) -> &Path { self.home_dir.as_deref().unwrap_or(&self.workspace_dir) }
+    fn allowed_roots(&self) -> &[PathBuf] { &self.allowed_roots }
+    fn writable_roots(&self) -> &[PathBuf] { &self.writable_roots }
+    fn linux_mounts(&self) -> &[LinuxMount] { &self.linux_mounts }
     fn user_context(&self) -> Option<&UserContext> { self.user_context.as_ref() }
     fn knowledge_namespace(&self) -> &str { &self.knowledge_namespace }
     fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
@@ -128,7 +139,9 @@ impl ToolContext for AgentToolContext {
 }
 ```
 
-`AgentToolContext` 以显式字段持有工具执行上下文，没有 `capabilities` 映射。[ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) 也没有泛型 `get<T>()` 能力查找：除 `workspace_dir()` 为必需方法外，`user_context()`、`knowledge_namespace()`、`turn_id()`、`tool_call_id()` 和 `image_attachments()` 均带默认实现，由 `AgentToolContext` 逐一覆写。
+`AgentToolContext` 以显式字段持有工具执行上下文，没有 `capabilities` 映射。[ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) 也没有泛型 `get<T>()` 能力查找：除 `workspace_dir()` 为必需方法外，`home_dir()`、`allowed_roots()`、`writable_roots()`、`linux_mounts()`、`user_context()`、`knowledge_namespace()`、`turn_id()`、`tool_call_id()` 和 `image_attachments()` 均带默认实现，由 `AgentToolContext` 逐一覆写。
+
+`new()` 保持五参签名不变；锚点与路径策略通过 `with_home_dir()` / `with_path_policy()` 注入。`home_dir()` 未设置时回落 `workspace_dir()`，供 `skill_create` / `plugin_create` 写入内部锚点；`allowed_roots` / `writable_roots` / `linux_mounts` 来自 `clawseed_config::workspace::filesystem_policy()`。
 
 ### hooks.rs — Hook 运行器
 
@@ -198,7 +211,7 @@ pub trait HookFactory: Send + Sync {
 SystemPromptBuilder::with_defaults()
   ├── IdentitySection       — AIEOS 身份 + 人格 Markdown 文件
   ├── PlatformSection       — 平台和环境信息
-  ├── WorkspaceSection      — 工作目录路径
+  ├── WorkspaceSection      — 工作目录路径（会话 cwd，未绑定时为锚点）
   ├── ToolsSection          — 可用工具描述
   ├── MemorySection         — 记忆系统指令
   ├── SafetySection         — 安全规则（感知自主等级）

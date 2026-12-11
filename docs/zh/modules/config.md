@@ -54,6 +54,7 @@ pub struct Config {
     pub web_search: WebSearchConfig,
     pub agents: HashMap<String, AgentEntryConfig>,
     pub identity: IdentityConfig,
+    pub filesystem: FilesystemConfig,
     pub locale: Option<String>,
     // ...
 }
@@ -144,8 +145,23 @@ pub struct GatewayConfig {
     pub trust_forwarded_headers: bool,
     pub web_dist_dir: Option<String>,
     pub pairing_dashboard: PairingDashboardConfig,
+    pub workspace_roots: Vec<PathBuf>,   // 允许注册/选择的 workspace 根；空 = 只允许锚点
 }
 ```
+
+`workspace_roots` 约束 `POST /api/workspaces`、会话 `?cwd=` 与 `GET /api/directories`。有效根始终包含锚点 `workspace_dir`（去重、跳过不存在的配置根），因此空白名单等价于“只允许锚点”。内部状态目录（`gateway/`、`memory/`、`user_model/`、`cron/`）即使位于根内也不可注册。详见[多 Workspace 与路径策略](workspaces.md)。
+
+### FilesystemConfig — 文件工具外部根
+
+```rust
+pub struct FilesystemConfig {
+    pub phone_access: bool,          // Android：用户显式授权共享存储后置 true；其它平台忽略
+    pub extra_roots: Vec<PathBuf>,   // 额外可见根，默认只读
+    pub writable_roots: Vec<PathBuf>,// extra_roots 的子集，允许文件工具写入
+}
+```
+
+整个 `[filesystem]` 节可缺省，默认全为空/false。这些设置只扩大**文件工具**的访问范围，不是 shell 命令的沙箱。`filesystem_policy()` 是 agent 与 gateway 共用的计算入口，返回 `(extra_roots, writable_roots, mounts)`；Android 共享存储挂为 `/sdcard`，应用私有外部目录挂为 `/external`。详见[多 Workspace 与路径策略](workspaces.md)。
 
 ### MemoryConfig — 记忆配置
 
@@ -242,6 +258,11 @@ pub struct ReliabilityConfig {
 | `CLAWSEED_EMBEDDING_MODEL` | 记忆嵌入模型 |
 | `CLAWSEED_EMBEDDING_API_KEY` | 第一条 embedding route 的 API 密钥 |
 | `CLAWSEED_EMBEDDING_DIMENSIONS` | 记忆嵌入维度 |
+| `CLAWSEED_GATEWAY_WORKSPACE_ROOTS` | workspace 根白名单（`:` 分隔路径列表） |
+| `CLAWSEED_FS_EXTRA_ROOTS` | 文件工具额外可见根（`:` 分隔） |
+| `CLAWSEED_FS_WRITABLE_ROOTS` | 文件工具可写根（`:` 分隔） |
+| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` 开启 Android 共享存储访问 |
+| `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` | Android 应用私有外部目录，挂为 `/external`（由嵌入式 Gateway 设置） |
 
 ## 配置示例
 
