@@ -14,6 +14,8 @@
 
 首次运行时自动创建 `~/.clawseed/` 目录。
 
+Android 客户端把 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 都指向应用 `filesDir`，因此上述顺序在设备上落到 `<filesDir>/.clawseed/clawseed.toml`，锚点默认为 `<filesDir>/.clawseed/workspace`。配置文件与锚点之外的完整落盘布局见[多 Workspace 与路径策略](workspaces.md)的「运行时文件系统布局」。
+
 ## 默认路径
 
 | 路径 | 函数 | 默认值 |

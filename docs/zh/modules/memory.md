@@ -18,7 +18,7 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 ## Knowledge Graph 边界
 
-知识图谱使用工作区内的 `memory/knowledge.db`。手动捕获同时写入 Evidence、active Entity 和一条 completed 的 outbox 记录，Gateway 提供 capture、search、relate、relations、evidence 和 stats 接口。Profile 与 Memory 的自动学习仍由原有 `KnowledgeCoordinator`、Profile 推断和 consolidation 负责，知识模块不再复制会话 Evidence 或运行独立的租约 worker。
+知识图谱使用工作区内的 `memory/knowledge.db`。手动捕获同时写入 Evidence、active Entity 和一条 completed 的 outbox 记录，Gateway 提供 capture、search、relate、relations、evidence 和 stats 接口。Profile 与 Memory 的自动学习仍由原有 `KnowledgeCoordinator`、Profile 推断和 consolidation 负责，知识模块不再复制会话 Evidence 或运行独立的租约 worker。`brain.db`、`knowledge.db`、快照与维护水位文件的完整落盘路径见[多 Workspace 与路径策略](workspaces.md)的「运行时文件系统布局」。
 
 知识数据库的备份和跨设备传输复用现有 `DataTransferManager`、`DataCategory`、`ExportManifest`、`ImportStrategy`、WebDAV 客户端和 CLI `BackupTool`。不要为 Knowledge 增加另一套备份协议。
 

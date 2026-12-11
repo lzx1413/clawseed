@@ -10,22 +10,91 @@
 
 | 层 | 来源 | 用途 | 是否随会话变化 |
 |----|------|------|----------------|
-| 锚点 `workspace_dir` | `config.workspace_dir` | memory/、user_model/、gateway/sessions.db、SOUL.md、skills/、plugins/ | 否 |
+| 锚点 `workspace_dir` | `config.workspace_dir` | memory/、user_model/、gateway/sessions.db、SOUL.md、.clawseed/skills/、.clawseed/plugins/ | 否 |
 | 会话 cwd `tool_workspace_dir` | 会话绑定的 workspace | 文件工具、git、shell 的相对路径基准 | 是（write-once） |
 | 外部根 `extra_roots` / `writable_roots` | `[filesystem]` 与环境变量 | 会话 workspace 之外的可见/可写目录 | 否 |
 
 ```
 config.workspace_dir  (锚点，固定)
-├── gateway/            sessions.db · workspaces.json · images/   ← 内部状态，禁止注册为 workspace
-├── memory/             记忆库                                    ← 内部状态
-├── user_model/         画像库                                    ← 内部状态
-├── cron/               定时任务                                  ← 内部状态
-├── SOUL.md · skills/ · plugins/                                  ← 全局共享，不随会话变化
-└── project-a/          ← 可注册为 workspace（会话 cwd）
-    project-b/          ← 可注册为 workspace
+├── gateway/ · memory/ · user_model/ · cron/                  ← 内部状态，禁止注册为 workspace
+├── models/ · state/ · .clawseed/skills/ · .clawseed/plugins/  ← 全局共享
+├── SOUL.md 等人格文件 · MEMORY_SNAPSHOT.md                    ← 全局共享，不随会话变化
+└── project-a/ · project-b/                                   ← 可注册为 workspace（会话 cwd）
 
 [filesystem] extra_roots / writable_roots   ← 锚点之外的外部根（默认只读）
 ```
+
+完整落盘布局见下一节。
+
+## 运行时文件系统布局
+
+锚点内部布局各平台一致，外层位置随平台不同。以下路径均可在代码中核对，括号内为出处。
+
+### 锚点目录 `config.workspace_dir`
+
+```
+<锚点>/
+├── SOUL.md                    人格文件，可选（personality.rs）
+├── MEMORY_SNAPSHOT.md         记忆快照，brain.db 缺失时冷启动水合（snapshot.rs）
+├── gateway/                   ← 内部状态
+│   ├── sessions.db            会话/消息/呈现/指标/时间线
+│   ├── workspaces.json        workspace 注册表（workspace_registry.rs）
+│   └── images/                会话图片资产（session_sqlite.rs）
+├── memory/                    ← 内部状态
+│   ├── brain.db               长期记忆
+│   ├── knowledge.db           知识库（knowledge.rs）
+│   └── memory_maintenance_state.json   记忆维护水位（memory_maintenance.rs）
+├── user_model/                ← 内部状态
+│   └── profiles.db            用户画像（user_profile.rs）
+├── cron/                      ← 内部状态
+│   └── jobs.db                定时任务（cron/store.rs）
+├── models/<model_name>/       本地嵌入模型缓存（model_cache.rs、embeddings.rs）
+├── state/
+│   └── memory_hygiene_state.json       记忆清理水位（hygiene.rs）
+├── .clawseed/
+│   ├── skills/<name>/         技能（skill_create.rs 用 ctx.home_dir()）
+│   └── plugins/<id>/          CETP 插件（plugin_create.rs）
+└── <项目目录>/                ← 可注册为 workspace（会话 cwd）
+```
+
+要点：
+
+- 注册表层的内部状态 denylist 只有 `gateway/`、`memory/`、`user_model/`、`cron/` 四个（`is_internal_state_path`）；`models/`、`state/`、`.clawseed/` **不在**该 denylist 内。
+- 所有 SQLite 库运行在 WAL 模式，带 `-shm`、`-wal` 伴生文件；备份或迁移需一并处理。
+- 目录按需创建：无定时任务时 `cron/` 可能不存在，未下载嵌入模型时 `models/` 不存在，`gateway/images/` 在首次产生图片资产时出现。
+- 人格文件全部可选，存在才加载。`personality.rs` 识别 `SOUL.md`、`IDENTITY.md`、`USER.md`、`AGENTS.md`、`TOOLS.md`、`HEARTBEAT.md`、`BOOTSTRAP.md`、`MEMORY.md`。
+
+### 外层位置：桌面/服务端与 Android
+
+| 平台 | 配置目录 | 锚点默认值 |
+|---|---|---|
+| 桌面/服务端 | `$CLAWSEED_CONFIG_DIR` → `~/.clawseed/` → `./`（见 [config](config.md)） | 由 `workspace_dir` 显式配置 |
+| Android | `<filesDir>/.clawseed/`（`GatewayConfigManager.configDir()`） | `<filesDir>/.clawseed/workspace`，首次启动创建并写入配置 |
+
+Android 把 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 都指向 `filesDir`（`EmbeddedGateway.kt`），因此通用的 `~/.clawseed/clawseed.toml` 查找顺序在设备上落到 `<filesDir>/.clawseed/clawseed.toml`。
+
+`<filesDir>` = `/data/user/0/dev.clawseed.demo/files`，实测布局：
+
+```
+<filesDir>/
+├── .clawseed/
+│   ├── clawseed.toml               网关配置
+│   ├── api_key                     鉴权密钥文件（启用时）
+│   ├── workspace/                  ← 锚点，即上一节的树
+│   └── clawseed.background-jobs/   后台任务存储与锁（registry.rs 由 config_path 派生）
+├── chat-file-attachments/          聊天附件原件（ChatFileAttachments.kt）
+├── proot-runtime/                  Linux runtime（ProotRuntimeManager.kt，安装后才有）
+└── datastore/ · profileInstalled   AndroidX DataStore / ProfileInstaller 产物
+```
+
+### Android 外部存储
+
+| 宿主路径 | guest 挂载 | 条件 |
+|---|---|---|
+| `/storage/emulated/0` | `/sdcard` | `phone_access=true` 且已授予 `MANAGE_EXTERNAL_STORAGE` |
+| `/storage/emulated/0/Android/data/dev.clawseed.demo/files` | `/external` | `CLAWSEED_FS_ANDROID_EXTERNAL_DIR`（`getExternalFilesDir(null)`）存在即可，无需授权 |
+
+未授权共享存储时只有 `/external` 可用，`/storage` 整树不挂载。挂载与路径策略详见「外部存储与 Linux 挂载」。
 
 ## Workspace 注册表
 

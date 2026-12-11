@@ -14,6 +14,8 @@ Configuration file search order (highest to lowest priority):
 
 The `~/.clawseed/` directory is auto-created on first run.
 
+The Android client points `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at the app `filesDir`, so the order above resolves to `<filesDir>/.clawseed/clawseed.toml` on device, with `<filesDir>/.clawseed/workspace` as the default anchor. The full on-disk layout beyond the config file and anchor is in the "Runtime filesystem layout" section of [Workspaces and path policy](workspaces.md).
+
 ## Default Paths
 
 | Path | Function | Default |

@@ -49,7 +49,7 @@ Tool Protocol（CETP）暴露自身能力；ClawSeed 发现这些工具后，将
 - [架构概览](architecture.md) — 了解 crate 结构与设计原则
 - [构建与测试](build-and-test.md) — 快速开始构建项目
 - [模块](modules/index.md) — 深入每个 crate 的内部机制
-- [多 Workspace 与路径策略](modules/workspaces.md) — 锚点与会话 cwd 分离、注册表与 API、会话绑定与删除事务、外部存储根
+- [多 Workspace 与路径策略](modules/workspaces.md) — 锚点与会话 cwd 分离、运行时文件系统布局、注册表与 API、会话绑定与删除事务、外部存储根
 - [教程](tutorials/index.md) — 扩展 ClawSeed 的实践指南
 - [Android 示例](android-demo.md) — 在设备上运行完整的 Agent 栈
 - [Android PRoot Linux 执行环境方案](android-proot-runtime-plan.md) — 下载并管理受控的 Linux 用户态运行时

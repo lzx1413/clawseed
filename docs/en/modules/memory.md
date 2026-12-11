@@ -18,7 +18,7 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 ## Knowledge Graph Boundary
 
-The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation. The graph does not duplicate conversational Evidence or run an independent lease worker.
+The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation. The graph does not duplicate conversational Evidence or run an independent lease worker. Full on-disk paths for `brain.db`, `knowledge.db`, the snapshot and the maintenance watermarks are in the "Runtime filesystem layout" section of [Workspaces and path policy](workspaces.md).
 
 Knowledge backup and cross-device transfer reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool`. Do not add a second backup protocol for Knowledge.
 

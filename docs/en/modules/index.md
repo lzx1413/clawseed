@@ -12,4 +12,4 @@ ClawSeed is organized as a Cargo workspace of crates with clean dependency flow.
 | [clawseed-config](config.md) | TOML config schema and loading |
 | [clawseed-gateway](gateway.md) | Axum HTTP/WS server + remote tool bridge |
 
-Cross-module topic: [Workspaces and path policy](workspaces.md) — anchor vs session cwd, the workspace registry and API, session binding and deletion, external storage roots and Linux mounts.
+Cross-module topic: [Workspaces and path policy](workspaces.md) — anchor vs session cwd, runtime filesystem layout, the workspace registry and API, session binding and deletion, external storage roots and Linux mounts.

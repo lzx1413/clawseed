@@ -10,22 +10,91 @@ This is a cross-module topic covering `clawseed-config` (types and policy), `cla
 
 | Layer | Source | Used for | Changes per session |
 |-------|--------|----------|---------------------|
-| Anchor `workspace_dir` | `config.workspace_dir` | memory/, user_model/, gateway/sessions.db, SOUL.md, skills/, plugins/ | No |
+| Anchor `workspace_dir` | `config.workspace_dir` | memory/, user_model/, gateway/sessions.db, SOUL.md, .clawseed/skills/, .clawseed/plugins/ | No |
 | Session cwd `tool_workspace_dir` | The workspace bound to the session | Base for relative paths in file tools, git and shell | Yes (write-once) |
 | External roots `extra_roots` / `writable_roots` | `[filesystem]` and env vars | Visible/writable directories outside the session workspace | No |
 
 ```
 config.workspace_dir  (anchor, fixed)
-├── gateway/            sessions.db · workspaces.json · images/   ← internal state, cannot be a workspace
-├── memory/             memory store                              ← internal state
-├── user_model/         profile store                             ← internal state
-├── cron/               scheduled tasks                           ← internal state
-├── SOUL.md · skills/ · plugins/                                  ← global, never follows the session
-└── project-a/          ← can be registered as a workspace (session cwd)
-    project-b/          ← can be registered as a workspace
+├── gateway/ · memory/ · user_model/ · cron/                  ← internal state, cannot be a workspace
+├── models/ · state/ · .clawseed/skills/ · .clawseed/plugins/  ← global, shared
+├── SOUL.md and other personality files · MEMORY_SNAPSHOT.md   ← global, never follows the session
+└── project-a/ · project-b/                                   ← can be registered as a workspace (session cwd)
 
 [filesystem] extra_roots / writable_roots   ← roots outside the anchor (read-only by default)
 ```
+
+The full on-disk layout is in the next section.
+
+## Runtime filesystem layout
+
+The layout inside the anchor is identical on every platform; only its outer location differs. Every path below can be checked against the code (source in parentheses).
+
+### The anchor directory `config.workspace_dir`
+
+```
+<anchor>/
+├── SOUL.md                    personality file, optional (personality.rs)
+├── MEMORY_SNAPSHOT.md         memory snapshot, cold-boot hydration when brain.db is missing (snapshot.rs)
+├── gateway/                   ← internal state
+│   ├── sessions.db            sessions / messages / presentations / metrics / timelines
+│   ├── workspaces.json        workspace registry (workspace_registry.rs)
+│   └── images/                session image assets (session_sqlite.rs)
+├── memory/                    ← internal state
+│   ├── brain.db               long-term memory
+│   ├── knowledge.db           knowledge base (knowledge.rs)
+│   └── memory_maintenance_state.json   memory maintenance watermark (memory_maintenance.rs)
+├── user_model/                ← internal state
+│   └── profiles.db            user profile store (user_profile.rs)
+├── cron/                      ← internal state
+│   └── jobs.db                scheduled jobs (cron/store.rs)
+├── models/<model_name>/       local embedding model cache (model_cache.rs, embeddings.rs)
+├── state/
+│   └── memory_hygiene_state.json       memory hygiene watermark (hygiene.rs)
+├── .clawseed/
+│   ├── skills/<name>/         skills (skill_create.rs uses ctx.home_dir())
+│   └── plugins/<id>/          CETP plugins (plugin_create.rs)
+└── <project dirs>/            ← can be registered as a workspace (session cwd)
+```
+
+Notes:
+
+- The registry-level internal-state denylist contains only `gateway/`, `memory/`, `user_model/` and `cron/` (`is_internal_state_path`). `models/`, `state/` and `.clawseed/` are **not** in that denylist.
+- All SQLite databases run in WAL mode and come with `-shm` / `-wal` sidecar files; backups and migrations must take them along.
+- Directories are created on demand: `cron/` may be absent without scheduled jobs, `models/` is absent until an embedding model is downloaded, and `gateway/images/` appears when the first image asset is produced.
+- Personality files are all optional and only loaded when present. `personality.rs` recognizes `SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md`, `HEARTBEAT.md`, `BOOTSTRAP.md` and `MEMORY.md`.
+
+### Outer location: desktop/server vs Android
+
+| Platform | Config directory | Default anchor |
+|---|---|---|
+| Desktop / server | `$CLAWSEED_CONFIG_DIR` → `~/.clawseed/` → `./` (see [config](config.md)) | Set explicitly via `workspace_dir` |
+| Android | `<filesDir>/.clawseed/` (`GatewayConfigManager.configDir()`) | `<filesDir>/.clawseed/workspace`, created and written into the config on first launch |
+
+Android points `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at `filesDir` (`EmbeddedGateway.kt`), so the generic `~/.clawseed/clawseed.toml` lookup order resolves to `<filesDir>/.clawseed/clawseed.toml` on device.
+
+`<filesDir>` = `/data/user/0/dev.clawseed.demo/files`. Observed layout:
+
+```
+<filesDir>/
+├── .clawseed/
+│   ├── clawseed.toml               gateway config
+│   ├── api_key                     auth key file (when enabled)
+│   ├── workspace/                  ← the anchor, i.e. the tree above
+│   └── clawseed.background-jobs/   background job store and lock (registry.rs derives it from config_path)
+├── chat-file-attachments/          original chat attachments (ChatFileAttachments.kt)
+├── proot-runtime/                  Linux runtime (ProotRuntimeManager.kt, only after installation)
+└── datastore/ · profileInstalled   AndroidX DataStore / ProfileInstaller artifacts
+```
+
+### Android external storage
+
+| Host path | Guest mount | Condition |
+|---|---|---|
+| `/storage/emulated/0` | `/sdcard` | `phone_access=true` and `MANAGE_EXTERNAL_STORAGE` granted |
+| `/storage/emulated/0/Android/data/dev.clawseed.demo/files` | `/external` | `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` (`getExternalFilesDir(null)`) exists; no grant needed |
+
+Without the shared-storage grant only `/external` is available, and `/storage` is never mounted as a whole tree. See "External storage and Linux mounts" for mounts and path policy.
 
 ## Workspace registry
 

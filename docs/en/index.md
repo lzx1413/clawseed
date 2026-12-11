@@ -53,7 +53,7 @@ and the boundary between read-only CETP v1 tools and alert-management extensions
 - [Architecture Overview](architecture.md) — understand the crate structure and design principles
 - [Build and Test](build-and-test.md) — get started with building the project
 - [Modules](modules/index.md) — dive into each crate's internals
-- [Workspaces and path policy](modules/workspaces.md) — anchor vs session cwd, registry and API, session binding and deletion, external storage roots
+- [Workspaces and path policy](modules/workspaces.md) — anchor vs session cwd, runtime filesystem layout, registry and API, session binding and deletion, external storage roots
 - [Tutorials](tutorials/index.md) — hands-on guides for extending ClawSeed
 - [Android Demo](android-demo.md) — run the full agent stack on-device
 - [CETP v1](external-tool-protocol.md) / [experimental v2 specification](external-tool-protocol-v2.md) — Android cross-app tool protocol
