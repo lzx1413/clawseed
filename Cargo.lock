@@ -547,6 +547,7 @@ version = "0.7.2"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
+ "chrono",
  "clawseed-api",
  "directories",
  "hex",
@@ -555,9 +556,11 @@ dependencies = [
  "serde",
  "serde_json",
  "shellexpand",
+ "tempfile",
  "thiserror",
  "toml",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

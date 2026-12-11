@@ -1,5 +1,7 @@
 //! Gateway configuration.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 /// Gateway configuration.
@@ -80,6 +82,12 @@ pub struct GatewayConfig {
     /// Pairing dashboard configuration.
     #[serde(default)]
     pub pairing_dashboard: PairingDashboardConfig,
+
+    /// Additional roots (absolute paths) where workspaces may be registered
+    /// and sessions may bind their tool cwd. Empty means the anchor
+    /// `workspace_dir` only.
+    #[serde(default)]
+    pub workspace_roots: Vec<PathBuf>,
 }
 
 /// Pairing dashboard configuration.
@@ -168,6 +176,7 @@ impl Default for GatewayConfig {
             trust_forwarded_headers: false,
             web_dist_dir: None,
             pairing_dashboard: PairingDashboardConfig::default(),
+            workspace_roots: Vec::new(),
         }
     }
 }

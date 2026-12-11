@@ -1,11 +1,13 @@
 //! Configuration schema — the main `Config` struct and sub-configs.
 
 mod agent;
+mod filesystem;
 mod gateway;
 mod providers;
 mod storage;
 
 pub use agent::*;
+pub use filesystem::*;
 pub use gateway::*;
 pub use providers::*;
 pub use storage::*;
@@ -263,6 +265,10 @@ pub struct Config {
     /// Local Linux runtime plugin configuration.
     #[serde(default)]
     pub plugins: PluginsConfig,
+
+    /// Filesystem access policy for tool execution (external storage roots).
+    #[serde(default)]
+    pub filesystem: FilesystemConfig,
 }
 
 /// Secrets / encryption configuration.
@@ -973,6 +979,7 @@ impl Default for Config {
             identity: IdentityConfig::default(),
             skills: SkillsConfig::default(),
             plugins: PluginsConfig::default(),
+            filesystem: FilesystemConfig::default(),
         }
     }
 }
@@ -1188,6 +1195,18 @@ encrypt = true
         {
             self.memory.embedding_dims = Some(dims);
         }
+        if let Ok(v) = std::env::var("CLAWSEED_GATEWAY_WORKSPACE_ROOTS") {
+            self.gateway.workspace_roots = parse_path_list(&v);
+        }
+        if let Ok(v) = std::env::var("CLAWSEED_FS_EXTRA_ROOTS") {
+            self.filesystem.extra_roots = parse_path_list(&v);
+        }
+        if let Ok(v) = std::env::var("CLAWSEED_FS_WRITABLE_ROOTS") {
+            self.filesystem.writable_roots = parse_path_list(&v);
+        }
+        if let Ok(v) = std::env::var("CLAWSEED_FS_PHONE_ACCESS") {
+            self.filesystem.phone_access = v == "1" || v.eq_ignore_ascii_case("true");
+        }
         self
     }
 
@@ -1200,6 +1219,16 @@ encrypt = true
     pub fn resolve_model(&self) -> Option<&str> {
         self.providers.default_model.as_deref()
     }
+}
+
+/// Parse a `:`-separated list of paths from an environment variable.
+fn parse_path_list(input: &str) -> Vec<PathBuf> {
+    input
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Parse comma-separated `key=value` headers.
