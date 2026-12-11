@@ -251,6 +251,8 @@ fun SessionDrawer(
             },
             personaLabel = if (pinned) sessionPersona(session)
                 ?: stringResource(R.string.drawer_default_persona) else null,
+            // Older gateways report no workspace binding; the label stays hidden then.
+            workspaceLabel = session.workspaceTitle?.takeIf { it.isNotBlank() },
             isSelected = if (selectionMode) session.id in selectedIds else session.id == currentSessionId,
             isPinned = pinned,
             selectionMode = selectionMode,
@@ -594,6 +596,7 @@ private fun SessionItem(
     session: SessionSummary,
     dateLabel: String,
     personaLabel: String?,
+    workspaceLabel: String?,
     actionsEnabled: Boolean,
     isSelected: Boolean,
     isPinned: Boolean,
@@ -660,9 +663,11 @@ private fun SessionItem(
                     )
                 }
                 Text(
-                    text = dateLabel,
+                    text = if (workspaceLabel != null) "$workspaceLabel · $dateLabel" else dateLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }

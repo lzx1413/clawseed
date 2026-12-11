@@ -15,6 +15,11 @@ data class SessionInfo(
      *  Null means the default (global) agent. Write-once: on resume this
      *  reflects the stored binding, not anything the client requested. */
     val persona: String? = null,
+    /** Workspace this session is bound to, echoed by the gateway in session_start.
+     *  Null on gateways without multi-workspace support. */
+    val workspaceId: String? = null,
+    val workspaceTitle: String? = null,
+    val cwd: String? = null,
     val imageAttachmentsSupported: Boolean = false,
     val fileAttachmentsSupported: Boolean = false,
     val modelRoutingSupported: Boolean = false,
@@ -31,6 +36,10 @@ data class SessionSummary(
     @SerialName("last_activity") val lastActivity: String = "",
     @SerialName("message_count") val messageCount: Int = 0,
     val persona: String? = null,
+    /** Workspace binding reported by newer gateways; null on older ones. */
+    @SerialName("workspace_id") val workspaceId: String? = null,
+    @SerialName("workspace_title") val workspaceTitle: String? = null,
+    val cwd: String? = null,
 ) {
     /** Creation timestamp converted to epoch milliseconds when parsing succeeds. */
     val createdAtMillis: Long get() = parseIsoToEpochMillis(createdAt)

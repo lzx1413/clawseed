@@ -44,6 +44,10 @@ sealed class ChatEvent {
         val version: Int?,
         /** Persona bound to this session, echoed by the gateway. Null = default. */
         val persona: String? = null,
+        /** Workspace binding echoed by newer gateways; null on older ones. */
+        val workspaceId: String? = null,
+        val workspaceTitle: String? = null,
+        val cwd: String? = null,
         val imageAttachmentsSupported: Boolean = false,
         val fileAttachmentsSupported: Boolean = false,
         val modelRoutingSupported: Boolean = false,
@@ -169,6 +173,9 @@ sealed class ChatEvent {
                     persona = obj["persona"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                     contextWindowTokens = obj["context_window_tokens"]?.jsonPrimitive?.intOrNull
                         ?.takeIf { it > 0 },
+                    workspaceId = obj["workspace_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    workspaceTitle = obj["workspace_title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                 )
                 "connected" -> Connected(
                     message = obj["message"]?.jsonPrimitive?.content ?: "",

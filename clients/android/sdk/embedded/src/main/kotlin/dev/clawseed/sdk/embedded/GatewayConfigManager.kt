@@ -166,6 +166,17 @@ class GatewayConfigManager(private val context: Context) {
     /** Returns the config TOML file. */
     fun configFile(): File = File(configDir(), "clawseed.toml")
 
+    /** Whether phone-wide storage access is enabled in the current config file. */
+    fun phoneAccessEnabled(): Boolean {
+        val file = configFile()
+        if (!file.exists()) return false
+        return try {
+            phoneAccessEnabled(file.readText())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Checkpoints the SQLite WAL file so the .db file is self-contained for export. */
     fun checkpointWal(dbPath: File) {
         if (!dbPath.exists()) return
@@ -325,6 +336,7 @@ class GatewayConfigManager(private val context: Context) {
 
         private val REQUIRED_SECTIONS = listOf(
             "[gateway]" to "session_persistence = true\nsession_ttl_hours = 0\nrequire_pairing = false",
+            "[filesystem]" to "phone_access = false",
             "[web_fetch]" to "enabled = true\nallowed_domains = [\"*\"]",
             "[http_request]" to "enabled = true\nallowed_domains = [\"*\"]",
             "[web_search]" to "enabled = true\nprovider = \"bing\"",
@@ -370,6 +382,44 @@ allowed_domains = ["*"]
 [web_search]
 enabled = true
 provider = "bing"
+
+[filesystem]
+phone_access = false
 """.trimIndent() + "\n"
+
+        /**
+         * Returns [toml] with `[filesystem] phone_access` set to [enabled].
+         * Adds the section or key when absent; other content is preserved.
+         * Pure string transform so it can be unit-tested on the JVM.
+         */
+        fun setPhoneAccess(toml: String, enabled: Boolean): String {
+            val value = if (enabled) "true" else "false"
+            val sectionIdx = toml.indexOf("[filesystem]")
+            if (sectionIdx == -1) {
+                return toml.trimEnd() + "\n\n[filesystem]\nphone_access = $value\n"
+            }
+            val nextSection = toml.indexOf("\n[", sectionIdx + 1).let { if (it == -1) toml.length else it }
+            val section = toml.substring(sectionIdx, nextSection)
+            val patchedSection = if (PHONE_ACCESS_KEY_REGEX.containsMatchIn(section)) {
+                section.replace(PHONE_ACCESS_LINE_REGEX, "$1 $value")
+            } else {
+                section.trimEnd() + "\nphone_access = $value\n"
+            }
+            return toml.substring(0, sectionIdx) + patchedSection + toml.substring(nextSection)
+        }
+
+        /** Reads `[filesystem] phone_access` from [toml]; defaults to false when absent. */
+        fun phoneAccessEnabled(toml: String): Boolean {
+            val sectionIdx = toml.indexOf("[filesystem]")
+            if (sectionIdx == -1) return false
+            val nextSection = toml.indexOf("\n[", sectionIdx + 1).let { if (it == -1) toml.length else it }
+            val section = toml.substring(sectionIdx, nextSection)
+            val match = PHONE_ACCESS_VALUE_REGEX.find(section) ?: return false
+            return match.groupValues[1] == "true"
+        }
+
+        private val PHONE_ACCESS_KEY_REGEX = Regex("(?m)^\\s*phone_access\\s*=")
+        private val PHONE_ACCESS_LINE_REGEX = Regex("(?m)^(\\s*phone_access\\s*=).*$")
+        private val PHONE_ACCESS_VALUE_REGEX = Regex("(?m)^\\s*phone_access\\s*=\\s*(true|false)")
     }
 }

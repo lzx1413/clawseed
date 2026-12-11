@@ -35,6 +35,20 @@ class LocalStore(private val context: Context) {
         }
     }
 
+    // --- Workspace used for new conversations (multi-workspace) ---
+    private val KEY_LAST_WORKSPACE_ID = stringPreferencesKey("last_workspace_id")
+
+    val lastWorkspaceId: Flow<String?> = store.data.map { prefs ->
+        prefs[KEY_LAST_WORKSPACE_ID]?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun setLastWorkspaceId(id: String?) {
+        store.edit { prefs ->
+            if (id.isNullOrBlank()) prefs.remove(KEY_LAST_WORKSPACE_ID)
+            else prefs[KEY_LAST_WORKSPACE_ID] = id
+        }
+    }
+
     // One JSON object keeps persona-specific suggestions in the normal configuration backup.
     private val suggestionCardsKey = stringPreferencesKey("persona_suggestion_cards")
     val suggestionCards: Flow<String> = store.data.map { it[suggestionCardsKey] ?: "{}" }

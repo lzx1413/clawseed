@@ -121,6 +121,11 @@ data class ChatUiState(
     /** Provider context window reported at session_start; null hides context pressure. */
     val contextWindowTokens: Int? = null,
     val personaVisuals: Map<String, PersonaInfo> = emptyMap(),
+    /** Workspace bound to the active session (from session_start echo).
+     *  Null on gateways without multi-workspace support. */
+    val currentWorkspaceId: String? = null,
+    val currentWorkspaceTitle: String? = null,
+    val currentWorkspaceCwd: String? = null,
 )
 
 /**
@@ -1085,6 +1090,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             currentSessionId = null,
             currentPersona = null,
             contextWindowTokens = null,
+            currentWorkspaceId = null,
+            currentWorkspaceTitle = null,
+            currentWorkspaceCwd = null,
             isRenamingSession = false,
             renameError = null,
             imageAttachmentsSupported = false,
@@ -1140,6 +1148,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             renameError = null,
             currentPersona = slot.session.sessionInfo.value?.persona,
             contextWindowTokens = slot.session.sessionInfo.value?.contextWindowTokens,
+            currentWorkspaceId = slot.session.sessionInfo.value?.workspaceId,
+            currentWorkspaceTitle = slot.session.sessionInfo.value?.workspaceTitle,
+            currentWorkspaceCwd = slot.session.sessionInfo.value?.cwd,
             currentProvider = sessionModelRoutes[sessionId]?.first,
             currentModel = sessionModelRoutes[sessionId]?.second,
             imageAttachmentsSupported = slot.session.sessionInfo.value?.imageAttachmentsSupported == true,
@@ -1167,7 +1178,10 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 } else {
                     persona
                 }
-                val session = sessionManager().connect(sessionId, targetPersona)
+                // New sessions bind to the last-used workspace chosen in the picker;
+                // resumes keep the server-side binding (workspaceId stays null).
+                val targetWorkspace = if (sessionId == null) localStore.lastWorkspaceId.first() else null
+                val session = sessionManager().connect(sessionId, targetPersona, targetWorkspace)
                 currentSession = session
 
                 val sid = session.sessionInfo.value?.sessionId ?: sessionId
@@ -1573,6 +1587,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         // when we actually have session info so the chip clears on disconnect.
                         currentPersona = info?.persona,
                         contextWindowTokens = info?.contextWindowTokens,
+                        currentWorkspaceId = info?.workspaceId,
+                        currentWorkspaceTitle = info?.workspaceTitle,
+                        currentWorkspaceCwd = info?.cwd,
                         currentProvider = info?.sessionId?.let { sessionModelRoutes[it]?.first },
                         currentModel = info?.sessionId?.let { sessionModelRoutes[it]?.second },
                         imageAttachmentsSupported = info?.imageAttachmentsSupported == true,

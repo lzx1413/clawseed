@@ -12,6 +12,10 @@ data class ClawSeedConfig(
     val authTokenProvider: () -> String? = { null },
     /** Controls automatic reconnection after unexpected disconnects. */
     val reconnectPolicy: ReconnectPolicy = ReconnectPolicy.ExponentialBackoff(),
+    /** Workspace to bind a **new** session to (sent as `?workspace_id=`).
+     *  On resume the gateway ignores it and uses the stored binding.
+     *  Null keeps the gateway's default workspace. */
+    val workspaceId: String? = null,
 ) {
     /** Convenience constructor for callers that use a fixed bearer token. */
     constructor(

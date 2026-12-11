@@ -83,6 +83,8 @@ data class SettingsUiState(
     val contextCompactionThresholdPercent: String = "80",
     val userModelAutoInfer: Boolean = false,
     val sessionTtlHours: String = "0",
+    /** [filesystem] phone_access: phone-wide storage access for file tools. */
+    val phoneAccessEnabled: Boolean = false,
     // Keep the app default aligned with the selector: Bing supplies image
     // result metadata, whereas the backend's legacy empty-provider fallback
     // is DuckDuckGo and only returns ordinary web links.
@@ -232,6 +234,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 embeddingDims = embeddingDim,
                 embeddingModelDownloaded = modelDownloaded,
                 sessionTtlHours = sessionTtl,
+                phoneAccessEnabled = GatewayConfigManager.phoneAccessEnabled(toml),
                 soulContent = personalityResult.getOrElse { null }?.get("SOUL.md"),
             )
         }
@@ -711,6 +714,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             embeddingDims = embeddingDim,
             embeddingModelDownloaded = modelDownloaded,
             sessionTtlHours = sessionTtl,
+            phoneAccessEnabled = GatewayConfigManager.phoneAccessEnabled(toml),
         )
     }
 
@@ -767,6 +771,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun saveSessionTtl() {
         val ttl = _uiState.value.sessionTtlHours
         saveSetting(R.string.settings_session_title, change = { setValue(it, "[gateway]", "session_ttl_hours", ttl) })
+    }
+
+    /** Toggles phone-wide storage access; the gateway restarts to apply the mount change. */
+    fun togglePhoneAccess(enabled: Boolean) {
+        saveSetting(
+            R.string.settings_storage_title,
+            change = { GatewayConfigManager.setPhoneAccess(it, enabled) },
+            applied = { it.copy(phoneAccessEnabled = enabled) },
+        )
     }
 
     fun saveSearchCredentials() {

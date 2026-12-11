@@ -100,6 +100,7 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
         )
         viewModelScope.launch {
             val deletedIds = mutableSetOf<String>()
+            val busyIds = mutableSetOf<String>()
             var completion: SessionDeletionResult? = null
             try {
                 val result = deleteHistorySessions(
@@ -108,7 +109,12 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
                         // Release pooled connections so deleted conversations cannot be reused.
                         ClawSeedAndroid.sessionManager().disconnect(id)
                         val gateway = gatewayClient()
-                        gateway.deleteSession(id).onSuccess {
+                        val raw = gateway.deleteSession(id)
+                        if (isSessionBusy(raw.exceptionOrNull())) busyIds += id
+                        // A session already gone server-side counts as deleted; local
+                        // cleanup below still runs so repeated deletes stay idempotent.
+                        val outcome = if (isSessionGone(raw.exceptionOrNull())) Result.success(Unit) else raw
+                        outcome.onSuccess {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 dev.clawseed.demo.ui.chat.SessionMedia(getApplication(), gateway, id).delete()
                             }
@@ -124,11 +130,14 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
                 )
                 completion = result
                 if (result.failed.isNotEmpty()) {
-                    _uiState.value = _uiState.value.copy(
-                        deletionError = getApplication<Application>().getString(
+                    val message = if (busyIds.containsAll(result.failed)) {
+                        getApplication<Application>().getString(R.string.drawer_delete_busy)
+                    } else {
+                        getApplication<Application>().getString(
                             R.string.drawer_delete_partial_failure, result.deleted.size, result.failed.size,
-                        ),
-                    )
+                        )
+                    }
+                    _uiState.value = _uiState.value.copy(deletionError = message)
                 }
             } finally {
                 _uiState.value = _uiState.value.copy(deletingSessionIds = emptySet())

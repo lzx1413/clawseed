@@ -30,6 +30,10 @@
         android:minSdkVersion="31" />
     <!-- Required to re-register alarms after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Opt-in phone-wide storage access for file tools ([filesystem] phone_access).
+         Only exists on Android 11+; the user must also grant it in system settings. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        android:minSdkVersion="30" />
 
     <!-- Package visibility: allow resolving ACTION_SET_ALARM intent (Android 11+) -->
     <queries>

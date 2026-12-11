@@ -1,10 +1,24 @@
 package dev.clawseed.demo.ui.drawer
 
+import dev.clawseed.sdk.core.client.GatewayApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal data class SessionDeletionResult(val deleted: Set<String>, val failed: Set<String>)
+
+/** True when the gateway no longer knows the session, so deletion is already done.
+ *  Local cleanup should still run to keep the client idempotent. */
+internal fun isSessionGone(error: Throwable?): Boolean {
+    val api = error as? GatewayApiException ?: return false
+    return api.httpCode == 404 || api.errorCode == "SESSION_NOT_FOUND"
+}
+
+/** True when the session has an active turn; deletion must be retried later. */
+internal fun isSessionBusy(error: Throwable?): Boolean {
+    val api = error as? GatewayApiException ?: return false
+    return api.httpCode == 409 || api.errorCode == "SESSION_BUSY"
+}
 
 /** Delete only the confirmed snapshot; retain failed sessions and report each success immediately. */
 internal suspend fun deleteHistorySessions(

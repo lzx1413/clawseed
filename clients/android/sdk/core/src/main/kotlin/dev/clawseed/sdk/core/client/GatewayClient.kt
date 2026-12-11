@@ -1,6 +1,7 @@
 package dev.clawseed.sdk.core.client
 
 import dev.clawseed.sdk.core.model.GatewayStatus
+import dev.clawseed.sdk.core.model.DirectoryListing
 import dev.clawseed.sdk.core.model.HealthInfo
 import dev.clawseed.sdk.core.model.PersonaDetail
 import dev.clawseed.sdk.core.model.PersonaInfo
@@ -43,6 +44,7 @@ import dev.clawseed.sdk.core.model.PluginCatalog
 import dev.clawseed.sdk.core.model.PluginInfo
 import dev.clawseed.sdk.core.model.ProfileImportStrategy
 import dev.clawseed.sdk.core.model.WebhookResponse
+import dev.clawseed.sdk.core.model.WorkspaceInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -99,7 +101,9 @@ class GatewayClient(
         runCatching {
             val resp = client.newCall(request).execute()
             val body = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}: $body")
+            if (!resp.isSuccessful) {
+                throw GatewayApiException(resp.code, GatewayApiException.parseErrorCode(body), "HTTP ${resp.code}: $body")
+            }
             body
         }
     }
@@ -209,6 +213,79 @@ class GatewayClient(
     suspend fun deleteSession(sessionId: String): Result<Unit> {
         val req = Request.Builder().url("$baseUrl/api/sessions/$sessionId").addAuth().delete().build()
         return execute(req).map {}
+    }
+
+    /** Lists directories registered as workspaces on the gateway. */
+    suspend fun workspaces(): Result<List<WorkspaceInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$baseUrl/api/workspaces").addAuth().build()
+            val body = execute(req).getOrThrow()
+            val element = json.parseToJsonElement(body).jsonObject
+            val arr = element["workspaces"]?.jsonArray ?: return@runCatching emptyList()
+            arr.map { json.decodeFromJsonElement(WorkspaceInfo.serializer(), it) }
+        }
+    }
+
+    /** Registers a directory as a workspace; a duplicate path returns the existing entry. */
+    suspend fun createWorkspace(path: String, title: String? = null): Result<WorkspaceInfo> {
+        val payload = buildJsonObject {
+            put("path", JsonPrimitive(path))
+            title?.takeIf { it.isNotBlank() }?.let { put("title", JsonPrimitive(it)) }
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/api/workspaces")
+            .addAuth()
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(req).mapCatching { body ->
+            val element = json.parseToJsonElement(body).jsonObject["workspace"]
+                ?: error("Missing workspace in response")
+            json.decodeFromJsonElement(WorkspaceInfo.serializer(), element)
+        }
+    }
+
+    /** Updates the display title of a registered workspace. */
+    suspend fun renameWorkspace(workspaceId: String, title: String): Result<WorkspaceInfo> {
+        val payload = buildJsonObject { put("title", JsonPrimitive(title)) }
+        val req = Request.Builder()
+            .url("$baseUrl/api/workspaces/$workspaceId")
+            .addAuth()
+            .patch(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(req).mapCatching { body ->
+            val element = json.parseToJsonElement(body).jsonObject["workspace"]
+                ?: error("Missing workspace in response")
+            json.decodeFromJsonElement(WorkspaceInfo.serializer(), element)
+        }
+    }
+
+    /** Unregisters a workspace; files on disk are kept. */
+    suspend fun deleteWorkspace(workspaceId: String): Result<Unit> {
+        val req = Request.Builder().url("$baseUrl/api/workspaces/$workspaceId").addAuth().delete().build()
+        return execute(req).map {}
+    }
+
+    /** Lists sessions bound to one workspace (same shape as [sessions]). */
+    suspend fun workspaceSessions(workspaceId: String): Result<List<SessionSummary>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$baseUrl/api/workspaces/$workspaceId/sessions").addAuth().build()
+            val body = execute(req).getOrThrow()
+            val element = json.parseToJsonElement(body).jsonObject
+            val arr = element["sessions"]?.jsonArray ?: return@runCatching emptyList()
+            arr.map { json.decodeFromJsonElement(SessionSummary.serializer(), it) }
+        }
+    }
+
+    /** Browses subdirectories of [path] on the gateway host; null lists the default root. */
+    suspend fun directories(path: String? = null): Result<DirectoryListing> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = baseUrl.toHttpUrl().newBuilder()
+                .addPathSegments("api/directories")
+                .apply { path?.takeIf { it.isNotBlank() }?.let { addQueryParameter("path", it) } }
+                .build()
+            val req = Request.Builder().url(url).addAuth().build()
+            json.decodeFromString<DirectoryListing>(execute(req).getOrThrow())
+        }
     }
 
     /** Requests abortion of the current generation for a session. */

@@ -25,7 +25,10 @@ internal class DefaultClawSeedSession(
     private val toolRegistry = ToolRegistry()
 
     private val chatClient = ChatClient(
-        url = buildWsUrl(config.gatewayUrl),
+        url = buildWsUrl(
+            config.gatewayUrl,
+            config.workspaceId?.let { mapOf("workspace_id" to it) } ?: emptyMap(),
+        ),
         authTokenProvider = config.authTokenProvider,
         toolRegistry = toolRegistry,
         reconnectPolicy = config.reconnectPolicy,
@@ -55,6 +58,9 @@ internal class DefaultClawSeedSession(
                         resumed = event.resumed,
                         messageCount = event.messageCount,
                         persona = event.persona,
+                        workspaceId = event.workspaceId,
+                        workspaceTitle = event.workspaceTitle,
+                        cwd = event.cwd,
                         imageAttachmentsSupported = event.imageAttachmentsSupported,
                         modelRoutingSupported = event.modelRoutingSupported,
                         fileAttachmentsSupported = event.fileAttachmentsSupported,
@@ -130,13 +136,24 @@ internal class DefaultClawSeedSession(
     }
 
     companion object {
-        private fun buildWsUrl(httpUrl: String): String {
+        /** Converts a gateway HTTP URL to the chat WebSocket URL, appending
+         *  [extraQuery] parameters (values are URL-encoded). Internal so the
+         *  URL construction can be unit-tested on the JVM. */
+        internal fun buildWsUrl(httpUrl: String, extraQuery: Map<String, String> = emptyMap()): String {
             val base = httpUrl.trimEnd('/')
-            return when {
-                base.startsWith("https://") -> base.replace("https://", "wss://") + "/ws/chat"
-                base.startsWith("http://") -> base.replace("http://", "ws://") + "/ws/chat"
-                else -> "ws://$base/ws/chat"
+            val queryIdx = base.indexOf('?')
+            val authority = if (queryIdx >= 0) base.substring(0, queryIdx) else base
+            val existingQuery = if (queryIdx >= 0) base.substring(queryIdx + 1) else ""
+            val wsBase = when {
+                authority.startsWith("https://") -> authority.replace("https://", "wss://") + "/ws/chat"
+                authority.startsWith("http://") -> authority.replace("http://", "ws://") + "/ws/chat"
+                else -> "ws://$authority/ws/chat"
             }
+            val params = buildList {
+                if (existingQuery.isNotEmpty()) add(existingQuery)
+                extraQuery.forEach { (key, value) -> add("$key=${ChatClient.queryEncode(value)}") }
+            }
+            return if (params.isEmpty()) wsBase else wsBase + "?" + params.joinToString("&")
         }
     }
 }

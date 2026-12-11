@@ -97,6 +97,15 @@ class EmbeddedGateway(
                             Log.i(TAG, "API key loaded from file")
                         }
                     }
+                    // Filesystem mounts for file tools (multi-workspace).
+                    // /external always maps to the app-specific external dir; phone-wide
+                    // access is opt-in via [filesystem] phone_access + the system grant.
+                    context.getExternalFilesDir(null)?.let { externalDir ->
+                        pb.environment()["CLAWSEED_FS_ANDROID_EXTERNAL_DIR"] = externalDir.absolutePath
+                    }
+                    if (configManager.phoneAccessEnabled()) {
+                        pb.environment()["CLAWSEED_FS_PHONE_ACCESS"] = "1"
+                    }
                 }
                 .start()
 
