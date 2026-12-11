@@ -25,6 +25,7 @@ mod identity;
 mod plugins;
 mod profile;
 mod providers;
+mod workspaces;
 
 struct MockMemory;
 
@@ -125,6 +126,9 @@ fn test_state(config: clawseed_config::schema::Config) -> AppState {
         node_registry: Arc::new(crate::NodeRegistry::new(16)),
         session_backend: None,
         session_queue: Arc::new(crate::session_queue::SessionActorQueue::new(8, 30, 600)),
+        workspaces: Arc::new(parking_lot::Mutex::new(
+            crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+        )),
         path_prefix: String::new(),
         web_dist_dir: None,
         canvas_store: clawseed_agent::tools::CanvasStore::new(),

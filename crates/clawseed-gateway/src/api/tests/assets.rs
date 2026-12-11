@@ -309,6 +309,7 @@ for line in sys.stdin:
         root,
         &config,
         Some(backend.clone()),
+        &[],
     )
     .await;
     assert_eq!(tools.len(), 1);

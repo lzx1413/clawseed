@@ -141,6 +141,12 @@ pub struct WsQuery {
     /// this connection's agent. Resolved at HTTP-upgrade time (before the
     /// agent is built), so persona cannot be changed mid-connection.
     pub persona: Option<String>,
+    /// Optional workspace id to bind this session's tool cwd to (first bind
+    /// only; the stored binding is authoritative on resume).
+    pub workspace_id: Option<String>,
+    /// Optional explicit tool cwd (local clients). Must match `workspace_id`
+    /// when both are given, and lie within the allowed roots.
+    pub cwd: Option<String>,
 }
 
 /// Extract a bearer token from WebSocket-compatible sources.
@@ -221,8 +227,20 @@ pub async fn handle_ws_chat(
     let session_id = params.session_id;
     let session_name = params.name;
     let persona = params.persona;
-    ws.on_upgrade(move |socket| handle_socket(socket, state, session_id, session_name, persona))
-        .into_response()
+    let workspace_id = params.workspace_id;
+    let cwd = params.cwd;
+    ws.on_upgrade(move |socket| {
+        handle_socket(
+            socket,
+            state,
+            session_id,
+            session_name,
+            persona,
+            workspace_id,
+            cwd,
+        )
+    })
+    .into_response()
 }
 
 /// Gateway session key prefix to avoid collisions with channel sessions.
@@ -234,6 +252,8 @@ async fn handle_socket(
     session_id: Option<String>,
     session_name: Option<String>,
     persona: Option<String>,
+    workspace_id: Option<String>,
+    cwd: Option<String>,
 ) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -270,6 +290,34 @@ async fn handle_socket(
 
     // Build a persistent Agent for this connection so history is maintained across turns.
     let config = state.config.lock().clone();
+
+    // ── Workspace binding (write-once, authoritative on resume) ──────────────
+    // The stored cwd wins over query params; a bound directory that no longer
+    // exists fails the connection instead of silently falling back.
+    let roots = clawseed_config::workspace::effective_workspace_roots(&config);
+    let session_workspace = {
+        let registry = state.workspaces.lock();
+        crate::workspace_registry::resolve_session_workspace(
+            state.session_backend.as_deref(),
+            &registry,
+            &roots,
+            &session_key,
+            workspace_id.as_deref(),
+            cwd.as_deref(),
+        )
+    };
+    let session_workspace = match session_workspace {
+        Ok(ws) => ws,
+        Err(e) => {
+            let error = serde_json::json!({
+                "type": "error",
+                "code": e.code(),
+                "message": e.to_string(),
+            });
+            let _ = sender.send(Message::Text(error.to_string().into())).await;
+            return;
+        }
+    };
 
     // ── Persona↔session binding (write-once, immutable on resume) ──────────────
     //
@@ -400,6 +448,9 @@ async fn handle_socket(
         session_id: Some(session_id.clone()),
         persona_id: effective_persona.clone(),
     }));
+    // File/shell tools operate in the session workspace; internal state
+    // (memory, skills, SOUL.md) stays in the anchor workspace.
+    agent.set_tool_workspace_dir(session_workspace.cwd.clone());
 
     // ── Remote tool registry for Android integration PoC (Phase 2) ────────────────
     // Creates an mpsc channel for RemoteTool to send execution requests.
@@ -484,6 +535,15 @@ async fn handle_socket(
     // session is bound to (write-once; resume always reflects the stored value).
     if let Some(ref p) = effective_persona {
         session_start["persona"] = serde_json::Value::String(p.clone());
+    }
+    // Workspace binding so clients can show where tools operate.
+    session_start["cwd"] =
+        serde_json::Value::String(session_workspace.cwd.to_string_lossy().into_owned());
+    if let Some(ref id) = session_workspace.workspace_id {
+        session_start["workspace_id"] = serde_json::Value::String(id.clone());
+    }
+    if let Some(ref title) = session_workspace.title {
+        session_start["workspace_title"] = serde_json::Value::String(title.clone());
     }
     let _ = sender
         .send(Message::Text(session_start.to_string().into()))

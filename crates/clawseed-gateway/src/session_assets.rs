@@ -198,7 +198,7 @@ impl clawseed_tools::plugins::PluginMediaStore for SqliteSessionBackend {
             let tx = conn.transaction()?;
             ensure!(
                 tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_key=? AND user_id=?)",
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_key=? AND user_id=? AND deleted_at IS NULL)",
                     params![key, user],
                     |row| row.get::<_, bool>(0)
                 )?,
@@ -272,7 +272,7 @@ impl SqliteSessionBackend {
         let tx = conn.transaction()?;
         ensure!(
             tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_key=? AND user_id=?)",
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_key=? AND user_id=? AND deleted_at IS NULL)",
                 params![session_key, user_id],
                 |row| row.get::<_, bool>(0)
             )?,
@@ -292,12 +292,14 @@ impl SqliteSessionBackend {
 
     pub(super) fn read_asset(&self, key: &str, user: &str, id: &str) -> Result<(File, String)> {
         let conn = self.conn.lock();
-        let mime = conn.query_row("SELECT mime FROM media_assets a JOIN sessions s USING(session_key) WHERE a.id=? AND s.session_key=? AND s.user_id=?", params![id,key,user], |row| row.get(0))?;
+        let mime = conn.query_row("SELECT mime FROM media_assets a JOIN sessions s USING(session_key) WHERE a.id=? AND s.session_key=? AND s.user_id=? AND s.deleted_at IS NULL", params![id,key,user], |row| row.get(0))?;
         Ok((File::open(self.asset_dir.join(id))?, mime))
     }
 
     pub(super) fn collect_assets(&self, conn: &Connection) -> Result<()> {
-        let ids = conn.prepare("SELECT a.id FROM media_assets a LEFT JOIN sessions s USING(session_key) WHERE s.session_key IS NULL")?.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        // Tombstoned sessions count as absent so their media is reclaimed
+        // even though the sessions row is retained for idempotent deletes.
+        let ids = conn.prepare("SELECT a.id FROM media_assets a LEFT JOIN sessions s ON s.session_key = a.session_key AND s.deleted_at IS NULL WHERE s.session_key IS NULL")?.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>,_>>()?;
         for id in ids {
             match std::fs::remove_file(self.asset_dir.join(&id)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),

@@ -21,6 +21,7 @@ pub mod session_queue;
 pub mod session_sqlite;
 pub mod static_files;
 pub mod tls;
+pub mod workspace_registry;
 pub mod ws;
 
 use crate::handlers::{
@@ -177,6 +178,8 @@ pub struct AppState {
     pub active_turn_ids: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     /// In-process structured interaction broker shared by all WebSocket sessions.
     pub ask_user_manager: Arc<ask_user::AskUserManager>,
+    /// Registered workspaces (anchor + user project directories).
+    pub workspaces: Arc<parking_lot::Mutex<workspace_registry::WorkspaceRegistry>>,
 }
 
 /// Run the HTTP gateway using axum with proper HTTP/1.1 compliance.
@@ -193,6 +196,11 @@ pub async fn run_gateway(
     // when the field is unset (mirrors `load_or_init_config`).
     let mut config = config;
     config.workspace_dir = clawseed_config::resolve_workspace_dir(&config);
+    // Guarantee the anchor exists so workspace binding and the registry work
+    // even when the session backend is unavailable (degraded startup).
+    if let Err(e) = std::fs::create_dir_all(&config.workspace_dir) {
+        tracing::warn!(error = %e, dir = %config.workspace_dir.display(), "Cannot create workspace dir");
+    }
 
     // ── Security: public bind requires authentication or explicit opt-in ──
     if is_public_bind(host) && config.tunnel.provider == "none" {
@@ -430,14 +438,35 @@ pub async fn run_gateway(
         .map(|backend| backend as Arc<dyn clawseed_tools::plugins::PluginMediaStore>)
         .unwrap_or_else(|| Arc::new(session_assets::UnavailablePluginMediaStore));
     let session_backend = sqlite_backend.map(|backend| backend as Arc<dyn SessionBackend>);
+
+    // ── Workspace registry (anchor + registered project directories) ──
+    let workspaces = {
+        let registry_path = config.workspace_dir.join("gateway").join("workspaces.json");
+        let registry = match workspace_registry::WorkspaceRegistry::load_or_init(
+            &config.workspace_dir,
+            registry_path,
+        ) {
+            Ok(reg) => reg,
+            Err(e) => {
+                tracing::warn!("Workspace registry unavailable ({e}); using in-memory default");
+                let mut reg = workspace_registry::WorkspaceRegistry::ephemeral();
+                let _ = reg.set_anchor(&config.workspace_dir);
+                reg
+            }
+        };
+        Arc::new(parking_lot::Mutex::new(registry))
+    };
+
     let plugin_tools: Vec<(
         Arc<dyn clawseed_api::tool::Tool>,
         clawseed_api::tool_registry::ToolSource,
     )> = if config.plugins.enabled {
+        let (_, _, plugin_mounts) = clawseed_config::workspace::filesystem_policy(&config);
         clawseed_tools::plugins::load_plugin_tools_with_media_store(
             &config.workspace_dir,
             &config.plugins,
             Some(media_store),
+            &plugin_mounts,
         )
         .await
         .into_iter()
@@ -693,6 +722,7 @@ pub async fn run_gateway(
         cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         ask_user_manager,
+        workspaces,
     };
 
     // Maintenance only inspects memories already committed to SQLite, so it
@@ -914,6 +944,20 @@ pub async fn run_gateway(
             "/api/sessions/{id}/abort",
             post(api::handle_api_session_abort),
         )
+        // ── Workspaces (multi-project directories) ──
+        .route(
+            "/api/workspaces",
+            get(api::handle_api_workspaces_list).post(api::handle_api_workspace_create),
+        )
+        .route(
+            "/api/workspaces/{id}",
+            patch(api::handle_api_workspace_rename).delete(api::handle_api_workspace_delete),
+        )
+        .route(
+            "/api/workspaces/{id}/sessions",
+            get(api::handle_api_workspace_sessions),
+        )
+        .route("/api/directories", get(api::handle_api_directories))
         // ── Personas (named agent 分身: soul + memory + tools isolation) ──
         .route("/api/personas", get(api::handle_api_personas_list))
         .route(

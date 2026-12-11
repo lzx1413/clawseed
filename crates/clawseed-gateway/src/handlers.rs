@@ -196,13 +196,14 @@ pub(crate) async fn run_gateway_chat_with_tools(
     message: &str,
     session_id: Option<&str>,
     persona: Option<&str>,
+    workspace_id: Option<&str>,
 ) -> anyhow::Result<String> {
     // Tests exercise webhook infrastructure (idempotency, auth, autosave)
     // through handle_webhook, so dispatch to the mock provider directly
     // instead of bootstrapping the full agent runtime.
     #[cfg(test)]
     {
-        let _ = (session_id, persona);
+        let _ = (session_id, persona, workspace_id);
         return _state
             .provider
             .chat_with_system(None, message, &_state.model, Some(_state.temperature))
@@ -243,11 +244,28 @@ pub(crate) async fn run_gateway_chat_with_tools(
         if let Some(sid) = session_id {
             if let Some(ref backend) = _state.session_backend {
                 let session_key = format!("gw_{sid}");
+                if backend.is_session_deleted(&session_key)? {
+                    anyhow::bail!("SESSION_DELETING: session is being deleted");
+                }
                 if !backend.bind_session_user(&session_key, crate::LOCAL_OWNER_USER_ID)? {
                     anyhow::bail!("session belongs to another user");
                 }
             }
             agent.set_memory_session_id(Some(sid.to_string()));
+            // Workspace binding (X-Workspace-Id): tools operate in the bound
+            // directory; internal state stays in the anchor.
+            let roots = clawseed_config::workspace::effective_workspace_roots(&config);
+            let registry = _state.workspaces.lock();
+            let ws = crate::workspace_registry::resolve_session_workspace(
+                _state.session_backend.as_deref(),
+                &registry,
+                &roots,
+                &format!("gw_{sid}"),
+                workspace_id,
+                None,
+            )
+            .map_err(|e| anyhow::anyhow!("{}: {}", e.code(), e))?;
+            agent.set_tool_workspace_dir(ws.cwd);
         }
         agent.set_user_profile_store(
             _state.user_profile_store.clone(),
@@ -364,6 +382,12 @@ pub async fn handle_webhook(
 
     let message = &webhook_body.message;
     let session_id = webhook_session_id(&headers);
+    let workspace_id = headers
+        .get("X-Workspace-Id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
 
     // Persona selection: X-Persona header takes precedence over the body field.
     let persona = headers
@@ -374,10 +398,19 @@ pub async fn handle_webhook(
         .map(str::to_owned)
         .or(webhook_body.persona.clone());
 
-    // Persist user message to session store if session_id is provided
+    // Persist user message to session store if session_id is provided.
+    // A tombstoned session rejects new work explicitly instead of silently
+    // dropping the transcript entry.
     let session_key = session_id.as_ref().map(|sid| format!("gw_{sid}"));
     if let (Some(skey), Some(backend)) = (&session_key, &state.session_backend) {
-        let _ = backend.append(
+        if backend.is_session_deleted(skey).unwrap_or(false) {
+            let err = serde_json::json!({
+                "error": "Session is being deleted",
+                "code": "SESSION_DELETING",
+            });
+            return (StatusCode::CONFLICT, Json(err));
+        }
+        if let Err(e) = backend.append(
             skey,
             &clawseed_api::provider::ChatMessage {
                 role: "user".to_string(),
@@ -386,7 +419,16 @@ pub async fn handle_webhook(
                 files: Vec::new(),
                 stable_prefix: None,
             },
-        );
+        ) {
+            if e.to_string().contains("SESSION_DELETING") {
+                let err = serde_json::json!({
+                    "error": "Session is being deleted",
+                    "code": "SESSION_DELETING",
+                });
+                return (StatusCode::CONFLICT, Json(err));
+            }
+            tracing::warn!(session_key = %skey, %e, "webhook user message persist failed");
+        }
     }
 
     let provider_label = state
@@ -413,13 +455,19 @@ pub async fn handle_webhook(
             messages_count: 1,
         });
 
-    match run_gateway_chat_with_tools(&state, message, session_id.as_deref(), persona.as_deref())
-        .await
+    match run_gateway_chat_with_tools(
+        &state,
+        message,
+        session_id.as_deref(),
+        persona.as_deref(),
+        workspace_id.as_deref(),
+    )
+    .await
     {
         Ok(response) => {
             // Persist assistant response to session store
-            if let (Some(skey), Some(backend)) = (&session_key, &state.session_backend) {
-                let _ = backend.append(
+            if let (Some(skey), Some(backend)) = (&session_key, &state.session_backend)
+                && let Err(e) = backend.append(
                     skey,
                     &clawseed_api::provider::ChatMessage {
                         role: "assistant".to_string(),
@@ -428,7 +476,9 @@ pub async fn handle_webhook(
                         files: Vec::new(),
                         stable_prefix: None,
                     },
-                );
+                )
+            {
+                tracing::warn!(session_key = %skey, %e, "webhook assistant message persist failed");
             }
 
             let duration = started_at.elapsed();
@@ -460,6 +510,28 @@ pub async fn handle_webhook(
             (StatusCode::OK, Json(body))
         }
         Err(e) => {
+            // Deletion races surface as an explicit conflict, not a generic
+            // LLM failure.
+            if e.to_string().contains("SESSION_DELETING") {
+                let err = serde_json::json!({
+                    "error": "Session is being deleted",
+                    "code": "SESSION_DELETING",
+                });
+                return (StatusCode::CONFLICT, Json(err));
+            }
+            // Workspace binding failures keep their specific status/code.
+            let msg = e.to_string();
+            for (code, status) in [
+                ("WORKSPACE_NOT_FOUND", StatusCode::NOT_FOUND),
+                ("WORKSPACE_CONFLICT", StatusCode::BAD_REQUEST),
+                ("WORKSPACE_FORBIDDEN", StatusCode::FORBIDDEN),
+                ("WORKSPACE_INVALID", StatusCode::BAD_REQUEST),
+            ] {
+                if msg.contains(code) {
+                    let err = serde_json::json!({"error": msg, "code": code});
+                    return (status, Json(err));
+                }
+            }
             let duration = started_at.elapsed();
             let sanitized = clawseed_providers::sanitize_api_error(&e.to_string());
 
@@ -729,6 +801,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -792,6 +867,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1042,6 +1120,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1121,6 +1202,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1208,6 +1292,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1270,6 +1357,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1337,6 +1427,9 @@ mod tests {
             web_dist_dir: None,
             session_backend: None,
             session_queue: std::sync::Arc::new(session_queue::SessionActorQueue::new(8, 30, 600)),
+            workspaces: Arc::new(parking_lot::Mutex::new(
+                crate::workspace_registry::WorkspaceRegistry::ephemeral(),
+            )),
             canvas_store: CanvasStore::new(),
             cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),

@@ -25,11 +25,12 @@ mod skills;
 mod status;
 mod system;
 mod tts;
+mod workspaces;
 
 pub use self::{
     attachments::*, background::*, config::*, cron::*, hooks::*, identity::*, integrations::*,
     knowledge::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*,
-    system::*, tts::*,
+    system::*, tts::*, workspaces::*,
 };
 use config_secrets::{hydrate_config_for_save, mask_sensitive_fields};
 

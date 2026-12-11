@@ -106,8 +106,17 @@ pub async fn handle_api_config_put(
         || current_config.skills.extra_roots != new_config.skills.extra_roots;
 
     // Update in-memory config
+    let workspace_changed = current_config.workspace_dir != new_config.workspace_dir;
     *state.config.lock() = new_config;
     drop(maintenance_guard);
+
+    // Keep the workspace registry's default entry in sync with the anchor.
+    if workspace_changed {
+        let config = state.config.lock().clone();
+        if let Err(e) = state.workspaces.lock().set_anchor(&config.workspace_dir) {
+            tracing::warn!(error = %e, "failed to sync workspace registry anchor");
+        }
+    }
 
     if let Some(reg) = state
         .tool_registry

@@ -256,7 +256,12 @@ fn tool_response(calls: Vec<clawseed_api::provider::ToolCall>) -> MockChatRespon
 }
 
 fn make_config(api_addr: std::net::SocketAddr) -> clawseed_config::schema::Config {
-    let mut config = clawseed_config::schema::Config::default();
+    let mut config = clawseed_config::schema::Config {
+        // Workspace binding requires an existing anchor directory; tests bypass
+        // gateway startup (which creates it), so point at a real directory.
+        workspace_dir: std::env::temp_dir(),
+        ..Default::default()
+    };
     config.providers.fallback = Some("openai".into());
     config.providers.models.insert(
         "openai".into(),
@@ -358,6 +363,9 @@ fn test_app_state(
         session_backend: None,
         session_queue: Arc::new(clawseed_gateway::session_queue::SessionActorQueue::new(
             8, 30, 600,
+        )),
+        workspaces: Arc::new(parking_lot::Mutex::new(
+            clawseed_gateway::workspace_registry::WorkspaceRegistry::ephemeral(),
         )),
         path_prefix: String::new(),
         web_dist_dir: None,
@@ -1146,8 +1154,13 @@ async fn ws_shared_provider_init_succeeds() {
         &clawseed_providers::ProviderRuntimeOptions::default(),
     )
     .unwrap();
+    let config = clawseed_config::schema::Config {
+        // Workspace binding requires an existing anchor directory.
+        workspace_dir: std::env::temp_dir(),
+        ..Default::default()
+    };
     let state = clawseed_gateway::AppState {
-        config: Arc::new(Mutex::new(clawseed_config::schema::Config::default())),
+        config: Arc::new(Mutex::new(config)),
         provider: Arc::from(ollama_provider),
         model: "test-model".into(),
         temperature: 0.0,
@@ -1178,6 +1191,9 @@ async fn ws_shared_provider_init_succeeds() {
         session_backend: None,
         session_queue: Arc::new(clawseed_gateway::session_queue::SessionActorQueue::new(
             8, 30, 600,
+        )),
+        workspaces: Arc::new(parking_lot::Mutex::new(
+            clawseed_gateway::workspace_registry::WorkspaceRegistry::ephemeral(),
         )),
         path_prefix: String::new(),
         web_dist_dir: None,

@@ -52,7 +52,7 @@ impl SqliteSessionBackend {
         let conn = self.conn.lock();
         let owner: Option<String> = conn
             .query_row(
-                "SELECT user_id FROM sessions WHERE session_key = ?1",
+                "SELECT user_id FROM sessions WHERE session_key = ?1 AND deleted_at IS NULL",
                 [session_key],
                 |row| row.get(0),
             )
@@ -116,7 +116,7 @@ impl SqliteSessionBackend {
             );
             let json: String = conn.query_row(
                 "SELECT a.metadata_json FROM image_attachments a JOIN sessions s ON s.session_key = a.session_key
-                 WHERE a.id = ?1 AND a.session_key = ?2 AND a.user_id = ?3 AND s.user_id = ?3",
+                 WHERE a.id = ?1 AND a.session_key = ?2 AND a.user_id = ?3 AND s.user_id = ?3 AND s.deleted_at IS NULL",
                 params![id, session_key, user_id], |row| row.get(0),
             ).context("Image attachment is unavailable or belongs to another session")?;
             let mut image: ImageAttachment = serde_json::from_str(&json)?;
@@ -133,7 +133,7 @@ impl SqliteSessionBackend {
         let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
         let ids: Vec<String> = conn.prepare(
             "SELECT a.id FROM image_attachments a WHERE
-             (a.created_at < ?1 OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_key = a.session_key))
+             (a.created_at < ?1 OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_key = a.session_key AND s.deleted_at IS NULL))
              AND NOT EXISTS (SELECT 1 FROM messages m, json_each(m.attachments_json) j
                              WHERE json_extract(j.value, '$.id') = a.id)",
         )?.query_map([cutoff], |row| row.get(0))?.collect::<Result<_, _>>()?;

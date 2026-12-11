@@ -172,6 +172,23 @@ impl SqliteSessionBackend {
             )?;
         }
 
+        // Multi-workspace additive migration: per-session workspace binding
+        // and delete tombstone. Legacy sessions keep NULL bindings.
+        for column in ["workspace_id", "cwd", "deleted_at"] {
+            let has_column = {
+                let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+                stmt.query_map([], |row| row.get::<_, String>(1))?
+                    .filter_map(Result::ok)
+                    .any(|name| name == column)
+            };
+            if !has_column {
+                conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} TEXT;"))?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);",
+        )?;
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             image_dir: db_dir.join("images"),
@@ -185,17 +202,75 @@ impl SqliteSessionBackend {
             "INSERT OR IGNORE INTO sessions (session_key, name, created_at, last_activity) VALUES (?1, ?2, ?3, ?4)",
             params![session_key, "新会话", now, now],
         )?;
+        Self::ensure_not_deleted(conn, session_key)
+    }
+
+    /// Reject writes to a tombstoned session so an in-flight turn cannot
+    /// resurrect it after deletion started.
+    fn ensure_not_deleted(conn: &Connection, session_key: &str) -> anyhow::Result<()> {
+        let deleted_at: Option<String> = conn
+            .query_row(
+                "SELECT deleted_at FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if deleted_at.is_some() {
+            anyhow::bail!("SESSION_DELETING: session is being deleted");
+        }
         Ok(())
     }
 
-    fn query_sessions_metadata(conn: &Connection, where_clause: &str) -> Vec<SessionMetadata> {
+    /// Idempotent tombstone write. Returns false when no session row exists.
+    fn mark_deleted_inner(conn: &Connection, session_key: &str) -> anyhow::Result<bool> {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE sessions SET deleted_at = ?1 WHERE session_key = ?2 AND deleted_at IS NULL",
+            params![Utc::now().to_rfc3339(), session_key],
+        )?;
+        Ok(true)
+    }
+
+    /// Remove transcript (FK-cascading presentations/metrics/timelines),
+    /// persona binding and compaction. The tombstone row is retained; media
+    /// files are reclaimed by the tombstone-aware asset GC.
+    fn purge_session_data_inner(conn: &Connection, session_key: &str) -> anyhow::Result<()> {
+        conn.execute(
+            "DELETE FROM messages WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        conn.execute(
+            "DELETE FROM session_personas WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        conn.execute(
+            "DELETE FROM session_compactions WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        Ok(())
+    }
+
+    /// `extra_condition` is an optional additional SQL condition (e.g.
+    /// "AND s.state = 'running'"); tombstoned sessions are always excluded.
+    fn query_sessions_metadata(conn: &Connection, extra_condition: &str) -> Vec<SessionMetadata> {
         let sql = format!(
             "SELECT s.session_key, s.created_at, s.last_activity, s.name,
                     sp.persona, s.user_id,
-                    (SELECT COUNT(*) FROM messages m WHERE m.session_key = s.session_key) as msg_count
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_key = s.session_key) as msg_count,
+                    s.workspace_id, s.cwd
              FROM sessions s
              LEFT JOIN session_personas sp ON sp.session_key = s.session_key
-             {where_clause}
+             WHERE s.deleted_at IS NULL {extra_condition}
              ORDER BY s.last_activity DESC"
         );
         let mut stmt = match conn.prepare(&sql) {
@@ -211,12 +286,24 @@ impl SqliteSessionBackend {
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, usize>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         }) else {
             return Vec::new();
         };
         rows.filter_map(|r| {
-            let (key, created_str, activity_str, name, persona, user_id, msg_count) = r.ok()?;
+            let (
+                key,
+                created_str,
+                activity_str,
+                name,
+                persona,
+                user_id,
+                msg_count,
+                workspace_id,
+                cwd,
+            ) = r.ok()?;
             let created_at = DateTime::parse_from_rfc3339(&created_str)
                 .ok()?
                 .with_timezone(&Utc);
@@ -231,6 +318,8 @@ impl SqliteSessionBackend {
                 name,
                 persona,
                 user_id,
+                workspace_id,
+                cwd: cwd.map(std::path::PathBuf::from),
             })
         })
         .collect()
@@ -421,6 +510,7 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn update_last(&self, session_key: &str, message: &ChatMessage) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         conn.execute(
             "UPDATE messages SET content = ?1 WHERE id = (
                 SELECT id FROM messages WHERE session_key = ?2 AND role = ?3 ORDER BY id DESC LIMIT 1
@@ -437,6 +527,7 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn update_last_user(&self, session_key: &str, message: &ChatMessage) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         conn.execute(
             "UPDATE messages SET content = ?1 WHERE id = (
                 SELECT id FROM messages WHERE session_key = ?2 AND role = 'user' ORDER BY id DESC LIMIT 1
@@ -452,6 +543,7 @@ impl SessionBackend for SqliteSessionBackend {
         metrics: &clawseed_api::provider::ResponseMetrics,
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         conn.execute(
             "INSERT INTO message_metrics (message_id, metrics_json)
              SELECT id, ?2 FROM messages WHERE session_key = ?1 AND role = 'assistant'
@@ -468,6 +560,7 @@ impl SessionBackend for SqliteSessionBackend {
         presentation: &ToolPresentation,
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         let message_id: i64 = conn.query_row(
             "SELECT id FROM messages
              WHERE session_key = ?1 AND role = 'assistant'
@@ -493,6 +586,7 @@ impl SessionBackend for SqliteSessionBackend {
         timeline: &serde_json::Value,
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         let message_id: i64 = conn.query_row(
             "SELECT id FROM messages
              WHERE session_key = ?1 AND role = 'assistant'
@@ -511,11 +605,12 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn list_sessions(&self) -> Vec<String> {
         let conn = self.conn.lock();
-        let mut stmt =
-            match conn.prepare("SELECT session_key FROM sessions ORDER BY last_activity DESC") {
-                Ok(s) => s,
-                Err(_) => return Vec::new(),
-            };
+        let mut stmt = match conn.prepare(
+            "SELECT session_key FROM sessions WHERE deleted_at IS NULL ORDER BY last_activity DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
         let Ok(rows) = stmt.query_map([], |row| row.get(0)) else {
             return Vec::new();
         };
@@ -529,12 +624,71 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn delete_session(&self, session_key: &str) -> anyhow::Result<bool> {
         let conn = self.conn.lock();
-        let deleted = conn.execute(
-            "DELETE FROM sessions WHERE session_key = ?1",
-            params![session_key],
-        )?;
+        if !Self::mark_deleted_inner(&conn, session_key)? {
+            return Ok(false);
+        }
+        Self::purge_session_data_inner(&conn, session_key)?;
         self.collect_assets(&conn)?;
-        Ok(deleted > 0)
+        Ok(true)
+    }
+
+    fn mark_session_deleted(&self, session_key: &str) -> anyhow::Result<bool> {
+        let conn = self.conn.lock();
+        Self::mark_deleted_inner(&conn, session_key)
+    }
+
+    fn purge_session_data(&self, session_key: &str) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::purge_session_data_inner(&conn, session_key)?;
+        self.collect_assets(&conn)?;
+        Ok(())
+    }
+
+    fn is_session_deleted(&self, session_key: &str) -> anyhow::Result<bool> {
+        let conn = self.conn.lock();
+        let deleted_at: Option<Option<String>> = conn
+            .query_row(
+                "SELECT deleted_at FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(matches!(deleted_at, Some(Some(_))))
+    }
+
+    fn bind_session_workspace(
+        &self,
+        session_key: &str,
+        workspace_id: Option<&str>,
+        cwd: &std::path::Path,
+    ) -> anyhow::Result<bool> {
+        let conn = self.conn.lock();
+        self.ensure_session(&conn, session_key)?;
+        let updated = conn.execute(
+            "UPDATE sessions SET workspace_id = ?1, cwd = ?2
+             WHERE session_key = ?3 AND cwd IS NULL AND deleted_at IS NULL",
+            params![workspace_id, cwd.to_string_lossy(), session_key],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn get_session_workspace(
+        &self,
+        session_key: &str,
+    ) -> anyhow::Result<Option<(Option<String>, Option<std::path::PathBuf>)>> {
+        let conn = self.conn.lock();
+        Ok(conn
+            .query_row(
+                "SELECT workspace_id, cwd FROM sessions WHERE session_key = ?1 AND deleted_at IS NULL",
+                params![session_key],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?.map(std::path::PathBuf::from),
+                    ))
+                },
+            )
+            .optional()?)
     }
 
     fn set_session_name(&self, session_key: &str, name: &str) -> anyhow::Result<()> {
@@ -579,7 +733,7 @@ impl SessionBackend for SqliteSessionBackend {
     fn get_session_state(&self, session_key: &str) -> anyhow::Result<Option<SessionState>> {
         let conn = self.conn.lock();
         match conn.query_row(
-            "SELECT state, turn_id, turn_started_at FROM sessions WHERE session_key = ?1",
+            "SELECT state, turn_id, turn_started_at FROM sessions WHERE session_key = ?1 AND deleted_at IS NULL",
             params![session_key],
             |row| {
                 Ok((
@@ -606,22 +760,31 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn list_running_sessions(&self) -> Vec<SessionMetadata> {
         let conn = self.conn.lock();
-        Self::query_sessions_metadata(&conn, "WHERE s.state = 'running'")
+        Self::query_sessions_metadata(&conn, "AND s.state = 'running'")
     }
 
     fn cleanup_stale(&self, ttl_hours: u32) -> anyhow::Result<usize> {
         let conn = self.conn.lock();
         let cutoff = (Utc::now() - chrono::Duration::hours(i64::from(ttl_hours))).to_rfc3339();
+        // Tombstones only need to outlive in-flight turns; physically remove
+        // them once they age out so the sessions table does not grow forever.
+        let purged = conn.execute(
+            "DELETE FROM sessions WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
+            params![cutoff],
+        )?;
         let deleted = conn.execute(
-            "DELETE FROM sessions WHERE last_activity < ?1",
+            "DELETE FROM sessions WHERE last_activity < ?1 AND deleted_at IS NULL",
             params![cutoff],
         )?;
         self.collect_assets(&conn)?;
-        Ok(deleted)
+        Ok(deleted + purged)
     }
 
     fn remove_last_assistant_turn(&self, session_key: &str) -> Option<String> {
         let conn = self.conn.lock();
+        if Self::ensure_not_deleted(&conn, session_key).is_err() {
+            return None;
+        }
         // Find the last user message
         let last_user: Option<(i64, String)> = conn
             .query_row(
@@ -648,6 +811,7 @@ impl SessionBackend for SqliteSessionBackend {
 
     fn set_session_persona(&self, session_key: &str, persona: Option<&str>) -> anyhow::Result<()> {
         let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
         match persona {
             Some(p) => {
                 conn.execute(
@@ -963,6 +1127,109 @@ mod tests {
             b.get_session_persona("gw_b").unwrap().as_deref(),
             Some("analyst")
         );
+    }
+
+    #[test]
+    fn delete_tombstone_blocks_late_writes_and_is_idempotent() {
+        let backend = fresh_backend();
+        let key = "gw_del";
+        backend.append(key, &ChatMessage::user("hello")).unwrap();
+        backend.set_session_persona(key, Some("nova")).unwrap();
+        assert!(backend.delete_session(key).unwrap());
+        // Tombstone retained: transcript/persona gone, session invisible.
+        assert!(backend.load(key).is_empty());
+        assert!(backend.get_session_persona(key).unwrap().is_none());
+        assert!(backend.get_session_state(key).unwrap().is_none());
+        assert!(!backend.list_sessions().contains(&key.to_string()));
+        assert!(backend.is_session_deleted(key).unwrap());
+        // Late writes from an in-flight turn must fail, not resurrect.
+        assert!(
+            backend
+                .append(key, &ChatMessage::assistant("late"))
+                .is_err()
+        );
+        assert!(
+            backend
+                .update_last(key, &ChatMessage::assistant("late"))
+                .is_err()
+        );
+        assert!(
+            backend
+                .set_session_state(key, "running", Some("t1"))
+                .is_err()
+        );
+        assert!(backend.set_session_persona(key, Some("late")).is_err());
+        assert!(backend.bind_session_user(key, "u").is_err());
+        assert!(backend.remove_last_assistant_turn(key).is_none());
+        // Repeated delete stays successful and idempotent.
+        assert!(backend.mark_session_deleted(key).unwrap());
+        backend.purge_session_data(key).unwrap();
+        assert!(backend.delete_session(key).unwrap());
+        // Unknown session: nothing to mark.
+        assert!(!backend.mark_session_deleted("gw_missing").unwrap());
+        assert!(!backend.delete_session("gw_missing").unwrap());
+    }
+
+    #[test]
+    fn workspace_binding_is_write_once_and_survives_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        {
+            let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+            assert!(
+                backend
+                    .bind_session_workspace("gw_ws", Some("ws_a"), &cwd)
+                    .unwrap()
+            );
+            // Second bind with different values is ignored.
+            assert!(
+                !backend
+                    .bind_session_workspace("gw_ws", Some("ws_b"), tmp.path())
+                    .unwrap()
+            );
+            let meta = backend.list_sessions_with_metadata();
+            let entry = meta.iter().find(|m| m.key == "gw_ws").unwrap();
+            assert_eq!(entry.workspace_id.as_deref(), Some("ws_a"));
+            assert_eq!(entry.cwd.as_deref(), Some(cwd.as_path()));
+        }
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let (ws, stored) = backend.get_session_workspace("gw_ws").unwrap().unwrap();
+        assert_eq!(ws.as_deref(), Some("ws_a"));
+        assert_eq!(stored.as_deref(), Some(cwd.as_path()));
+        // Tombstoned sessions expose no binding and reject new binds.
+        backend.delete_session("gw_ws").unwrap();
+        assert!(backend.get_session_workspace("gw_ws").unwrap().is_none());
+        assert!(
+            backend
+                .bind_session_workspace("gw_ws", Some("ws_c"), &cwd)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn purge_clears_compaction_and_running_list_hides_tombstones() {
+        let backend = fresh_backend();
+        let key = "gw_purge";
+        backend.append(key, &ChatMessage::user("q")).unwrap();
+        backend
+            .set_session_state(key, "running", Some("turn"))
+            .unwrap();
+        backend
+            .save_compaction(
+                key,
+                &ContextCompaction {
+                    summary: "s".into(),
+                    source_chat_messages: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(backend.list_running_sessions().len(), 1);
+        backend.mark_session_deleted(key).unwrap();
+        assert!(backend.list_running_sessions().is_empty());
+        backend.purge_session_data(key).unwrap();
+        assert!(backend.load_compaction(key).is_none());
+        assert!(backend.load(key).is_empty());
     }
 
     #[test]

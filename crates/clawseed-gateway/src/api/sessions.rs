@@ -1,9 +1,10 @@
 use super::{AppState, require_auth};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json},
 };
+use std::collections::HashMap;
 
 /// GET /api/sessions — list gateway sessions
 pub async fn handle_api_sessions_list(
@@ -23,27 +24,51 @@ pub async fn handle_api_sessions_list(
     };
 
     let all_metadata = backend.list_sessions_with_metadata();
+    let registry = state.workspaces.lock();
     let gw_sessions: Vec<serde_json::Value> = all_metadata
-        .into_iter()
+        .iter()
         .filter_map(|meta| {
-            let session_id = meta.key.strip_prefix("gw_")?;
-            let mut entry = serde_json::json!({
-                "session_id": session_id,
-                "created_at": meta.created_at.to_rfc3339(),
-                "last_activity": meta.last_activity.to_rfc3339(),
-                "message_count": meta.message_count,
-            });
-            if let Some(name) = meta.name {
-                entry["name"] = serde_json::Value::String(name);
-            }
-            if let Some(persona) = meta.persona {
-                entry["persona"] = serde_json::Value::String(persona);
-            }
-            Some(entry)
+            let title = meta
+                .workspace_id
+                .as_deref()
+                .and_then(|id| registry.get(id))
+                .or_else(|| meta.cwd.as_deref().and_then(|p| registry.find_by_path(p)))
+                .map(|w| w.title);
+            session_entry_json(meta, title.as_deref())
         })
         .collect();
 
     Json(serde_json::json!({ "sessions": gw_sessions })).into_response()
+}
+
+/// Build one `/api/sessions` list entry. Returns None for non-gateway keys.
+pub(super) fn session_entry_json(
+    meta: &crate::session_backend::SessionMetadata,
+    workspace_title: Option<&str>,
+) -> Option<serde_json::Value> {
+    let session_id = meta.key.strip_prefix("gw_")?;
+    let mut entry = serde_json::json!({
+        "session_id": session_id,
+        "created_at": meta.created_at.to_rfc3339(),
+        "last_activity": meta.last_activity.to_rfc3339(),
+        "message_count": meta.message_count,
+    });
+    if let Some(name) = &meta.name {
+        entry["name"] = serde_json::Value::String(name.clone());
+    }
+    if let Some(persona) = &meta.persona {
+        entry["persona"] = serde_json::Value::String(persona.clone());
+    }
+    if let Some(workspace_id) = &meta.workspace_id {
+        entry["workspace_id"] = serde_json::Value::String(workspace_id.clone());
+    }
+    if let Some(cwd) = &meta.cwd {
+        entry["cwd"] = serde_json::Value::String(cwd.to_string_lossy().into_owned());
+    }
+    if let Some(title) = workspace_title {
+        entry["workspace_title"] = serde_json::Value::String(title.to_string());
+    }
+    Some(entry)
 }
 
 /// GET /api/sessions/{id}/messages — load persisted gateway WebSocket chat transcript
@@ -78,6 +103,16 @@ pub async fn handle_api_session_messages(
         )
             .into_response();
     }
+    if backend.is_session_deleted(&session_key).unwrap_or(false) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "Session not found",
+                "code": "SESSION_NOT_FOUND",
+            })),
+        )
+            .into_response();
+    }
     let msgs = backend.load_with_presentations(&session_key);
     let messages: Vec<serde_json::Value> = msgs
         .into_iter()
@@ -102,11 +137,23 @@ pub async fn handle_api_session_messages(
     .into_response()
 }
 
-/// DELETE /api/sessions/{id} — delete a gateway session
+/// DELETE /api/sessions/{id} — delete a gateway session.
+///
+/// Deletion is a tombstone transaction, not a bare row delete:
+/// 1. mark the tombstone so late writes from an in-flight turn fail;
+/// 2. cancel any running turn and wait for the session actor queue so no
+///    turn is mid-write while data is purged;
+/// 3. purge transcript/persona/compaction/media, optionally session memory;
+/// 4. reclaim orphaned image files.
+///
+/// `?purge_memory=true` also removes memories scoped to this session.
+/// Repeated deletes are idempotent. A busy session returns 409 SESSION_BUSY
+/// with the tombstone retained so the client can retry.
 pub async fn handle_api_session_delete(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Err(e) = require_auth(&state, &headers) {
         return e.into_response();
@@ -121,24 +168,103 @@ pub async fn handle_api_session_delete(
     };
 
     let session_key = format!("gw_{id}");
-    match backend.delete_session(&session_key) {
-        Ok(true) => {
-            if let Err(error) = backend.cleanup_images() {
-                tracing::warn!(%error, "Image cleanup failed");
-            }
-            Json(serde_json::json!({"deleted": true, "session_id": id})).into_response()
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Session not found"})),
+    if backend
+        .get_session_user(&session_key)
+        .ok()
+        .flatten()
+        .is_some_and(|owner| owner != crate::LOCAL_OWNER_USER_ID)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"Session belongs to another user"})),
         )
-            .into_response(),
-        Err(e) => (
+            .into_response();
+    }
+
+    // 1. Tombstone first: every subsequent mutator rejects this session.
+    match backend.mark_session_deleted(&session_key) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "Session not found",
+                    "code": "SESSION_NOT_FOUND",
+                })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("Failed to delete session: {e}")})),
+            )
+                .into_response();
+        }
+    }
+
+    // 2. Cancel any in-flight turn (same mechanism as the abort endpoint).
+    let token = state
+        .cancel_tokens
+        .lock()
+        .expect("cancel_tokens lock poisoned")
+        .get(&session_key)
+        .cloned();
+    if let Some(token) = token {
+        token.cancel();
+        if let Some(turn_id) = state
+            .active_turn_ids
+            .lock()
+            .expect("active_turn_ids lock poisoned")
+            .get(&session_key)
+            .cloned()
+        {
+            state.ask_user_manager.cancel_turn(&id, &turn_id);
+        }
+    }
+
+    // Wait for the session actor queue so no turn is mid-write during purge.
+    let _guard = match state.session_queue.acquire(&session_key).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            tracing::warn!(session_key, error = %e, "session delete busy");
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "Session is busy; retry shortly",
+                    "code": "SESSION_BUSY",
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    // 3. Purge persisted data. The tombstone stays so retries are idempotent
+    //    and late writes keep failing.
+    if let Err(e) = backend.purge_session_data(&session_key) {
+        return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("Failed to delete session: {e}")})),
         )
-            .into_response(),
+            .into_response();
     }
+
+    let purge_memory = params
+        .get("purge_memory")
+        .is_some_and(|v| v == "true" || v == "1");
+    if purge_memory {
+        // Memory rows are scoped by the raw session id (no gw_ prefix).
+        match state.mem.purge_session(&id).await {
+            Ok(count) => tracing::info!(session_key, count, "session memory purged"),
+            Err(e) => tracing::warn!(session_key, %e, "session memory purge failed"),
+        }
+    }
+
+    // 4. Reclaim orphaned image files.
+    if let Err(error) = backend.cleanup_images() {
+        tracing::warn!(%error, "Image cleanup failed");
+    }
+    Json(serde_json::json!({"deleted": true, "session_id": id})).into_response()
 }
 
 /// PUT /api/sessions/{id} — rename a gateway session
@@ -260,7 +386,10 @@ pub async fn handle_api_session_state(
         }
         Ok(None) => (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Session not found"})),
+            Json(serde_json::json!({
+                "error": "Session not found",
+                "code": "SESSION_NOT_FOUND",
+            })),
         )
             .into_response(),
         Err(e) => (

@@ -37,6 +37,10 @@ pub struct SessionMetadata {
     pub persona: Option<String>,
     /// Authenticated user that owns this session.
     pub user_id: Option<String>,
+    /// Workspace this session is bound to, if any.
+    pub workspace_id: Option<String>,
+    /// Canonical tool working directory bound to this session, if any.
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 /// Session state information.
@@ -188,6 +192,48 @@ pub trait SessionBackend: Send + Sync + 'static {
 
     /// Delete a session. Returns true if the session existed.
     fn delete_session(&self, session_key: &str) -> anyhow::Result<bool>;
+
+    /// Write the deletion tombstone for a session. After this succeeds every
+    /// mutator (`append`, `update_last`, `set_session_state`, …) must reject
+    /// the session so an in-flight turn cannot resurrect it. Idempotent:
+    /// returns true when the session row exists (already tombstoned included),
+    /// false when there is no such session.
+    fn mark_session_deleted(&self, session_key: &str) -> anyhow::Result<bool> {
+        self.delete_session(session_key)
+    }
+
+    /// Remove transcript, persona binding, compaction and media rows/files for
+    /// a tombstoned session. The tombstone row itself is retained so repeated
+    /// deletes stay idempotent and late writes keep failing.
+    fn purge_session_data(&self, _session_key: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Whether the session has a deletion tombstone.
+    fn is_session_deleted(&self, _session_key: &str) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// Bind a session to a workspace (write-once). Returns true when a new
+    /// binding was written; an existing binding is authoritative and is never
+    /// overwritten. Backends without workspace support keep returning false.
+    fn bind_session_workspace(
+        &self,
+        _session_key: &str,
+        _workspace_id: Option<&str>,
+        _cwd: &std::path::Path,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// Read the stored `(workspace_id, cwd)` binding for a live session.
+    /// Returns None when the session does not exist or is tombstoned.
+    fn get_session_workspace(
+        &self,
+        _session_key: &str,
+    ) -> anyhow::Result<Option<(Option<String>, Option<std::path::PathBuf>)>> {
+        Ok(None)
+    }
 
     /// Set a human-readable name for a session.
     fn set_session_name(&self, session_key: &str, name: &str) -> anyhow::Result<()>;
