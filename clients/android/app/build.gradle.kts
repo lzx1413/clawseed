@@ -12,6 +12,14 @@ val prootRuntimeManifestUrl = providers.gradleProperty("prootRuntimeManifestUrl"
 val prootRuntimePublisherKeyId = providers.gradleProperty("prootRuntimePublisherKeyId").orNull ?: ""
 val prootRuntimePublisherKey = providers.gradleProperty("prootRuntimePublisherKey").orNull ?: ""
 val prootRuntimeAllowUnsigned = providers.gradleProperty("prootRuntimeAllowUnsigned").orNull == "true"
+
+// Which ABI's staged Linux runtime bundle goes into the APK. Stage it first with
+// tools/build-proot-runtime.sh <abi> and tools/package-proot-bootstrap.sh <dir> <abi>.
+// Only one ABI's assets can be bundled: they share the clawseed-runtime asset path.
+val runtimeAbi = providers.gradleProperty("runtimeAbi").orNull ?: "arm64-v8a"
+val runtimeBundleDir = rootProject.file(
+    "../../build/proot-runtime-" + (if (runtimeAbi == "arm64-v8a") "arm64" else runtimeAbi) + "/packaged",
+)
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) {
@@ -103,8 +111,8 @@ android {
     // Generated, ignored artifacts; build-proot-runtime.sh + package-proot-bootstrap.sh
     // and build-tawcroot.py.
     sourceSets.getByName("main") {
-        assets.srcDir(rootProject.file("../../build/proot-runtime-arm64/packaged/assets"))
-        jniLibs.srcDir(rootProject.file("../../build/proot-runtime-arm64/packaged/jniLibs"))
+        assets.srcDir(runtimeBundleDir.resolve("assets"))
+        jniLibs.srcDir(runtimeBundleDir.resolve("jniLibs"))
     }
     androidResources { noCompress += listOf("xz", "gz") }
 
@@ -121,11 +129,11 @@ android {
 }
 
 // A previously staged runtime can predate the tawcroot launcher.
-val bundledRuntime = rootProject.file("../../build/proot-runtime-arm64/packaged")
+val bundledRuntime = runtimeBundleDir
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
         if (bundledRuntime.resolve("assets/clawseed-runtime/manifest.json").isFile) {
-            check(bundledRuntime.resolve("jniLibs/arm64-v8a/libtawcroot.so").length() > 0) {
+            check(bundledRuntime.resolve("jniLibs/$runtimeAbi/libtawcroot.so").length() > 0) {
                 "Rebuild the bundled runtime inputs with tools/build-tawcroot.py and tools/package-proot-bootstrap.sh"
             }
         }

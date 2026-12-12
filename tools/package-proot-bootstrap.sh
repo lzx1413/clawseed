@@ -12,11 +12,16 @@ cp "$BUNDLE_DIR/stage/proot-loader" "$DEST/libproot-loader.so"
 cp "$BUNDLE_DIR/stage/proot-libs/libtalloc.so.2" "$DEST/libtalloc.so"
 cp "$BUNDLE_DIR/stage/proot-libs/libandroid-shmem.so" "$DEST/libandroid-shmem.so"
 TAWCROOT_DIR="$ROOT/build/tawcroot/jniLibs/$ABI"
-if [[ "$ABI" == arm64-v8a || -f "$TAWCROOT_DIR/libtawcroot.so" ]]; then
-  [[ -s "$TAWCROOT_DIR/libtawcroot.so" ]] || { echo "Build the arm64 launcher with tools/build-tawcroot.py before packaging" >&2; exit 1; }
-  cp "$TAWCROOT_DIR/libtawcroot.so" "$DEST/libtawcroot.so"
-  chmod 0755 "$DEST/libtawcroot.so"
-fi
+case "$ABI" in
+  arm64-v8a|x86_64) ;;
+  *) printf 'Unsupported runtime ABI: %s (arm64-v8a or x86_64)\n' "$ABI" >&2; exit 2 ;;
+esac
+[[ -s "$TAWCROOT_DIR/libtawcroot.so" ]] || {
+  printf 'Build the %s launcher with tools/build-tawcroot.py before packaging\n' "$ABI" >&2
+  exit 1
+}
+cp "$TAWCROOT_DIR/libtawcroot.so" "$DEST/libtawcroot.so"
+chmod 0755 "$DEST/libtawcroot.so"
 # Android packages lib*.so names only. Preserve ELF offsets while rewriting the
 # dependency and SONAME; runtime copies in the tar retain their original names.
 python3 - "$DEST" <<'PY'

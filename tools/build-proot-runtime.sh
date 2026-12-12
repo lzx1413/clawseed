@@ -6,7 +6,15 @@ set -euo pipefail
 # This is an independent ClawSeed recipe; no DSH engine or bridge is included.
 
 ABI="${1:-arm64-v8a}"
-OUT="${2:-build/proot-runtime-arm64}"
+case "$ABI" in
+  arm64-v8a) DEFAULT_OUT="build/proot-runtime-arm64" ;;
+  x86_64) DEFAULT_OUT="build/proot-runtime-x86_64" ;;
+  *)
+    printf 'Unsupported runtime ABI: %s (arm64-v8a or x86_64)\n' "$ABI" >&2
+    exit 2
+    ;;
+esac
+OUT="${2:-$DEFAULT_OUT}"
 BASE_URL="${3:-https://example.com/clawseed/proot}"
 PROOT_VERSION="${PROOT_VERSION:-5.1.107.105}"
 NODE_VERSION="24.22.1"
@@ -23,10 +31,35 @@ FETCH_ATTEMPTS="${FETCH_ATTEMPTS:-5}"
 FETCH_RETRY_DELAY="${FETCH_RETRY_DELAY:-5}"
 FETCH_RETRY_MAX_DELAY="${FETCH_RETRY_MAX_DELAY:-60}"
 
-[[ "$ABI" == "arm64-v8a" ]] || {
-  printf 'Only arm64-v8a is supported by this builder.\n' >&2
-  exit 2
-}
+# Per-ABI hash-pinned inputs. The arm64 pins and URLs are unchanged.
+case "$ABI" in
+  arm64-v8a)
+    UBUNTU_BASE_ARCH="arm64"
+    TERMUX_ARCH="aarch64"
+    NODE_ARCH="arm64"
+    CPYTHON_TRIPLE="aarch64-unknown-linux-gnu"
+    UBUNTU_BASE_SHA="a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2"
+    NODE_SHA="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e"
+    CPYTHON_SHA="b4567aa5a11f51b540c4dfd9e082ebf23e554f8ac17b85caa6cea23e83693394"
+    PROOT_SHA256="${PROOT_SHA256:-da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439}"
+    TALLOC_SHA256="${TALLOC_SHA256:-556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7}"
+    SHMEM_SHA256="${SHMEM_SHA256:-0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6}"
+    GIT_LOCK="proot-git-arm64.lock"
+    ;;
+  x86_64)
+    UBUNTU_BASE_ARCH="amd64"
+    TERMUX_ARCH="x86_64"
+    NODE_ARCH="x64"
+    CPYTHON_TRIPLE="x86_64-unknown-linux-gnu"
+    UBUNTU_BASE_SHA="e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86"
+    NODE_SHA="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+    CPYTHON_SHA="6d7521138fd33afddc1ccd08abb007d9a2829e38117c2576f9efdc0ec73ce772"
+    PROOT_SHA256="${PROOT_SHA256:-34ffe5451db21351365202c4932b0713d668628c34aad4a04046fe2dacc9e388}"
+    TALLOC_SHA256="${TALLOC_SHA256:-b8c6d95f20075dc1f9ec6573575b2444e8d526e48e0d8d6d5cf4e071e6e06530}"
+    SHMEM_SHA256="${SHMEM_SHA256:-ffa9e4c87467b158b148d0ff92dda796aa038276c2075af3269cdcdb06f25797}"
+    GIT_LOCK="proot-git-amd64.lock"
+    ;;
+esac
 
 command -v curl >/dev/null || { printf 'curl is required\n' >&2; exit 1; }
 command -v dpkg-deb >/dev/null || { printf 'dpkg-deb is required\n' >&2; exit 1; }
@@ -84,18 +117,16 @@ fetch() {
   fi
 }
 
-ubuntu_base="ubuntu-base-${UBUNTU_VERSION}-base-arm64.tar.gz"
-if ! fetch "$UBUNTU_BASE_URL/$ubuntu_base" "$CACHE/$ubuntu_base" \
-  a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2; then
+ubuntu_base="ubuntu-base-${UBUNTU_VERSION}-base-${UBUNTU_BASE_ARCH}.tar.gz"
+if ! fetch "$UBUNTU_BASE_URL/$ubuntu_base" "$CACHE/$ubuntu_base" "$UBUNTU_BASE_SHA"; then
   printf 'Primary Ubuntu Base mirror failed; retrying from %s\n' \
     "$UBUNTU_BASE_FALLBACK_URL" >&2
-  fetch "$UBUNTU_BASE_FALLBACK_URL/$ubuntu_base" "$CACHE/$ubuntu_base" \
-    a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2
+  fetch "$UBUNTU_BASE_FALLBACK_URL/$ubuntu_base" "$CACHE/$ubuntu_base" "$UBUNTU_BASE_SHA"
 fi
 tar -xzf "$CACHE/$ubuntu_base" -C "$STAGE/rootfs"
 
-packages="$CACHE/Packages-aarch64"
-fetch "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages" "$packages"
+packages="$CACHE/Packages-$TERMUX_ARCH"
+fetch "$TERMUX_REPO/dists/stable/main/binary-$TERMUX_ARCH/Packages" "$packages"
 
 download_termux_deb() {
   local package="$1" version="$2" pin="$3"
@@ -120,12 +151,9 @@ extract_deb() {
   tar -xf "$work"/data.tar.* -C "$destination"
 }
 
-proot_deb="$(download_termux_deb proot "$PROOT_VERSION" \
-  "${PROOT_SHA256:-da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439}")"
-talloc_deb="$(download_termux_deb libtalloc "$TALLOC_VERSION" \
-  "${TALLOC_SHA256:-556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7}")"
-shmem_deb="$(download_termux_deb libandroid-shmem "$SHMEM_VERSION" \
-  "${SHMEM_SHA256:-0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6}")"
+proot_deb="$(download_termux_deb proot "$PROOT_VERSION" "$PROOT_SHA256")"
+talloc_deb="$(download_termux_deb libtalloc "$TALLOC_VERSION" "$TALLOC_SHA256")"
+shmem_deb="$(download_termux_deb libandroid-shmem "$SHMEM_VERSION" "$SHMEM_SHA256")"
 
 extract_deb "$proot_deb" "$OUT/proot-package"
 extract_deb "$talloc_deb" "$OUT/talloc-package"
@@ -137,12 +165,11 @@ cp -L "$OUT/talloc-package/data/data/com.termux/files/usr/lib/libtalloc.so.$TALL
 cp "$OUT/shmem-package/data/data/com.termux/files/usr/lib/libandroid-shmem.so" "$STAGE/proot-libs/libandroid-shmem.so"
 chmod 0755 "$STAGE/proot" "$STAGE/proot-loader"
 
-node_archive="node-v$NODE_VERSION-linux-arm64.tar.xz"
-python_archive="cpython-$PYTHON_VERSION+$PYTHON_RELEASE-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
-fetch "https://nodejs.org/dist/v$NODE_VERSION/$node_archive" "$CACHE/$node_archive" \
-  dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e
+node_archive="node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz"
+python_archive="cpython-$PYTHON_VERSION+$PYTHON_RELEASE-$CPYTHON_TRIPLE-install_only_stripped.tar.gz"
+fetch "https://nodejs.org/dist/v$NODE_VERSION/$node_archive" "$CACHE/$node_archive" "$NODE_SHA"
 fetch "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_RELEASE/$python_archive" \
-  "$CACHE/$python_archive" b4567aa5a11f51b540c4dfd9e082ebf23e554f8ac17b85caa6cea23e83693394
+  "$CACHE/$python_archive" "$CPYTHON_SHA"
 mkdir -p "$STAGE/rootfs/opt/node" "$STAGE/rootfs/opt/python" "$STAGE/rootfs/usr/local/bin" \
   "$STAGE/rootfs/workspace" "$STAGE/rootfs/root/.l2s" "$STAGE/rootfs/etc/ssl/certs"
 tar -xJf "$CACHE/$node_archive" --strip-components=1 -C "$STAGE/rootfs/opt/node"
@@ -165,13 +192,13 @@ for command in pip pip3; do
   ln -s "../../../opt/python/bin/$command" "$STAGE/rootfs/usr/local/bin/$command"
 done
 # Export Ubuntu's Git binaries, helpers, templates and runtime dependencies
-# into the same guest layout as the other bundled tools, without running ARM
-# maintainer scripts on the build host. Keep upstream copyright notices.
+# into the same guest layout as the other bundled tools, without running target
+# architecture maintainer scripts on the build host. Keep upstream copyright notices.
 while read -r hash path; do
   deb="$CACHE/${path##*/}"
   fetch "${UBUNTU_PORTS_URL:-https://snapshot.ubuntu.com/ubuntu/20261202T000000Z}/$path" "$deb" "$hash"
   dpkg-deb --extract "$deb" "$STAGE/rootfs"
-done < "$(dirname "${BASH_SOURCE[0]}")/proot-git-arm64.lock"
+done < "$(dirname "${BASH_SOURCE[0]}")/$GIT_LOCK"
 test -x "$STAGE/rootfs/usr/bin/git"
 test -x "$STAGE/rootfs/usr/lib/git-core/git-remote-https"
 # pip's pinned distribution includes a Mozilla CA bundle. Reuse those exact bytes
@@ -210,6 +237,17 @@ import sys
 import tarfile
 manifest_path, archive_path, base_url, abi, runtime_id, node, python, git = sys.argv[1:]
 archive = pathlib.Path(archive_path)
+
+
+def sha256_of(path):
+    # hashlib.file_digest requires Python 3.11; keep the builder usable on 3.8.
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1048576), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 with tarfile.open(archive) as contents:
     unpacked = sum(entry.size for entry in contents if entry.isfile())
 manifest = {
@@ -222,7 +260,7 @@ manifest = {
     "unpacked_size": unpacked,
     "archive_format": "tar.xz",
     "archive_url": base_url.rstrip("/") + "/" + archive.name,
-    "archive_sha256": hashlib.file_digest(archive.open("rb"), "sha256").hexdigest(),
+    "archive_sha256": sha256_of(archive),
     "publisher_key_id": "clawseed-runtime",
     "components": {"node": node, "python": python, "git": git},
 }
