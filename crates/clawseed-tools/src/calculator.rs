@@ -102,6 +102,7 @@ impl Tool for CalculatorTool {
             Some(f) => f,
             None => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some("Missing required parameter: function".to_string()),
@@ -142,12 +143,14 @@ impl Tool for CalculatorTool {
 
         match result {
             Ok(output) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output,
                 error: None,
                 presentation: None,
             }),
             Err(err) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(err),

@@ -265,7 +265,18 @@ pub(crate) async fn run_gateway_chat_with_tools(
                 None,
             )
             .map_err(|e| anyhow::anyhow!("{}: {}", e.code(), e))?;
-            agent.set_tool_workspace_dir(ws.cwd);
+            agent.set_tool_workspace_dir(ws.cwd.clone());
+            // Tools admit generated media through the session-scoped store.
+            if let Some(backend) = _state.session_backend.clone() {
+                agent.set_media_admitter(std::sync::Arc::new(
+                    crate::media::SessionMediaAdmitter::new(
+                        backend,
+                        format!("gw_{sid}"),
+                        crate::LOCAL_OWNER_USER_ID.to_string(),
+                        ws.cwd,
+                    ),
+                ));
+            }
         }
         agent.set_user_profile_store(
             _state.user_profile_store.clone(),
@@ -413,6 +424,7 @@ pub async fn handle_webhook(
         if let Err(e) = backend.append(
             skey,
             &clawseed_api::provider::ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: message.clone(),
                 attachments: Vec::new(),
@@ -470,6 +482,7 @@ pub async fn handle_webhook(
                 && let Err(e) = backend.append(
                     skey,
                     &clawseed_api::provider::ChatMessage {
+                        media: Vec::new(),
                         role: "assistant".to_string(),
                         content: response.clone(),
                         attachments: Vec::new(),

@@ -53,6 +53,13 @@ sealed class ChatEvent {
         val modelRoutingSupported: Boolean = false,
         /** Provider context window used by compaction and context-pressure UI. */
         val contextWindowTokens: Int? = null,
+        /** Media v2: render by opaque id instead of paths or inline bytes. */
+        val mediaV2: Boolean = false,
+        val mediaUploadStream: Boolean = false,
+        val mediaRange: Boolean = false,
+        val mediaVideo: Boolean = false,
+        /** Per-kind upload ceilings; null on gateways without media v2. */
+        val mediaMaxBytes: MediaMaxBytes? = null,
     ) : ChatEvent()
 
     /** WebSocket connection acknowledged by the gateway. */
@@ -176,6 +183,13 @@ sealed class ChatEvent {
                     workspaceId = obj["workspace_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                     workspaceTitle = obj["workspace_title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                     cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    mediaV2 = obj["media_v2"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    mediaUploadStream = obj["media_upload_stream"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    mediaRange = obj["media_range"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    mediaVideo = obj["media_video"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    mediaMaxBytes = obj["media_max_bytes"]?.takeUnless { it is JsonNull }?.let {
+                        runCatching { json.decodeFromJsonElement<MediaMaxBytes>(it) }.getOrNull()
+                    },
                 )
                 "connected" -> Connected(
                     message = obj["message"]?.jsonPrimitive?.content ?: "",

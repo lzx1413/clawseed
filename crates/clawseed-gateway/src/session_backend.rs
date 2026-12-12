@@ -6,6 +6,20 @@ use clawseed_agent::history::ContextCompaction;
 use clawseed_api::provider::{ChatMessage, ImageAttachment};
 use clawseed_api::tool::ToolPresentation;
 
+/// A streaming media upload in progress.
+///
+/// Object-safe so a `dyn SessionBackend` can hand out a concrete ticket without
+/// exposing its storage types. Dropping the handle discards staged bytes.
+pub trait MediaUploadHandle: Send {
+    /// Append a body chunk, enforcing the size ceiling as it arrives.
+    fn write(&mut self, chunk: &[u8]) -> Result<(), clawseed_api::media::MediaError>;
+
+    /// Validate, deduplicate and publish the upload.
+    fn finish(
+        self: Box<Self>,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError>;
+}
+
 /// A persisted transcript entry. Presentation data is intentionally separate
 /// from `ChatMessage`: it is rendered by clients but never sent back to an LLM.
 #[derive(Debug, Clone)]
@@ -14,6 +28,9 @@ pub struct PersistedMessage {
     pub content: String,
     pub attachments: Vec<ImageAttachment>,
     pub files: Vec<clawseed_api::file_attachment::FileAttachment>,
+    /// Media v2 references carried by the message. Restored verbatim for
+    /// clients and re-expanded into model context only at request time.
+    pub media: Vec<clawseed_api::media::MediaRef>,
     pub presentation: Option<ToolPresentation>,
     pub metrics: Option<clawseed_api::provider::ResponseMetrics>,
     /// UI-only thinking/tool timeline for the completed assistant turn.
@@ -105,6 +122,166 @@ pub trait SessionBackend: Send + Sync + 'static {
         Ok(0)
     }
 
+    // ── media v2 ────────────────────────────────────────────────────
+    // Backends without a blob store keep the defaults below, which report the
+    // capability as unavailable instead of silently accepting bytes.
+
+    /// Begin a streaming upload. The returned handle must be driven to
+    /// `finish` or dropped; dropping discards the staged bytes.
+    fn begin_media_upload(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+    ) -> Result<Box<dyn MediaUploadHandle>, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "Media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Admit an in-memory payload and return its opaque identity.
+    fn admit_media_bytes(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+        _bytes: &[u8],
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Open a media blob for reading, enforcing session ownership.
+    fn open_media(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _media_id: &str,
+    ) -> Result<(std::fs::File, clawseed_api::media::MediaRef), clawseed_api::media::MediaError>
+    {
+        Err(clawseed_api::media::MediaError::NotFound)
+    }
+
+    /// Read media metadata without opening the blob or touching last access.
+    fn media_metadata(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _media_id: &str,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::NotFound)
+    }
+
+    /// List media referenced by a session, newest first.
+    fn list_media(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+    ) -> Result<Vec<clawseed_api::media::MediaRef>, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Drop this session's reference to a media object.
+    fn delete_media_ref(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _media_id: &str,
+    ) -> Result<bool, clawseed_api::media::MediaError> {
+        Ok(false)
+    }
+
+    /// Reclaim unreferenced media blobs: grace period first, then LRU over
+    /// budget. Returns the number of objects removed. Referenced objects are
+    /// never evicted.
+    fn cleanup_media(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+
+    /// Open a cached thumbnail, generating it on first request.
+    fn open_media_thumbnail(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _media_id: &str,
+    ) -> Result<(std::fs::File, String), clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::NotFound)
+    }
+
+    /// Admit bytes produced by a tool, referenced as `tool_result`.
+    fn admit_tool_media_bytes(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _owner_id: &str,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+        _bytes: &[u8],
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Admit a host-local file produced by a tool (e.g. a plugin output).
+    fn admit_tool_media_path(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _owner_id: &str,
+        _path: &std::path::Path,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Snapshot a workspace file into session media (copy or path mode).
+    fn snapshot_workspace_file(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _workspace: &std::path::Path,
+        _path: &std::path::Path,
+        _turn_id: Option<&str>,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
+    /// Open a workspace snapshot (`wm_*`) for reading.
+    fn open_workspace_media(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _wm_id: &str,
+    ) -> Result<(std::fs::File, clawseed_api::media::MediaRef), clawseed_api::media::MediaError>
+    {
+        Err(clawseed_api::media::MediaError::NotFound)
+    }
+
+    /// Read one text page of a document by media id.
+    fn read_media_page(
+        &self,
+        _session_key: &str,
+        _user_id: &str,
+        _media_id: &str,
+        _start: u64,
+        _count: u64,
+    ) -> Result<clawseed_api::media::MediaPage, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::StorageFailed(
+            "media storage is not supported by this session backend".into(),
+        ))
+    }
+
     /// Load all messages for a session.
     fn load(&self, session_key: &str) -> Vec<ChatMessage>;
 
@@ -138,6 +315,7 @@ pub trait SessionBackend: Send + Sync + 'static {
                 content: message.content,
                 attachments: message.attachments,
                 files: message.files,
+                media: message.media,
                 presentation: None,
                 metrics: None,
                 timeline: None,
@@ -164,6 +342,19 @@ pub trait SessionBackend: Send + Sync + 'static {
         _presentation: &ToolPresentation,
     ) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    /// Advance a background media job card inside the last assistant
+    /// presentation (`running` → `done`/`failed`). Returns false when no card
+    /// carries that job id. Media ids are untouched, so ownership is unchanged.
+    fn update_media_job_status(
+        &self,
+        _session_key: &str,
+        _job_id: &str,
+        _status: &str,
+        _error: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
     }
 
     /// Store UI-only response metrics without adding them to model context.

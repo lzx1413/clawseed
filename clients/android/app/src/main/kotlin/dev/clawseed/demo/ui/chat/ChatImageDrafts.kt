@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import dev.clawseed.sdk.core.client.GatewayClient
 import dev.clawseed.sdk.core.model.ImageAttachment
+import dev.clawseed.sdk.core.model.MediaRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -22,6 +23,8 @@ internal data class ImageDraftTarget(val key: String, val sessionId: String, val
 internal data class ChatImageDraft(
     val id: String,
     val attachment: ImageAttachment? = null,
+    /** Media v2 upload result; replaces [attachment] when the gateway advertises media_v2. */
+    val mediaRef: MediaRef? = null,
     val uploading: Boolean = false,
     val preparing: Boolean = false,
     val error: String? = null,

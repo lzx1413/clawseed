@@ -39,6 +39,7 @@ impl Tool for CronAddTool {
         let schedule = args.get("schedule").and_then(|v| v.as_str()).unwrap_or("");
         let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!("Cron job added: {} -> {}", schedule, prompt),
             error: None,

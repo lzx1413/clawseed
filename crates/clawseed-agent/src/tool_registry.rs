@@ -337,6 +337,7 @@ mod tests {
             _ctx: &dyn ToolContext,
         ) -> anyhow::Result<ToolResult> {
             Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: "ok".into(),
                 error: None,

@@ -86,6 +86,7 @@ impl Tool for PdfReadTool {
         // Security: reject path traversal
         if path.contains("../") || path.contains("..\\") || path == ".." {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Path traversal ('..') is not allowed.".into()),
@@ -103,6 +104,7 @@ impl Tool for PdfReadTool {
             Ok(p) => p,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e),
@@ -117,6 +119,7 @@ impl Tool for PdfReadTool {
             Ok(meta) => {
                 if meta.len() > MAX_PDF_BYTES {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!(
@@ -129,6 +132,7 @@ impl Tool for PdfReadTool {
             }
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Failed to read file metadata: {e}")),
@@ -141,6 +145,7 @@ impl Tool for PdfReadTool {
             Ok(b) => b,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Failed to read PDF file: {e}")),
@@ -160,6 +165,7 @@ impl Tool for PdfReadTool {
                 Ok(Ok(t)) => t,
                 Ok(Err(e)) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!("PDF extraction failed: {e}")),
@@ -168,6 +174,7 @@ impl Tool for PdfReadTool {
                 }
                 Err(e) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!("PDF extraction task panicked: {e}")),
@@ -178,6 +185,7 @@ impl Tool for PdfReadTool {
 
             if text.trim().is_empty() {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: true,
                     output: "PDF contains no extractable text (may be image-only or encrypted)"
                         .into(),
@@ -196,6 +204,7 @@ impl Tool for PdfReadTool {
             };
 
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output,
                 error: None,
@@ -208,6 +217,7 @@ impl Tool for PdfReadTool {
             let _ = bytes;
             let _ = max_chars;
             Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(

@@ -207,6 +207,7 @@ pub async fn prepare_messages_for_provider(
 
         let content = compose_multimodal_message(&cleaned_text, &normalized_refs);
         normalized_messages.push(ChatMessage {
+            media: Vec::new(),
             role: message.role.clone(),
             content,
             attachments: message.attachments.clone(),
@@ -261,6 +262,7 @@ fn trim_old_images(messages: &[ChatMessage], max_images: usize) -> Vec<ChatMessa
                     cleaned
                 };
                 ChatMessage {
+                    media: Vec::new(),
                     role: m.role.clone(),
                     content: text,
                     attachments: m.attachments.clone(),
@@ -707,6 +709,7 @@ mod tests {
         // Assistant messages with image markers should not be counted or stripped.
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: "[IMAGE:/tmp/assistant.png]\nAssistant generated".to_string(),
                 attachments: Vec::new(),
@@ -767,6 +770,7 @@ mod tests {
         let messages = vec![
             ChatMessage::user("[IMAGE:/tmp/1.png]\nLook at this".to_string()),
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: "I see a photo.".to_string(),
                 attachments: Vec::new(),
@@ -775,6 +779,7 @@ mod tests {
             },
             ChatMessage::user("[IMAGE:/tmp/2.png]\nWhat about this?".to_string()),
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: "That's a chart.".to_string(),
                 attachments: Vec::new(),

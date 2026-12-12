@@ -53,6 +53,7 @@ impl Agent {
                 .or_else(|| self.memory.accessible_namespaces().into_iter().next())
                 .unwrap_or_else(|| "default".into()),
         )
+        .with_media_admitter(self.media_admitter.clone())
     }
 
     async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {
@@ -123,6 +124,7 @@ impl Agent {
         // Hook: after_tool_call
         if let Some(ref hooks) = self.hook_runner {
             let tool_result_obj = ToolResult {
+                media: Vec::new(),
                 success,
                 output: result.clone(),
                 error: None,
@@ -258,6 +260,7 @@ impl Agent {
         // Hook: after_tool_call
         if let Some(ref hooks) = self.hook_runner {
             let tool_result_obj = ToolResult {
+                media: Vec::new(),
                 success,
                 output: result.clone(),
                 error: None,

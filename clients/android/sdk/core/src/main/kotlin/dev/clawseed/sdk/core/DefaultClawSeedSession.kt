@@ -65,6 +65,11 @@ internal class DefaultClawSeedSession(
                         modelRoutingSupported = event.modelRoutingSupported,
                         fileAttachmentsSupported = event.fileAttachmentsSupported,
                         contextWindowTokens = event.contextWindowTokens,
+                        mediaV2 = event.mediaV2,
+                        mediaUploadStream = event.mediaUploadStream,
+                        mediaRange = event.mediaRange,
+                        mediaVideo = event.mediaVideo,
+                        mediaMaxBytes = event.mediaMaxBytes,
                     )
                 }
                 when (event) {
@@ -95,6 +100,18 @@ internal class DefaultClawSeedSession(
     override fun sendMessage(content: String, debug: Boolean, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>, files: List<dev.clawseed.sdk.core.model.FileAttachment>) {
         check(files.isEmpty() || sessionInfo.value?.fileAttachmentsSupported == true) { "当前 Gateway 不支持文件附件，请升级 Gateway" }
         chatClient.sendMessage(content, debug, attachments, files)
+    }
+
+    override fun sendMessage(
+        content: String,
+        debug: Boolean,
+        attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>,
+        files: List<dev.clawseed.sdk.core.model.FileAttachment>,
+        mediaIds: List<String>,
+    ) {
+        check(files.isEmpty() || sessionInfo.value?.fileAttachmentsSupported == true) { "当前 Gateway 不支持文件附件，请升级 Gateway" }
+        check(mediaIds.isEmpty() || sessionInfo.value?.mediaV2 == true) { "当前 Gateway 不支持媒体引用，请升级 Gateway" }
+        chatClient.sendMessage(content, debug, attachments, files, mediaIds = mediaIds)
     }
 
     override fun selectChatModel(provider: String, model: String) {

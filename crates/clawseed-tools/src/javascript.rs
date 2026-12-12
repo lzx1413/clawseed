@@ -115,6 +115,7 @@ impl Tool for JavaScriptTool {
 
         Ok(match execution {
             Ok(Ok(output)) => ToolResult {
+                media: Vec::new(),
                 success: true,
                 output,
                 error: None,
@@ -281,6 +282,7 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> (String, bool) {
 
 fn failure(error: impl Into<String>) -> ToolResult {
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: String::new(),
         error: Some(truncate_utf8(&error.into(), MAX_ERROR_BYTES).0),

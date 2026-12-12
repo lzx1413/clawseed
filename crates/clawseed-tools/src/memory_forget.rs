@@ -66,6 +66,7 @@ impl Tool for MemoryForgetTool {
             "public" => ("public", PUBLIC_NAMESPACE.into()),
             other => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!(
@@ -88,18 +89,21 @@ impl Tool for MemoryForgetTool {
             .await
         {
             Ok(true) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Forgot {scope_label} memory: {key}"),
                 error: None,
                 presentation: None,
             }),
             Ok(false) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("No {scope_label} memory found with key: {key}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Failed to forget memory: {e}")),

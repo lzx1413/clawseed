@@ -14,6 +14,8 @@ sealed class AccumulatedMessage {
         val content: String,
         val attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(),
         val files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(),
+        /** Media v2 references sent with this message (opaque ids, no paths). */
+        val media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(),
     ) : AccumulatedMessage()
 
     /** Completed assistant message. */

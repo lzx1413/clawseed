@@ -95,6 +95,14 @@ fun MessageBubble(
                 }
             }
             MessageFileList(entry.files)
+            if (entry.media.isNotEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.TopEnd,
+                ) {
+                    MessageMediaV2Strip(entry.media)
+                }
+            }
             if (entry.content.isNotBlank()) UserBubble(entry.content)
         }
         is ChatEntry.AssistantMessage -> AssistantBubble(
@@ -682,6 +690,8 @@ private fun RichContentBlocks(
                 is ContentBlock.Video -> VideoContentCard(block.media, block.title)
                 is ContentBlock.Link -> LinkContentCard(block)
                 is ContentBlock.Profile -> ProfileContentCard(block, onAction)
+                is ContentBlock.Media -> MediaV2Card(block, onReadImage)
+                is ContentBlock.File -> FileV2Card(block)
                 is ContentBlock.Unsupported -> Unit
             }
         }

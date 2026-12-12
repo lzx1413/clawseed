@@ -217,6 +217,7 @@ impl Tool for HttpRequestTool {
             Ok(v) => v,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e.to_string()),
@@ -229,6 +230,7 @@ impl Tool for HttpRequestTool {
             Ok(m) => m,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e.to_string()),
@@ -276,6 +278,7 @@ impl Tool for HttpRequestTool {
                 );
 
                 Ok(ToolResult {
+                    media: Vec::new(),
                     success: status.is_success(),
                     output,
                     error: if status.is_client_error() || status.is_server_error() {
@@ -287,6 +290,7 @@ impl Tool for HttpRequestTool {
                 })
             }
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("HTTP request failed: {e}")),
@@ -337,7 +341,7 @@ fn normalize_domain(raw: &str) -> Option<String> {
     Some(d)
 }
 
-fn extract_host(url: &str) -> anyhow::Result<String> {
+pub(crate) fn extract_host(url: &str) -> anyhow::Result<String> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
@@ -388,7 +392,7 @@ fn host_matches_allowlist(host: &str, allowed_domains: &[String]) -> bool {
     })
 }
 
-fn is_private_or_local_host(host: &str) -> bool {
+pub(crate) fn is_private_or_local_host(host: &str) -> bool {
     // Strip brackets from IPv6 addresses like [::1]
     let bare = host
         .strip_prefix('[')

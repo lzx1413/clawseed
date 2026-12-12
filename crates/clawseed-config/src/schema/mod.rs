@@ -3,12 +3,14 @@
 mod agent;
 mod filesystem;
 mod gateway;
+mod media;
 mod providers;
 mod storage;
 
 pub use agent::*;
 pub use filesystem::*;
 pub use gateway::*;
+pub use media::*;
 pub use providers::*;
 pub use storage::*;
 
@@ -269,6 +271,10 @@ pub struct Config {
     /// Filesystem access policy for tool execution (external storage roots).
     #[serde(default)]
     pub filesystem: FilesystemConfig,
+
+    /// Content-addressed media store limits and location.
+    #[serde(default)]
+    pub media: MediaConfig,
 }
 
 /// Secrets / encryption configuration.
@@ -980,6 +986,7 @@ impl Default for Config {
             skills: SkillsConfig::default(),
             plugins: PluginsConfig::default(),
             filesystem: FilesystemConfig::default(),
+            media: MediaConfig::default(),
         }
     }
 }
@@ -1206,6 +1213,16 @@ encrypt = true
         }
         if let Ok(v) = std::env::var("CLAWSEED_FS_PHONE_ACCESS") {
             self.filesystem.phone_access = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("CLAWSEED_MEDIA_BLOB_DIR")
+            && !v.trim().is_empty()
+        {
+            self.media.blob_dir = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("CLAWSEED_MEDIA_MAX_TOTAL_BYTES")
+            && let Ok(bytes) = v.parse::<u64>()
+        {
+            self.media.max_total_bytes = bytes;
         }
         self
     }

@@ -67,6 +67,7 @@ internal fun ChatAttachmentSheet(
     onPickFiles: (() -> Unit)?,
     onTakePhoto: (() -> Unit)?,
     onSelectRecent: ((List<Uri>) -> Unit)?,
+    onOpenAlbum: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -193,7 +194,8 @@ internal fun ChatAttachmentSheet(
             val showCamera = canPickImages && imageSlots > 0 && onTakePhoto != null
             val showGallery = canPickImages && imageSlots > 0 && onPickImages != null
             val showFile = canPickFiles && onPickFiles != null
-            if (showCamera || showGallery || showFile) {
+            val showAlbum = onOpenAlbum != null
+            if (showCamera || showGallery || showFile || showAlbum) {
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                     val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.3f
                     val actions: @Composable (Modifier) -> Unit = { actionModifier ->
@@ -216,6 +218,13 @@ internal fun ChatAttachmentSheet(
                                 label = stringResource(R.string.chat_choose_file), icon = AttachmentIcon,
                                 enabled = true,
                                 onClick = { launch(onPickFiles) }, modifier = actionModifier, stacked = stacked,
+                            )
+                        }
+                        if (showAlbum) {
+                            AttachmentAction(
+                                label = stringResource(R.string.media_album), icon = GalleryIcon,
+                                enabled = true,
+                                onClick = { launch(onOpenAlbum) }, modifier = actionModifier, stacked = stacked,
                             )
                         }
                     }

@@ -52,6 +52,7 @@ impl Tool for FileReadTool {
             Ok(c) => c,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e),
@@ -63,6 +64,7 @@ impl Tool for FileReadTool {
         let metadata = std::fs::metadata(&canonical)?;
         if metadata.len() > MAX_FILE_SIZE_BYTES {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -76,6 +78,7 @@ impl Tool for FileReadTool {
 
         let content = std::fs::read_to_string(&canonical)?;
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: content,
             error: None,

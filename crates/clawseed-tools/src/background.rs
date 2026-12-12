@@ -480,6 +480,7 @@ async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
 
 fn success_json(snapshot: &BackgroundJobSnapshot) -> anyhow::Result<ToolResult> {
     Ok(ToolResult {
+        media: Vec::new(),
         success: true,
         output: serde_json::to_string(snapshot)?,
         error: None,
@@ -489,6 +490,7 @@ fn success_json(snapshot: &BackgroundJobSnapshot) -> anyhow::Result<ToolResult> 
 
 fn failure(code: &str) -> ToolResult {
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: String::new(),
         error: Some(code.to_string()),
@@ -575,6 +577,7 @@ impl Tool for BackgroundStatusTool {
     async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         if args.get("job_id").is_none() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: self.manager.summary().to_string(),
                 error: None,

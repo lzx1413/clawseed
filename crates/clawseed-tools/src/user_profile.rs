@@ -24,6 +24,7 @@ fn authenticated_user_id(ctx: &dyn ToolContext) -> anyhow::Result<&str> {
 fn success(output: String, presentation: ToolPresentation) -> anyhow::Result<ToolResult> {
     presentation.validate()?;
     Ok(ToolResult {
+        media: Vec::new(),
         success: true,
         output,
         error: None,
@@ -147,6 +148,7 @@ impl Tool for UserProfileSearchTool {
             )
         };
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,
@@ -368,6 +370,7 @@ impl Tool for UserProfileApplyPlanTool {
         // Profile inference is a background state update. Keep its result out
         // of the conversation transcript while retaining a concise tool log.
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!(
                 "Profile updated. Profile version {}. Affected {} item(s); skipped {}. Operation {}.",
@@ -426,6 +429,7 @@ impl Tool for UserProfileDeleteTool {
         }
         let profile = self.store.load(user_id).await?;
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!(
                 "Deleted profile item {}. Profile version {}.",

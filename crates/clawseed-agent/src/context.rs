@@ -14,11 +14,24 @@ pub struct AgentToolContext {
     user_context: Option<clawseed_api::user_profile::UserContext>,
     turn_id: Option<String>,
     tool_call_id: Option<String>,
+    media_admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
 }
 
 impl AgentToolContext {
     pub(crate) fn with_knowledge_namespace(mut self, namespace: String) -> Self {
         self.knowledge_namespace = namespace;
+        self
+    }
+
+    /// Bind the session's media admission for this tool run.
+    ///
+    /// Public so the gateway (and its integration tests) can inject a
+    /// session-bound admitter when constructing a context directly.
+    pub fn with_media_admitter(
+        mut self,
+        admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
+    ) -> Self {
+        self.media_admitter = admitter;
         self
     }
 
@@ -57,6 +70,7 @@ impl AgentToolContext {
             user_context,
             turn_id,
             tool_call_id,
+            media_admitter: None,
         }
     }
 }
@@ -100,6 +114,10 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
 
     fn image_attachments(&self) -> &[clawseed_api::provider::ImageAttachment] {
         &self.image_attachments
+    }
+
+    fn media_admitter(&self) -> Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>> {
+        self.media_admitter.clone()
     }
 }
 

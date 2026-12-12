@@ -25,6 +25,12 @@ data class SessionInfo(
     val modelRoutingSupported: Boolean = false,
     /** Provider context window used by compaction and context-pressure UI. */
     val contextWindowTokens: Int? = null,
+    /** Media v2 capabilities echoed by the gateway; false on older gateways. */
+    val mediaV2: Boolean = false,
+    val mediaUploadStream: Boolean = false,
+    val mediaRange: Boolean = false,
+    val mediaVideo: Boolean = false,
+    val mediaMaxBytes: MediaMaxBytes? = null,
 )
 
 /** Summary information returned by the gateway session list API. */
@@ -74,6 +80,8 @@ data class SessionMessage(
     val success: Boolean? = null,
     val attachments: List<ImageAttachment> = emptyList(),
         val files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(),
+    /** Media v2 references carried by a user message; bytes are fetched by id. */
+    val media: List<MediaRef> = emptyList(),
 )
 
 internal fun parseIsoToEpochMillis(iso: String): Long {

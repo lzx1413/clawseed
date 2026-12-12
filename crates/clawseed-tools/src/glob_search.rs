@@ -109,6 +109,7 @@ impl Tool for GlobSearchTool {
         // Security: reject path traversal
         if pattern.contains("../") || pattern.contains("..\\") || pattern == ".." {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Path traversal ('..') is not allowed in glob patterns.".into()),
@@ -130,6 +131,7 @@ impl Tool for GlobSearchTool {
                 Ok(p) => p,
                 Err(e) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(e),
@@ -152,6 +154,7 @@ impl Tool for GlobSearchTool {
             Ok(paths) => paths,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Invalid glob pattern: {e}")),
@@ -221,6 +224,7 @@ impl Tool for GlobSearchTool {
         };
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,

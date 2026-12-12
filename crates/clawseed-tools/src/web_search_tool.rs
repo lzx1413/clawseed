@@ -973,6 +973,7 @@ impl Tool for WebSearchTool {
         let presentation = result.into_presentation(query);
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,

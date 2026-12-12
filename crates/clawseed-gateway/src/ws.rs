@@ -25,7 +25,7 @@
 //! {"type":"connect","session_id":"...","device_name":"...","capabilities":[...]}
 //! {"type":"message","content":"Hello"}
 //! {"type":"register_tools","tools":[{"name":"...","description":"...","parameters":{...}},...]}
-//! {"type":"tool_result","id":"...","output":"...","success":true,"presentation":{...},"assets":[{"path":"outputs/result.png","mime_type":"image/png","content_base64":"..."}]} ← Android bridge
+//! {"type":"tool_result","id":"...","output":"...","success":true,"presentation":{...},"assets":[{"path":"outputs/result.png","media_id":"med_..."}]} ← Android bridge (protocol v2: upload first, then reference by id)
 //! {"type":"tool_result","id":"...","output":"...","success":false,"error":"..."}← Android bridge
 //! {"type":"tool_error","id":"...","error":"Permission denied"}                   ← Android bridge
 //! {"type":"ask_user_response","request_id":"...","turn_id":"...","tool_call_id":"...","status":"accepted","answer":...}
@@ -451,6 +451,17 @@ async fn handle_socket(
     // File/shell tools operate in the session workspace; internal state
     // (memory, skills, SOUL.md) stays in the anchor workspace.
     agent.set_tool_workspace_dir(session_workspace.cwd.clone());
+    // Tools admit generated media through the session-scoped store.
+    if let Some(backend) = state.session_backend.clone() {
+        agent.set_media_admitter(std::sync::Arc::new(
+            crate::media::SessionMediaAdmitter::new(
+                backend,
+                session_key.clone(),
+                crate::LOCAL_OWNER_USER_ID.to_string(),
+                session_workspace.cwd.clone(),
+            ),
+        ));
+    }
 
     // ── Remote tool registry for Android integration PoC (Phase 2) ────────────────
     // Creates an mpsc channel for RemoteTool to send execution requests.
@@ -544,6 +555,21 @@ async fn handle_socket(
     }
     if let Some(ref title) = session_workspace.title {
         session_start["workspace_title"] = serde_json::Value::String(title.clone());
+    }
+    // media v2 capabilities: clients render media by opaque id and stream
+    // uploads instead of embedding bytes or server-local paths.
+    let media_v2 = state.session_backend.is_some();
+    session_start["media_v2"] = serde_json::json!(media_v2);
+    session_start["media_upload_stream"] = serde_json::json!(media_v2);
+    session_start["media_range"] = serde_json::json!(media_v2);
+    session_start["media_video"] = serde_json::json!(media_v2);
+    if media_v2 {
+        let media = state.config.lock().media.clone();
+        session_start["media_max_bytes"] = serde_json::json!({
+            "image": media.max_image_bytes,
+            "file": media.max_file_bytes,
+            "video": media.max_video_bytes,
+        });
     }
     let _ = sender
         .send(Message::Text(session_start.to_string().into()))
@@ -645,6 +671,7 @@ async fn handle_socket(
                 if !content.is_empty()
                     || !user_message.attachments.is_empty()
                     || !user_message.files.is_empty()
+                    || !user_message.media.is_empty()
                 {
                     let debug = parsed["debug"].as_bool().unwrap_or(false);
                     // Inject remote tools into agent before processing
@@ -671,6 +698,7 @@ async fn handle_socket(
                         &content,
                         user_message.attachments.clone(),
                         user_message.files.clone(),
+                        user_message.media.clone(),
                         &session_key,
                         debug,
                         parsed["run_id"].as_str().map(str::to_owned),
@@ -874,6 +902,7 @@ async fn handle_socket(
                     }
                     let attachments = agent.last_user_attachments();
                     let files = agent.last_user_files();
+                    let media = agent.last_user_media();
                     let user_content = agent.remove_last_assistant_turn();
                     let Some(content) = user_content else {
                         let err = serde_json::json!({
@@ -916,6 +945,7 @@ async fn handle_socket(
                     let mut user_message = clawseed_api::provider::ChatMessage::user(&content);
                     user_message.attachments = attachments;
                     user_message.files = files;
+                    user_message.media = media;
 
                     process_chat_message(
                         &state,
@@ -928,6 +958,7 @@ async fn handle_socket(
                         &content,
                         user_message.attachments.clone(),
                         user_message.files.clone(),
+                        user_message.media.clone(),
                         &session_key,
                         parsed["debug"].as_bool().unwrap_or(false),
                         None,
@@ -958,7 +989,11 @@ async fn handle_socket(
                 };
                 let content = user_message.content.clone();
                 let debug = parsed["debug"].as_bool().unwrap_or(false);
-                if content.is_empty() && user_message.attachments.is_empty() && user_message.files.is_empty() {
+                if content.is_empty()
+                    && user_message.attachments.is_empty()
+                    && user_message.files.is_empty()
+                    && user_message.media.is_empty()
+                {
                     let err = serde_json::json!({
                         "type": "error",
                         "message": "Message content cannot be empty",
@@ -1007,7 +1042,8 @@ async fn handle_socket(
                     broadcast_rx.clone(),
                     &content,
                     user_message.attachments.clone(),
-                        user_message.files.clone(),
+                    user_message.files.clone(),
+                    user_message.media.clone(),
                     &session_key,
                     debug,
                     parsed["run_id"].as_str().map(str::to_owned),
@@ -1102,6 +1138,23 @@ fn parse_remote_assets(parsed: &serde_json::Value) -> Vec<RemoteToolAsset> {
         .get("assets")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .unwrap_or_default()
+}
+
+/// Merge every presentation produced in one turn into a single card set.
+///
+/// v2 wins when any tool emitted media/file blocks, because those blocks are
+/// only valid under the v2 schema. The result is validated again by the backend
+/// before it is persisted.
+fn merge_turn_presentations(presentations: &[ToolPresentation]) -> ToolPresentation {
+    let blocks = presentations
+        .iter()
+        .flat_map(|presentation| presentation.blocks.clone())
+        .collect();
+    if presentations.iter().any(ToolPresentation::is_v2) {
+        ToolPresentation::new_v2(blocks)
+    } else {
+        ToolPresentation::new(blocks)
+    }
 }
 
 /// Process a `tool_result` or `tool_error` message from the WebSocket client.
@@ -1214,6 +1267,7 @@ async fn process_chat_message(
     content: &str,
     attachments: Vec<clawseed_api::provider::ImageAttachment>,
     files: Vec<clawseed_api::file_attachment::FileAttachment>,
+    media: Vec<clawseed_api::media::MediaRef>,
     session_key: &str,
     debug: bool,
     run_id: Option<String>,
@@ -1238,6 +1292,7 @@ async fn process_chat_message(
         .collect::<Vec<_>>();
     let mut new_message = clawseed_api::provider::ChatMessage::user(content);
     new_message.attachments = attachments.clone();
+    new_message.media = media.clone();
     image_history.push(new_message);
     let (_, omitted_ids) = clawseed_providers::multimodal::budget_image_attachments(&image_history);
     let image_context = serde_json::json!({"type":"image_context", "omitted_ids":omitted_ids});
@@ -1292,6 +1347,7 @@ async fn process_chat_message(
                 &content_owned,
                 attachments,
                 files,
+                media,
                 event_tx,
                 Some(cancel_token.clone()),
                 debug,
@@ -1593,11 +1649,7 @@ async fn process_chat_message(
                     tracing::warn!(%error, "failed to persist response metrics");
                 }
                 if !turn_presentations.is_empty() {
-                    let blocks = turn_presentations
-                        .iter()
-                        .flat_map(|presentation| presentation.blocks.clone())
-                        .collect();
-                    let presentation = clawseed_api::tool::ToolPresentation::new(blocks);
+                    let presentation = merge_turn_presentations(&turn_presentations);
                     if let Err(error) =
                         backend.set_last_assistant_presentation(session_key, &presentation)
                     {
@@ -1920,6 +1972,45 @@ mod mid_turn_tests {
     }
 
     #[test]
+    fn merging_turn_presentations_keeps_v2_when_any_tool_used_media_blocks() {
+        use clawseed_api::tool::{ContentBlock, PresentationMediaItem};
+        let v1 = ToolPresentation::new(vec![ContentBlock::Markdown {
+            text: "before".into(),
+        }]);
+        let v2 = ToolPresentation::new_v2(vec![ContentBlock::Media {
+            kind: clawseed_api::media::MediaKind::Image,
+            status: Some("done".into()),
+            job_id: None,
+            items: vec![PresentationMediaItem {
+                media_id: Some("med_1".into()),
+                poster_media_id: Some("med_2".into()),
+                ..Default::default()
+            }],
+            prompt: None,
+            revised_prompt: None,
+            error: None,
+        }]);
+        let merged = merge_turn_presentations(&[v1, v2]);
+        assert!(merged.is_v2());
+        assert_eq!(merged.blocks.len(), 2);
+        assert_eq!(merged.media_ids(), vec!["med_1", "med_2"]);
+        merged.validate().unwrap();
+    }
+
+    #[test]
+    fn merging_only_v1_presentations_stays_v1() {
+        use clawseed_api::tool::ContentBlock;
+        let text = |value: &str| {
+            ToolPresentation::new(vec![ContentBlock::Markdown { text: value.into() }])
+        };
+        let merged = merge_turn_presentations(&[text("a"), text("b")]);
+        assert_eq!(merged.version, ToolPresentation::VERSION);
+        assert_eq!(merged.blocks.len(), 2);
+        assert!(merged.media_ids().is_empty());
+        merged.validate().unwrap();
+    }
+
+    #[test]
     fn parse_tool_result_collects_remote_media_assets() {
         let parsed = serde_json::json!({
             "type": "tool_result",
@@ -1927,14 +2018,13 @@ mod mid_turn_tests {
             "output": "image ready",
             "assets": [{
                 "path": "outputs/result.png",
-                "mime_type": "image/png",
-                "content_base64": "iVBORw0KGgo="
+                "media_id": "med_abc123"
             }]
         });
         let (_, result, _) = parse_mid_turn_message(&parsed).unwrap();
         assert_eq!(result.assets.len(), 1);
         assert_eq!(result.assets[0].path, "outputs/result.png");
-        assert_eq!(result.assets[0].mime_type.as_deref(), Some("image/png"));
+        assert_eq!(result.assets[0].media_id, "med_abc123");
     }
 
     #[test]
@@ -2030,6 +2120,145 @@ mod mid_turn_tests {
         let (_call_id, result, _ack) = parse_mid_turn_message(&parsed).unwrap();
         assert!(result.success);
     }
+
+    #[test]
+    fn parse_media_ids_accepts_only_opaque_ids() {
+        assert!(parse_media_ids(None).unwrap().is_empty());
+        assert!(
+            parse_media_ids(Some(&serde_json::json!([])))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            parse_media_ids(Some(&serde_json::json!(["med_a", "wm_b"]))).unwrap(),
+            vec!["med_a".to_string(), "wm_b".to_string()]
+        );
+        for bad in [
+            serde_json::json!("med_a"),
+            serde_json::json!([1]),
+            serde_json::json!(["att_a"]),
+            serde_json::json!(["../../etc/passwd"]),
+            serde_json::json!(["med_a", "med_a"]),
+        ] {
+            assert!(parse_media_ids(Some(&bad)).is_err(), "{bad}");
+        }
+        let too_many = serde_json::json!(
+            (0..=clawseed_api::media::MAX_MESSAGE_MEDIA)
+                .map(|index| format!("med_{index}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(parse_media_ids(Some(&too_many)).is_err());
+    }
+
+    fn media_ref(
+        id: &str,
+        kind: clawseed_api::media::MediaKind,
+        offloaded: bool,
+    ) -> clawseed_api::media::MediaRef {
+        clawseed_api::media::MediaRef {
+            media_id: id.to_string(),
+            kind,
+            mime: "image/png".to_string(),
+            bytes: 10,
+            width: Some(4),
+            height: Some(4),
+            duration_ms: None,
+            name: format!("{id}.png"),
+            sha256: "0".repeat(64),
+            offloaded,
+        }
+    }
+
+    #[test]
+    fn vision_media_ids_materialises_only_live_images() {
+        use clawseed_api::media::MediaKind;
+        let media = vec![
+            media_ref("med_img", MediaKind::Image, false),
+            media_ref("med_off", MediaKind::Image, true),
+            media_ref("med_doc", MediaKind::Document, false),
+            media_ref("med_vid", MediaKind::Video, false),
+            media_ref("med_aud", MediaKind::Audio, false),
+            media_ref("wm_img", MediaKind::Image, false),
+        ];
+        // A vision model receives live images as pixels, in client order.
+        assert_eq!(
+            vision_media_ids(&media, &[], true),
+            vec!["med_img".to_string(), "wm_img".to_string()]
+        );
+        // A text-only model keeps metadata instead of failing the turn.
+        assert!(vision_media_ids(&media, &[], false).is_empty());
+        // An id already carried by the legacy channel is not resolved twice.
+        assert_eq!(
+            vision_media_ids(&media, &["med_img".to_string()], true),
+            vec!["wm_img".to_string()]
+        );
+        // Repeated ids collapse to one image input.
+        let mut doubled = media.clone();
+        doubled.push(media_ref("med_img", MediaKind::Image, false));
+        assert_eq!(vision_media_ids(&doubled, &[], true).len(), 2);
+    }
+}
+
+/// Parse the media v2 reference list of a user message.
+///
+/// Only opaque ids are accepted (`med_*` store objects, `wm_*` workspace
+/// snapshots); duplicates and oversized lists are rejected before any lookup.
+fn parse_media_ids(value: Option<&serde_json::Value>) -> anyhow::Result<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("media_ids must be an array"))?;
+    anyhow::ensure!(
+        items.len() <= clawseed_api::media::MAX_MESSAGE_MEDIA,
+        "At most {} media items may be attached to a message",
+        clawseed_api::media::MAX_MESSAGE_MEDIA
+    );
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Media ID must be a string"))?;
+        anyhow::ensure!(
+            id.starts_with("med_") || id.starts_with("wm_"),
+            "Unsupported media ID"
+        );
+        anyhow::ensure!(
+            !ids.iter().any(|existing| existing == id),
+            "Duplicate media ID"
+        );
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
+/// Pick the media v2 refs that must be materialised as image input.
+///
+/// Only live (non-offloaded) images qualify, a text-only model keeps metadata
+/// instead of failing the turn, and an id already carried by the legacy
+/// attachment channel is not resolved twice.
+fn vision_media_ids(
+    media: &[clawseed_api::media::MediaRef],
+    legacy_ids: &[String],
+    supports_images: bool,
+) -> Vec<String> {
+    if !supports_images {
+        return Vec::new();
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for item in media {
+        if !item.kind.is_model_input() || item.offloaded {
+            continue;
+        }
+        if legacy_ids.iter().any(|existing| existing == &item.media_id)
+            || ids.iter().any(|existing| existing == &item.media_id)
+        {
+            continue;
+        }
+        ids.push(item.media_id.clone());
+    }
+    ids
 }
 
 /// Client IDs are resolved against durable server metadata; supplied paths and
@@ -2074,14 +2303,63 @@ fn resolve_image_message(
             ids.push(id.to_string());
         }
     }
-    agent.validate_image_model(!ids.is_empty())?;
-    if !ids.is_empty() {
+    // Media v2 refs carry metadata for the model and bytes-by-id for clients.
+    let media_ids = parse_media_ids(parsed.get("media_ids"))?;
+    if !media_ids.is_empty() {
+        let backend = state
+            .session_backend
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Media references require session persistence"))?;
+        for id in &media_ids {
+            let media = backend
+                .media_metadata(session_key, crate::LOCAL_OWNER_USER_ID, id)
+                .map_err(|error| anyhow::anyhow!("{}: {error}", error.code()))?;
+            message.media.push(media);
+        }
+    }
+    // Images must reach a vision model as pixels no matter which channel the
+    // client used; documents stay text-readable through `media_read`.
+    let mut vision_ids = ids.clone();
+    vision_ids.extend(vision_media_ids(
+        &message.media,
+        &ids,
+        agent.supports_image_input(),
+    ));
+    anyhow::ensure!(
+        vision_ids.len() <= crate::session_attachments::MAX_MESSAGE_IMAGES,
+        "At most 4 images may be attached to a message"
+    );
+    agent.validate_image_model(!vision_ids.is_empty())?;
+    if !vision_ids.is_empty() {
         let backend = state
             .session_backend
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Image attachments require session persistence"))?;
         message.attachments =
-            backend.resolve_images(session_key, crate::LOCAL_OWNER_USER_ID, &ids)?;
+            backend.resolve_images(session_key, crate::LOCAL_OWNER_USER_ID, &vision_ids)?;
     }
+    // One budget covers legacy attachments and media v2 refs; an id present in
+    // both channels is counted once.
+    let attached: std::collections::HashSet<&str> = message
+        .attachments
+        .iter()
+        .map(|image| image.id.as_str())
+        .collect();
+    let total_bytes = message
+        .attachments
+        .iter()
+        .map(|image| image.size_bytes)
+        .sum::<u64>()
+        + message
+            .media
+            .iter()
+            .filter(|media| !attached.contains(media.media_id.as_str()))
+            .map(|media| media.bytes)
+            .sum::<u64>();
+    let limit = state.config.lock().media.max_message_bytes;
+    anyhow::ensure!(
+        total_bytes <= limit,
+        "MEDIA_TOO_LARGE: message media exceeds {limit} bytes"
+    );
     Ok(message)
 }

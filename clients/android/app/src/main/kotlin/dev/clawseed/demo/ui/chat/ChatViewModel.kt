@@ -149,15 +149,15 @@ internal data class SessionSlot(
 
     fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
-    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList()): Boolean {
-        if ((content.isBlank() && attachments.isEmpty() && files.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
+    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(), media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()): Boolean {
+        if ((content.isBlank() && attachments.isEmpty() && files.isEmpty() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
         if (expectedSessionId != null && session.sessionInfo.value?.sessionId != expectedSessionId) return false
-        accumulator.addUserMessage(content, attachments, files)
+        accumulator.addUserMessage(content, attachments, files, media)
         // Mark the turn before writing to the WebSocket. If the Activity goes to
         // the background immediately after sendMessage(), the foreground service
         // must already know that it has work to keep alive.
         onGenerationStateChanged(true)
-        return runCatching { session.sendMessage(content, debug, attachments, files) }
+        return runCatching { session.sendMessage(content, debug, attachments, files, media.map { it.mediaId }) }
             .onFailure {
                 onGenerationStateChanged(false)
                 accumulator.failTurn(it.message ?: "Failed to send message")
@@ -215,6 +215,7 @@ internal data class SessionSlot(
                         content = if (stripEnrichment) stripEnrichmentPrefixes(msg.content) else msg.content,
                         attachments = msg.attachments,
                         files = msg.files,
+                        media = msg.media,
                     ))
                 }
                 is dev.clawseed.sdk.android.AccumulatedMessage.Assistant -> {
@@ -553,6 +554,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                     content = stripEnrichmentPrefixes(msg.content.orEmpty()),
                     attachments = msg.attachments,
                     files = msg.files,
+                    media = msg.media,
                 )
                 "assistant" -> {
                     val persistedTimeline = msg.timeline
@@ -682,7 +684,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     if (item.image) {
                         val existing = imageDrafts.value[target.key].orEmpty().find { it.id == item.id }
                         if (existing != null) {
-                            if (existing.attachment == null) staged += existing
+                            if (existing.attachment == null && existing.mediaRef == null) staged += existing
                         } else {
                             check(imageDrafts.value[target.key].orEmpty().size < 4) { "每条消息最多 4 张图片" }
                             val draft = imageDraftStore.stageImage(uri, item.id)
@@ -792,9 +794,24 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 prepared = imageDraftStore.prepareImage(image)
             }
             imageDraftStore.replace(target.key, prepared.copy(preparing = false, uploading = true, error = null))
-            val bytes = withContext(Dispatchers.IO) { imageDraftStore.file(image.id).readBytes() }
-            val attachment = target.gateway.uploadImage(target.sessionId, bytes).getOrThrow()
-            imageDraftStore.replace(target.key, prepared.copy(attachment = attachment, preparing = false, uploading = false, error = null))
+            val file = withContext(Dispatchers.IO) { imageDraftStore.file(image.id) }
+            val info = currentSlot?.session?.sessionInfo?.value
+            if (info?.mediaV2 == true) {
+                // Stream the prepared bytes so a large image never sits in memory twice.
+                val mime = if (file.extension == "jpg") "image/jpeg" else "image/png"
+                val limit = info.mediaMaxBytes?.limitFor(dev.clawseed.sdk.core.model.MediaKinds.IMAGE)
+                    ?: (5L * 1024 * 1024)
+                val ref = withContext(Dispatchers.IO) {
+                    file.inputStream().use { input ->
+                        target.gateway.uploadMediaStream(target.sessionId, input, file.name, mime, limit).getOrThrow()
+                    }
+                }
+                imageDraftStore.replace(target.key, prepared.copy(mediaRef = ref, preparing = false, uploading = false, error = null))
+            } else {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                val attachment = target.gateway.uploadImage(target.sessionId, bytes).getOrThrow()
+                imageDraftStore.replace(target.key, prepared.copy(attachment = attachment, preparing = false, uploading = false, error = null))
+            }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             imageDraftStore.replace(target.key, prepared.copy(preparing = false, uploading = false, error = error.message ?: "图片处理或上传失败"))
@@ -808,7 +825,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         val fileDrafts = fileDrafts.value[target.key].orEmpty().filter { !it.sent && !it.awaitingReply }
         if (images.isEmpty() && fileDrafts.isEmpty()) return sendMessage(content, target.sessionId)
         if (fileDrafts.any { it.status != "ready" }) return false
-        if (images.any { it.preparing || it.uploading || it.attachment == null || it.error != null }) return false
+        if (images.any { it.preparing || it.uploading || (it.attachment == null && it.mediaRef == null) || it.error != null }) return false
         if (!imageOperations.add(target.key)) return false
         viewModelScope.launch {
             try {
@@ -832,7 +849,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                             getApplication<Application>().getString(R.string.chat_connection_interrupted),
                         )
                     }
-                    if (!slot.sendMessage(content, debugEnabled, target.sessionId, images.mapNotNull { it.attachment }, files)) {
+                    if (!slot.sendMessage(content, debugEnabled, target.sessionId, images.mapNotNull { it.attachment }, files, images.mapNotNull { it.mediaRef })) {
                         response.cancel()
                         disconnected.cancel()
                         fileStore.finish(target.key, files.map { it.id }.toSet(), false)
@@ -878,6 +895,16 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         if (id == null || session.sessionInfo.value?.sessionId != id) return null
         return session.gateway
     }
+
+    /** The live session handle for the media album, guarded like [mediaGateway]. */
+    internal fun mediaSession(id: String?): dev.clawseed.sdk.core.ClawSeedSession? {
+        val session = currentSlot?.session ?: return null
+        if (id == null || session.sessionInfo.value?.sessionId != id) return null
+        return session
+    }
+
+    /** Whether the active session's gateway advertised media v2 at session start. */
+    internal fun mediaV2Enabled(id: String?): Boolean = mediaSession(id)?.sessionInfo?.value?.mediaV2 == true
 
     private val attachmentImageCache = AttachmentImageCache()
 

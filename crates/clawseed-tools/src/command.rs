@@ -83,6 +83,7 @@ pub(crate) fn command_schema(max_timeout_secs: u64) -> Value {
 
 pub(crate) fn failure(message: impl Into<String>) -> ToolResult {
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: String::new(),
         error: Some(message.into()),
@@ -142,6 +143,7 @@ pub(crate) async fn execute_sync(
         CommandTermination::Exited => None,
     };
     Ok(ToolResult {
+        media: Vec::new(),
         success: error.is_none(),
         output: result.stdout,
         error,

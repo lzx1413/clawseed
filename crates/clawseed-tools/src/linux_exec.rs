@@ -41,6 +41,26 @@ pub(crate) struct LinuxPluginGuard {
     _permit: tokio::sync::OwnedSemaphorePermit,
     _lease: Option<usage::Lease>,
     _task_tmp: tempfile::TempDir,
+    out_dir: PathBuf,
+    workspace_mount: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl LinuxPluginGuard {
+    /// Host directory mounted at `/out`, independent of workspace permissions.
+    /// Per-call output directories are created beneath it by the plugin host.
+    pub(crate) fn out_dir(&self) -> &Path {
+        &self.out_dir
+    }
+
+    /// Host directory actually mounted at `/workspace`, or `None` when the
+    /// plugin has no workspace access.
+    ///
+    /// For `workspace=read` this is a snapshot copy, not the live project, so
+    /// callers must use it rather than assuming the agent's cwd.
+    pub(crate) fn workspace_mount(&self) -> Option<&Path> {
+        self.workspace_mount.as_deref()
+    }
 }
 
 pub(crate) struct LinuxPluginPermissions<'a> {
@@ -57,10 +77,11 @@ fn apply_extra_mounts(
     cmd: &mut tokio::process::Command,
     mounts: &[clawseed_api::tool_context::LinuxMount],
 ) {
-    const RESERVED: [&str; 7] = [
+    const RESERVED: [&str; 8] = [
         "/workspace",
         "/tmp",
         "/plugin",
+        "/out",
         "/dev",
         "/proc",
         "/system",
@@ -120,6 +141,10 @@ pub(crate) async fn spawn_linux_plugin(
         .tempdir_in(&task_dir)?;
     let proot_tmp = task_tmp.path().join("proot-tmp");
     std::fs::create_dir(&proot_tmp)?;
+    // `/out` is always writable by the plugin, even with `workspace=none`, so
+    // generated media never lands in a read-only snapshot the host cannot find.
+    let out_dir = task_tmp.path().join("out");
+    std::fs::create_dir(&out_dir)?;
     let workspace_mount = if permissions.workspace == "read" {
         let snapshot = task_tmp.path().join("workspace");
         copy_workspace_snapshot(workspace, &snapshot)?;
@@ -156,6 +181,8 @@ pub(crate) async fn spawn_linux_plugin(
         .arg(format!("{}:/plugin", plugin_root.display()))
         .args(["-b"])
         .arg(format!("{}:/tmp", task_tmp.path().display()))
+        .args(["-b"])
+        .arg(format!("{}:/out", out_dir.display()))
         .args(if backend == RuntimeBackend::Tawcroot {
             vec![
                 "-b".to_string(),
@@ -351,6 +378,8 @@ pub(crate) async fn spawn_linux_plugin(
             _permit: permit,
             _lease: lease,
             _task_tmp: task_tmp,
+            out_dir,
+            workspace_mount: (permissions.workspace != "none").then_some(workspace_mount),
         },
     ))
 }
@@ -928,12 +957,14 @@ impl Tool for RuntimeStatusTool {
     async fn execute(&self, _args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         match RuntimeLayout::load(self.runtime_dir.clone()) {
             Ok(layout) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: layout.status(),
                 error: None,
                 presentation: None,
             }),
             Err(error) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: "not_ready".to_string(),
                 error: Some(error),

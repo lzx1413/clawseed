@@ -81,6 +81,7 @@ impl Tool for SkillCreateTool {
 
         if name.is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: "Skill name is required.".into(),
                 error: Some("missing name".into()),
@@ -91,6 +92,7 @@ impl Tool for SkillCreateTool {
         // Validate name: no path traversal, no slashes, no spaces
         if name.contains('/') || name.contains('\\') || name.contains("..") || name.contains(' ') {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: format!(
                     "Invalid skill name '{}'. Use lowercase letters, digits, and hyphens only.",
@@ -103,6 +105,7 @@ impl Tool for SkillCreateTool {
 
         if description.is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: "Skill description is required.".into(),
                 error: Some("missing description".into()),
@@ -112,6 +115,7 @@ impl Tool for SkillCreateTool {
 
         if content.is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: "Skill content (SKILL.md body) is required.".into(),
                 error: Some("missing content".into()),
@@ -186,6 +190,7 @@ impl Tool for SkillCreateTool {
         }
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,

@@ -131,6 +131,9 @@ pub struct Agent {
     user_context: Option<UserContext>,
     active_turn_id: Option<String>,
     current_turn_attachments: Vec<clawseed_api::provider::ImageAttachment>,
+    /// Session-bound media admission injected by the gateway, if persistence
+    /// is available. Tools reach it through the ToolContext.
+    media_admitter: Option<Arc<dyn clawseed_api::media::MediaAdmitter>>,
     user_profile_version: Option<u64>,
     user_profile_items: Vec<ProfileItem>,
     max_profile_prompt_items: usize,
@@ -579,6 +582,7 @@ impl AgentBuilder {
             user_context: self.user_context,
             active_turn_id: None,
             current_turn_attachments: Vec::new(),
+            media_admitter: None,
             user_profile_version: None,
             user_profile_items: Vec::new(),
             max_profile_prompt_items: self.max_profile_prompt_items.unwrap_or(20),
@@ -613,6 +617,13 @@ impl Agent {
     /// (memory, skills, SOUL.md) keeps using the anchor `workspace_dir`.
     pub fn set_tool_workspace_dir(&mut self, dir: std::path::PathBuf) {
         self.tool_workspace_dir = Some(dir);
+    }
+
+    /// Bind session-scoped media admission for tools. The gateway injects it
+    /// when session persistence is available; without it tools report that
+    /// media admission is unavailable instead of exposing local paths.
+    pub fn set_media_admitter(&mut self, admitter: Arc<dyn clawseed_api::media::MediaAdmitter>) {
+        self.media_admitter = Some(admitter);
     }
 
     /// Effective working directory for file/shell tools.
@@ -932,10 +943,9 @@ impl Agent {
             clawseed_config::workspace::filesystem_policy(config);
 
         if shared_tools.is_none() && config.plugins.enabled {
-            for registration in clawseed_tools::plugins::load_plugin_tools_with_media_store(
+            for registration in clawseed_tools::plugins::load_plugin_tools_with_mounts(
                 &config.workspace_dir,
                 &config.plugins,
-                None,
                 &fs_mounts,
             )
             .await

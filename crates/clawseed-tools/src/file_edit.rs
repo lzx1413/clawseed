@@ -80,6 +80,7 @@ impl Tool for FileEditTool {
             Ok(path) => path,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e),
@@ -92,6 +93,7 @@ impl Tool for FileEditTool {
             Ok(c) => c,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Failed to read file: {e}")),
@@ -103,6 +105,7 @@ impl Tool for FileEditTool {
         let count = content.matches(old_string).count();
         if count == 0 {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("old_string not found in file".into()),
@@ -111,6 +114,7 @@ impl Tool for FileEditTool {
         }
         if count > 1 {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("old_string found {count} times; must be unique")),
@@ -122,12 +126,14 @@ impl Tool for FileEditTool {
 
         match tokio::fs::write(&full_path, &new_content).await {
             Ok(()) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Edited {path}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Failed to write file: {e}")),

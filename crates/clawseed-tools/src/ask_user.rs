@@ -160,6 +160,7 @@ impl Tool for AskUserTool {
             },
         };
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string(&response)?,
             error: None,
@@ -171,6 +172,7 @@ impl Tool for AskUserTool {
 fn tool_error(code: &str, message: impl Into<String>) -> ToolResult {
     let message = message.into();
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: String::new(),
         error: Some(json!({"code": code, "message": message}).to_string()),

@@ -15,6 +15,9 @@ pub struct SqliteSessionBackend {
     pub(super) conn: Arc<Mutex<Connection>>,
     pub(super) asset_dir: std::path::PathBuf,
     pub(super) image_dir: std::path::PathBuf,
+    /// Content-addressed blob root (`<root>/<sha256[0:2]>/<sha256>`).
+    pub(super) media_dir: std::path::PathBuf,
+    pub(super) media_config: clawseed_config::schema::MediaConfig,
 }
 
 fn decode_attachments(
@@ -34,6 +37,19 @@ fn decode_files(
     json: String,
     column: usize,
 ) -> rusqlite::Result<Vec<clawseed_api::file_attachment::FileAttachment>> {
+    serde_json::from_str(&json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn decode_media(
+    json: String,
+    column: usize,
+) -> rusqlite::Result<Vec<clawseed_api::media::MediaRef>> {
     serde_json::from_str(&json).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
             column,
@@ -81,6 +97,70 @@ impl SqliteSessionBackend {
                 mime TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS media_assets_session ON media_assets(session_key);
+
+            -- media v2: immutable content-addressed objects. One row per
+            -- distinct sha256; bytes live at <media_dir>/<sha[0:2]>/<sha>.
+            CREATE TABLE IF NOT EXISTS media_objects (
+                id           TEXT PRIMARY KEY,
+                sha256       TEXT NOT NULL UNIQUE,
+                kind         TEXT NOT NULL,
+                mime         TEXT NOT NULL,
+                bytes        INTEGER NOT NULL,
+                width        INTEGER,
+                height       INTEGER,
+                duration_ms  INTEGER,
+                name         TEXT NOT NULL,
+                created_at   INTEGER NOT NULL,
+                last_access  INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_objects_lru ON media_objects(last_access);
+
+            -- Session-scoped ownership. This table is the access-control
+            -- authority: a media_id is readable only through a live session
+            -- that holds a reference to it.
+            CREATE TABLE IF NOT EXISTS media_refs (
+                media_id    TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                owner_kind  TEXT NOT NULL,
+                owner_id    TEXT NOT NULL,
+                name        TEXT,
+                created_at  INTEGER NOT NULL,
+                PRIMARY KEY (media_id, session_key, owner_kind, owner_id),
+                FOREIGN KEY (media_id) REFERENCES media_objects(id) ON DELETE CASCADE,
+                FOREIGN KEY (session_key) REFERENCES sessions(session_key) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_refs_session ON media_refs(session_key);
+
+            -- Tool output snapshots. media_id NULL means path mode: the file
+            -- stayed in the workspace and is streamed from `path` after
+            -- re-validation.
+            CREATE TABLE IF NOT EXISTS workspace_media (
+                id          TEXT PRIMARY KEY,
+                session_key TEXT NOT NULL,
+                path        TEXT NOT NULL,
+                sha256      TEXT NOT NULL,
+                bytes       INTEGER NOT NULL,
+                mime        TEXT NOT NULL,
+                kind        TEXT NOT NULL,
+                turn_id     TEXT,
+                media_id    TEXT,
+                created_at  INTEGER NOT NULL,
+                FOREIGN KEY (session_key) REFERENCES sessions(session_key) ON DELETE CASCADE,
+                FOREIGN KEY (media_id) REFERENCES media_objects(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_media_session ON workspace_media(session_key);
+
+            CREATE TABLE IF NOT EXISTS media_derivatives (
+                media_id   TEXT NOT NULL,
+                variant    TEXT NOT NULL,
+                sha256     TEXT NOT NULL,
+                mime       TEXT NOT NULL,
+                bytes      INTEGER NOT NULL,
+                width      INTEGER,
+                height     INTEGER,
+                PRIMARY KEY (media_id, variant),
+                FOREIGN KEY (media_id) REFERENCES media_objects(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS image_attachments (
                 id TEXT PRIMARY KEY,
                 session_key TEXT NOT NULL,
@@ -155,6 +235,19 @@ impl SqliteSessionBackend {
             )?;
         }
 
+        let has_media = {
+            let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|name| name == "media_json")
+        };
+        if !has_media {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN media_json TEXT NOT NULL DEFAULT '[]';",
+            )?;
+        }
+
         let has_user_id = {
             let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
             stmt.query_map([], |row| row.get::<_, String>(1))?
@@ -193,7 +286,21 @@ impl SqliteSessionBackend {
             conn: Arc::new(Mutex::new(conn)),
             image_dir: db_dir.join("images"),
             asset_dir: db_dir.join("assets"),
+            media_dir: workspace_dir.join("media"),
+            media_config: clawseed_config::schema::MediaConfig::default(),
         })
+    }
+
+    /// Apply media store configuration. Kept separate from [`Self::new`] so the
+    /// many existing call sites keep working with plan defaults.
+    pub fn with_media_config(
+        mut self,
+        workspace_dir: &std::path::Path,
+        config: clawseed_config::schema::MediaConfig,
+    ) -> Self {
+        self.media_dir = config.resolve_blob_dir(workspace_dir);
+        self.media_config = config;
+        self
     }
 
     fn ensure_session(&self, conn: &Connection, session_key: &str) -> anyhow::Result<()> {
@@ -242,8 +349,9 @@ impl SqliteSessionBackend {
     }
 
     /// Remove transcript (FK-cascading presentations/metrics/timelines),
-    /// persona binding and compaction. The tombstone row is retained; media
-    /// files are reclaimed by the tombstone-aware asset GC.
+    /// persona binding, compaction and every media reference owned by the
+    /// session. Blobs themselves are reclaimed later by `collect_media`, so
+    /// content shared with a live session keeps working.
     fn purge_session_data_inner(conn: &Connection, session_key: &str) -> anyhow::Result<()> {
         conn.execute(
             "DELETE FROM messages WHERE session_key = ?1",
@@ -255,6 +363,14 @@ impl SqliteSessionBackend {
         )?;
         conn.execute(
             "DELETE FROM session_compactions WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        conn.execute(
+            "DELETE FROM media_refs WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        conn.execute(
+            "DELETE FROM workspace_media WHERE session_key = ?1",
             params![session_key],
         )?;
         Ok(())
@@ -354,7 +470,35 @@ impl SessionBackend for SqliteSessionBackend {
         user_id: &str,
         ids: &[String],
     ) -> anyhow::Result<Vec<clawseed_api::provider::ImageAttachment>> {
-        self.find_images(session_key, user_id, ids)
+        // Legacy `att_*` ids live in the image store; media v2 ids (`med_*`,
+        // `wm_*`) resolve through the blob store. Client order is preserved.
+        let mut legacy_ids = Vec::new();
+        let mut media_ids = Vec::new();
+        for id in ids {
+            if id.starts_with("att_") {
+                legacy_ids.push(id.clone());
+            } else {
+                media_ids.push(id.clone());
+            }
+        }
+        let resolved: std::collections::HashMap<String, clawseed_api::provider::ImageAttachment> =
+            self.find_images(session_key, user_id, &legacy_ids)?
+                .into_iter()
+                .chain(SqliteSessionBackend::resolve_media_images(
+                    self,
+                    session_key,
+                    user_id,
+                    &media_ids,
+                )?)
+                .map(|image| (image.id.clone(), image))
+                .collect();
+        ids.iter()
+            .map(|id| {
+                resolved.get(id).cloned().ok_or_else(|| {
+                    anyhow::anyhow!("Image attachment is unavailable or belongs to another session")
+                })
+            })
+            .collect()
     }
 
     fn open_asset(
@@ -371,10 +515,180 @@ impl SessionBackend for SqliteSessionBackend {
         self.collect_images()
     }
 
+    // media v2: delegate to the inherent implementations in `crate::media`.
+    // Fully-qualified calls keep resolution on the inherent methods.
+
+    fn begin_media_upload(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        name: Option<&str>,
+        declared_mime: Option<&str>,
+    ) -> Result<Box<dyn super::session_backend::MediaUploadHandle>, clawseed_api::media::MediaError>
+    {
+        let upload = SqliteSessionBackend::begin_media_upload(
+            self,
+            session_key,
+            user_id,
+            name,
+            declared_mime,
+        )?;
+        Ok(Box::new(upload))
+    }
+
+    fn admit_media_bytes(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        name: Option<&str>,
+        declared_mime: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::admit_media_bytes(
+            self,
+            session_key,
+            user_id,
+            name,
+            declared_mime,
+            bytes,
+        )
+    }
+
+    fn open_media(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        media_id: &str,
+    ) -> Result<(std::fs::File, clawseed_api::media::MediaRef), clawseed_api::media::MediaError>
+    {
+        SqliteSessionBackend::open_media(self, session_key, user_id, media_id)
+    }
+
+    fn media_metadata(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        media_id: &str,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::describe_media(self, session_key, user_id, media_id)
+    }
+
+    fn list_media(
+        &self,
+        session_key: &str,
+        user_id: &str,
+    ) -> Result<Vec<clawseed_api::media::MediaRef>, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::list_media(self, session_key, user_id)
+    }
+
+    fn delete_media_ref(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        media_id: &str,
+    ) -> Result<bool, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::delete_media_ref(self, session_key, user_id, media_id)
+    }
+
+    fn cleanup_media(&self) -> anyhow::Result<usize> {
+        Ok(SqliteSessionBackend::collect_media(
+            self,
+            &self.conn.lock(),
+        )?)
+    }
+
+    fn open_media_thumbnail(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        media_id: &str,
+    ) -> Result<(std::fs::File, String), clawseed_api::media::MediaError> {
+        SqliteSessionBackend::open_media_thumbnail(self, session_key, user_id, media_id)
+    }
+
+    fn admit_tool_media_bytes(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        owner_id: &str,
+        name: Option<&str>,
+        declared_mime: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::admit_tool_media_bytes(
+            self,
+            session_key,
+            user_id,
+            owner_id,
+            name,
+            declared_mime,
+            bytes,
+        )
+    }
+
+    fn admit_tool_media_path(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        owner_id: &str,
+        path: &std::path::Path,
+        name: Option<&str>,
+        declared_mime: Option<&str>,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::admit_tool_media_path(
+            self,
+            session_key,
+            user_id,
+            owner_id,
+            path,
+            name,
+            declared_mime,
+        )
+    }
+
+    fn snapshot_workspace_file(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        workspace: &std::path::Path,
+        path: &std::path::Path,
+        turn_id: Option<&str>,
+    ) -> Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::snapshot_workspace_file(
+            self,
+            session_key,
+            user_id,
+            workspace,
+            path,
+            turn_id,
+        )
+    }
+
+    fn open_workspace_media(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        wm_id: &str,
+    ) -> Result<(std::fs::File, clawseed_api::media::MediaRef), clawseed_api::media::MediaError>
+    {
+        SqliteSessionBackend::open_workspace_media(self, session_key, user_id, wm_id)
+    }
+
+    fn read_media_page(
+        &self,
+        session_key: &str,
+        user_id: &str,
+        media_id: &str,
+        start: u64,
+        count: u64,
+    ) -> Result<clawseed_api::media::MediaPage, clawseed_api::media::MediaError> {
+        SqliteSessionBackend::read_media_page(self, session_key, user_id, media_id, start, count)
+    }
+
     fn load(&self, session_key: &str) -> Vec<ChatMessage> {
         let conn = self.conn.lock();
         let mut stmt = match conn
-            .prepare("SELECT role, content, attachments_json, files_json FROM messages WHERE session_key = ?1 ORDER BY id")
+            .prepare("SELECT role, content, attachments_json, files_json, media_json FROM messages WHERE session_key = ?1 ORDER BY id")
         {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -385,6 +699,9 @@ impl SessionBackend for SqliteSessionBackend {
                 content: row.get(1)?,
                 attachments: decode_attachments(row.get(2)?, 2)?,
                 files: decode_files(row.get(3)?, 3)?,
+                // Refs are restored verbatim; the media description is
+                // re-expanded into model context at request time only.
+                media: decode_media(row.get(4)?, 4)?,
                 stable_prefix: None, // Not persisted; rebuilt by seed_history on resume
             })
         }) else {
@@ -446,7 +763,7 @@ impl SessionBackend for SqliteSessionBackend {
     fn load_with_presentations(&self, session_key: &str) -> Vec<PersistedMessage> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, m.files_json, tl.timeline_json
+            "SELECT m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, m.files_json, tl.timeline_json, m.media_json
              FROM messages m
              LEFT JOIN message_presentations p ON p.message_id = m.id
              LEFT JOIN message_metrics stats ON stats.message_id = m.id
@@ -466,13 +783,23 @@ impl SessionBackend for SqliteSessionBackend {
                 row.get::<_, Option<String>>(4)?,
                 decode_files(row.get(5)?, 5)?,
                 row.get::<_, Option<String>>(6)?,
+                decode_media(row.get(7)?, 7)?,
             ))
         }) else {
             return Vec::new();
         };
 
         rows.filter_map(|row| {
-            let (role, content, presentation_json, attachments, metrics_json, files, timeline_json) = row.ok()?;
+            let (
+                role,
+                content,
+                presentation_json,
+                attachments,
+                metrics_json,
+                files,
+                timeline_json,
+                media,
+            ) = row.ok()?;
             let presentation = presentation_json
                 .as_deref()
                 .and_then(|json| serde_json::from_str::<ToolPresentation>(json).ok());
@@ -481,6 +808,7 @@ impl SessionBackend for SqliteSessionBackend {
                 content,
                 attachments,
                 files,
+                media,
                 presentation,
                 metrics: metrics_json
                     .as_deref()
@@ -498,8 +826,8 @@ impl SessionBackend for SqliteSessionBackend {
         self.ensure_session(&conn, session_key)?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO messages (session_key, role, content, created_at, attachments_json, files_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![session_key, message.role, message.content, now, serde_json::to_string(&message.attachments)?, serde_json::to_string(&message.files)?],
+            "INSERT INTO messages (session_key, role, content, created_at, attachments_json, files_json, media_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![session_key, message.role, message.content, now, serde_json::to_string(&message.attachments)?, serde_json::to_string(&message.files)?, serde_json::to_string(&message.media)?],
         )?;
         conn.execute(
             "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
@@ -561,6 +889,10 @@ impl SessionBackend for SqliteSessionBackend {
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock();
         Self::ensure_not_deleted(&conn, session_key)?;
+        // A presentation is replayed to clients verbatim, so every media id it
+        // carries must already belong to this session (media v2 auth).
+        crate::media::validate_presentation_media(&conn, session_key, presentation)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", error.code()))?;
         let message_id: i64 = conn.query_row(
             "SELECT id FROM messages
              WHERE session_key = ?1 AND role = 'assistant'
@@ -578,6 +910,63 @@ impl SessionBackend for SqliteSessionBackend {
             params![message_id, presentation.version, json],
         )?;
         Ok(())
+    }
+
+    fn update_media_job_status(
+        &self,
+        session_key: &str,
+        job_id: &str,
+        status: &str,
+        error: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        if !matches!(status, "running" | "done" | "failed") {
+            anyhow::bail!("invalid media job status: {status}");
+        }
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        let row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT m.id, p.presentation_json FROM messages m
+                 JOIN message_presentations p ON p.message_id = m.id
+                 WHERE m.session_key = ?1 AND m.role = 'assistant'
+                 ORDER BY m.id DESC LIMIT 1",
+                params![session_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((message_id, json)) = row else {
+            return Ok(false);
+        };
+        let mut presentation: ToolPresentation = serde_json::from_str(&json)?;
+        let mut updated = false;
+        for block in &mut presentation.blocks {
+            if let clawseed_api::tool::ContentBlock::Media {
+                job_id: Some(card_job),
+                status: card_status,
+                error: card_error,
+                ..
+            } = block
+                && card_job.as_str() == job_id
+            {
+                *card_status = Some(status.to_string());
+                *card_error = error.map(str::to_string);
+                updated = true;
+            }
+        }
+        if !updated {
+            return Ok(false);
+        }
+        presentation.validate()?;
+        conn.execute(
+            "UPDATE message_presentations
+             SET schema_version = ?2, presentation_json = ?3 WHERE message_id = ?1",
+            params![
+                message_id,
+                presentation.version,
+                serde_json::to_string(&presentation)?
+            ],
+        )?;
+        Ok(true)
     }
 
     fn set_last_assistant_timeline(
@@ -910,6 +1299,91 @@ mod tests {
         system.files = message.files;
         assert_eq!(system.with_file_context().content, "system");
     }
+    #[test]
+    fn media_refs_survive_restart_and_expand_only_for_the_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        backend.bind_session_user("gw_a", "alice").unwrap();
+        let doc = backend
+            .admit_media_bytes(
+                "gw_a",
+                "alice",
+                Some("notes.txt"),
+                Some("text/plain"),
+                b"hello media\n",
+            )
+            .unwrap();
+        let mut message = ChatMessage::user("Summarize this");
+        message.media = vec![doc.clone()];
+        backend.append("gw_a", &message).unwrap();
+        backend.append("gw_b", &ChatMessage::user("plain")).unwrap();
+        drop(backend);
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let loaded = backend.load("gw_a");
+        assert_eq!(loaded[0].media, vec![doc.clone()]);
+        // Durable content keeps the original question: the description is a
+        // request-time projection, so resume cannot duplicate it.
+        assert_eq!(loaded[0].content, "Summarize this");
+        assert_eq!(
+            backend.load_with_presentations("gw_a")[0].media,
+            vec![doc.clone()]
+        );
+        assert!(backend.load("gw_b")[0].media.is_empty());
+        let prompt = loaded[0].with_media_context();
+        assert!(prompt.content.starts_with("Summarize this"));
+        assert!(prompt.content.contains("media_read"));
+        assert!(prompt.content.contains(&doc.media_id));
+        assert!(prompt.content.contains("notes.txt"));
+        assert_eq!(
+            backend.load("gw_a")[0].with_media_context().content,
+            prompt.content
+        );
+        let mut system = ChatMessage::system("system");
+        system.media = vec![doc];
+        assert_eq!(system.with_media_context().content, "system");
+    }
+
+    #[test]
+    fn resolve_images_mixes_legacy_and_media_v2_ids_in_client_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        backend.bind_session_user("gw_a", "alice").unwrap();
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 3)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+        let png = cursor.into_inner();
+        let legacy = backend.upload_image("gw_a", "alice", &png).unwrap();
+        let modern = backend
+            .admit_media_bytes("gw_a", "alice", Some("cat.png"), None, &png)
+            .unwrap();
+        let ids = vec![modern.media_id.clone(), legacy.id.clone()];
+        let resolved = backend.resolve_images("gw_a", "alice", &ids).unwrap();
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|image| image.id.clone())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert!(
+            resolved
+                .iter()
+                .all(|image| image.resolved_path.as_ref().unwrap().is_file())
+        );
+        // Unknown ids fail closed in both stores.
+        assert!(
+            backend
+                .resolve_images("gw_a", "alice", &["med_nope".to_string()])
+                .is_err()
+        );
+        assert!(
+            backend
+                .resolve_images("gw_a", "alice", &["att_nope".to_string()])
+                .is_err()
+        );
+    }
+
     use clawseed_api::tool::{ContentBlock, ToolPresentation};
 
     fn fresh_backend() -> SqliteSessionBackend {
@@ -1083,6 +1557,243 @@ mod tests {
         let transcript = backend.load_with_presentations(key);
         assert_eq!(transcript.len(), 2);
         assert_eq!(transcript[1].presentation, Some(presentation));
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let image = image::RgbaImage::new(2, 2);
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn media_card(media_id: &str, job_id: Option<&str>, status: &str) -> ToolPresentation {
+        ToolPresentation::new_v2(vec![ContentBlock::Media {
+            kind: clawseed_api::media::MediaKind::Image,
+            status: Some(status.into()),
+            job_id: job_id.map(str::to_string),
+            items: vec![clawseed_api::tool::PresentationMediaItem {
+                media_id: Some(media_id.into()),
+                ..Default::default()
+            }],
+            prompt: None,
+            revised_prompt: None,
+            error: None,
+        }])
+    }
+
+    fn seed_session(backend: &SqliteSessionBackend, key: &str, user: &str) {
+        backend.bind_session_user(key, user).unwrap();
+        backend
+            .append(key, &ChatMessage::user("draw a cat"))
+            .unwrap();
+        backend
+            .append(key, &ChatMessage::assistant("here it is"))
+            .unwrap();
+    }
+
+    fn seed_media_session(
+        backend: &SqliteSessionBackend,
+        key: &str,
+        user: &str,
+    ) -> clawseed_api::media::MediaRef {
+        seed_session(backend, key, user);
+        backend
+            .admit_media_bytes(key, user, Some("cat.png"), None, &tiny_png())
+            .unwrap()
+    }
+
+    #[test]
+    fn v2_presentation_persists_only_session_owned_media() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let media = seed_media_session(&backend, "gw_a", "alice");
+        // gw_b holds no media, so gw_a's id is foreign to it.
+        seed_session(&backend, "gw_b", "bob");
+
+        let presentation = media_card(&media.media_id, None, "done");
+        backend
+            .set_last_assistant_presentation("gw_a", &presentation)
+            .unwrap();
+        let transcript = backend.load_with_presentations("gw_a");
+        let stored = transcript[1].presentation.as_ref().unwrap();
+        assert!(stored.is_v2());
+        assert_eq!(stored.media_ids(), vec![media.media_id.as_str()]);
+        assert_eq!(stored, &presentation);
+
+        // The same card must not be persistable into another session, and the
+        // rejected write must leave no presentation row behind.
+        let error = backend
+            .set_last_assistant_presentation("gw_b", &presentation)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("MEDIA_UNAVAILABLE"), "{error}");
+        assert!(
+            backend.load_with_presentations("gw_b")[1]
+                .presentation
+                .is_none()
+        );
+
+        // An invented id is rejected the same way.
+        let forged = media_card("med_forged", None, "done");
+        assert!(
+            backend
+                .set_last_assistant_presentation("gw_a", &forged)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn workspace_snapshot_ids_are_accepted_in_presentations() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Force path mode so the snapshot keeps a wm_ identity instead of a
+        // copied blob, exercising the workspace_media ownership branch.
+        let config = clawseed_config::schema::MediaConfig {
+            snapshot_max_bytes: 1,
+            ..Default::default()
+        };
+        let backend = SqliteSessionBackend::new(tmp.path())
+            .unwrap()
+            .with_media_config(tmp.path(), config);
+        let media = seed_media_session(&backend, "gw_a", "alice");
+        let workspace = tmp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("report.png"), tiny_png()).unwrap();
+        let snapshot = backend
+            .snapshot_workspace_file(
+                "gw_a",
+                "alice",
+                &workspace,
+                std::path::Path::new("report.png"),
+                None,
+            )
+            .unwrap();
+        assert!(
+            snapshot.media_id.starts_with("wm_"),
+            "{}",
+            snapshot.media_id
+        );
+        let mut presentation = media_card(&media.media_id, None, "done");
+        if let ContentBlock::Media { items, .. } = &mut presentation.blocks[0] {
+            items.push(clawseed_api::tool::PresentationMediaItem {
+                media_id: Some(snapshot.media_id.clone()),
+                ..Default::default()
+            });
+        }
+        backend
+            .set_last_assistant_presentation("gw_a", &presentation)
+            .unwrap();
+        assert_eq!(
+            backend.load_with_presentations("gw_a")[1]
+                .presentation
+                .as_ref()
+                .unwrap()
+                .media_ids(),
+            vec![media.media_id.as_str(), snapshot.media_id.as_str()]
+        );
+    }
+
+    #[test]
+    fn oversized_v2_presentation_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        seed_media_session(&backend, "gw_a", "alice");
+        let blocks = (0..ToolPresentation::MAX_BLOCKS)
+            .map(|_| ContentBlock::Markdown {
+                text: "x".repeat(1024),
+            })
+            .collect();
+        let presentation = ToolPresentation::new_v2(blocks);
+        let error = backend
+            .set_last_assistant_presentation("gw_a", &presentation)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("MEDIA_INVALID"), "{error}");
+        assert!(
+            backend.load_with_presentations("gw_a")[1]
+                .presentation
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tombstoned_session_rejects_presentation_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let media = seed_media_session(&backend, "gw_a", "alice");
+        backend.delete_session("gw_a").unwrap();
+        // The session-level guard fires before the media layer; either way the
+        // write is refused and nothing is persisted.
+        let error = backend
+            .set_last_assistant_presentation("gw_a", &media_card(&media.media_id, None, "done"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("SESSION_DELETING"), "{error}");
+        assert!(
+            backend
+                .update_media_job_status("gw_a", "job_1", "done", None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn media_job_status_updates_the_same_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let media = seed_media_session(&backend, "gw_a", "alice");
+        backend
+            .set_last_assistant_presentation(
+                "gw_a",
+                &media_card(&media.media_id, Some("job_1"), "running"),
+            )
+            .unwrap();
+
+        assert!(
+            backend
+                .update_media_job_status("gw_a", "job_1", "done", None)
+                .unwrap()
+        );
+        let transcript = backend.load_with_presentations("gw_a");
+        let stored = transcript[1].presentation.as_ref().unwrap();
+        let ContentBlock::Media {
+            status,
+            error,
+            items,
+            ..
+        } = &stored.blocks[0]
+        else {
+            panic!("expected a media card");
+        };
+        assert_eq!(status.as_deref(), Some("done"));
+        assert!(error.is_none());
+        // The admitted identity survives the status update untouched.
+        assert_eq!(items[0].media_id.as_deref(), Some(media.media_id.as_str()));
+
+        assert!(
+            backend
+                .update_media_job_status("gw_a", "job_1", "failed", Some("cancelled"))
+                .unwrap()
+        );
+        let stored = backend.load_with_presentations("gw_a")[1]
+            .presentation
+            .clone()
+            .unwrap();
+        let ContentBlock::Media { status, error, .. } = &stored.blocks[0] else {
+            panic!("expected a media card");
+        };
+        assert_eq!(status.as_deref(), Some("failed"));
+        assert_eq!(error.as_deref(), Some("cancelled"));
+
+        // Unknown jobs and invalid statuses never rewrite the card.
+        assert!(
+            !backend
+                .update_media_job_status("gw_a", "job_unknown", "done", None)
+                .unwrap()
+        );
+        assert!(
+            backend
+                .update_media_job_status("gw_a", "job_1", "paused", None)
+                .is_err()
+        );
     }
 
     #[test]

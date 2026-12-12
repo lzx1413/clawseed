@@ -27,6 +27,9 @@ import dev.clawseed.sdk.core.model.UserProfileMutationResult
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import dev.clawseed.sdk.core.model.MemoryEntry
+import dev.clawseed.sdk.core.model.MediaRef
+import okio.buffer
+import okio.sink
 import dev.clawseed.sdk.core.model.MemoryEntries
 import dev.clawseed.sdk.core.model.MemoryOrganizationResult
 import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
@@ -70,6 +73,45 @@ internal fun openCodeGoModelsUrl(baseUrl: String): String? {
     val index = baseUrl.indexOf(marker)
     if (index < 0) return null
     return baseUrl.substring(0, index) + "/inference/go/v1/models"
+}
+
+private const val HEADER_HEX = "0123456789ABCDEF"
+
+/** Percent-encodes a UTF-8 header value: HTTP headers must be visible ASCII. */
+internal fun percentEncodeHeader(value: String): String {
+    val builder = StringBuilder()
+    for (byte in value.toByteArray(Charsets.UTF_8)) {
+        val code = byte.toInt() and 0xFF
+        if (code in 0x21..0x7E && code != '%'.code && code != '+'.code) {
+            builder.append(code.toChar())
+        } else {
+            builder.append('%').append(HEADER_HEX[code shr 4]).append(HEADER_HEX[code and 0x0F])
+        }
+    }
+    return builder.toString()
+}
+
+/** One-shot body that streams from an InputStream and aborts past a ceiling. */
+private class StreamRequestBody(
+    private val input: java.io.InputStream,
+    private val type: okhttp3.MediaType,
+    private val maxBytes: Long,
+) : okhttp3.RequestBody() {
+    override fun contentType(): okhttp3.MediaType = type
+    override fun contentLength(): Long = -1L
+    override fun isOneShot(): Boolean = true
+
+    override fun writeTo(sink: okio.BufferedSink) {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) throw java.io.IOException("Media exceeds $maxBytes bytes")
+            sink.write(buffer, 0, read)
+        }
+    }
 }
 
 /**
@@ -139,6 +181,143 @@ class GatewayClient(
                 val bytes = body.byteStream().readNBytes(5 * 1024 * 1024 + 1)
                 require(bytes.size <= 5 * 1024 * 1024) { "Image response is too large" }
                 bytes
+            }
+        }
+    }
+
+    // ── media v2 ──────────────────────────────────────────────
+    // Everything is addressed by opaque media id; no server path is accepted.
+
+    private fun sessionUrl(sessionId: String): okhttp3.HttpUrl.Builder =
+        baseUrl.trimEnd('/').toHttpUrl().newBuilder()
+            .addPathSegment("api").addPathSegment("sessions").addPathSegment(sessionId)
+
+    /** Immutable bytes URL: cache by media id, which never changes content. */
+    fun mediaUrl(sessionId: String, mediaId: String): String = sessionUrl(sessionId)
+        .addPathSegment("media").addPathSegment(mediaId).build().toString()
+
+    fun mediaThumbUrl(sessionId: String, mediaId: String): String = sessionUrl(sessionId)
+        .addPathSegment("media").addPathSegment(mediaId).addPathSegment("thumb").build().toString()
+
+    /** Path-mode workspace snapshots (`wm_*`) are served from their own route. */
+    fun workspaceMediaUrl(sessionId: String, wmId: String): String = sessionUrl(sessionId)
+        .addPathSegment("workspace-media").addPathSegment(wmId).build().toString()
+
+    /** Uploads bytes and returns the durable identity used by messages and cards. */
+    suspend fun uploadMedia(
+        sessionId: String,
+        bytes: ByteArray,
+        name: String? = null,
+        mime: String? = null,
+    ): Result<MediaRef> =
+        uploadMediaStream(sessionId, bytes.inputStream(), name, mime, bytes.size.toLong())
+
+    /**
+     * Streams a payload without buffering it in memory. [maxBytes] is enforced
+     * while writing, so an oversized selection aborts early. The display name is
+     * percent-encoded because header values must be ASCII.
+     */
+    suspend fun uploadMediaStream(
+        sessionId: String,
+        input: java.io.InputStream,
+        name: String?,
+        mime: String?,
+        maxBytes: Long,
+    ): Result<MediaRef> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(maxBytes > 0) { "Media limit must be positive" }
+            val body = StreamRequestBody(
+                input,
+                (mime ?: "application/octet-stream").toMediaType(),
+                maxBytes,
+            )
+            val request = Request.Builder()
+                .url(sessionUrl(sessionId).addPathSegment("media").build())
+                .addAuth()
+                .post(body)
+                .apply {
+                    name?.takeIf { it.isNotBlank() }?.let {
+                        addHeader("X-Media-Name", percentEncodeHeader(it))
+                    }
+                }
+                .build()
+            json.decodeFromString<MediaRef>(execute(request).getOrThrow())
+        }
+    }
+
+    /** Reads media bytes with a hard ceiling; use [mediaUrl] for large streams. */
+    suspend fun readMedia(sessionId: String, mediaId: String, maxBytes: Long): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder().url(mediaUrl(sessionId, mediaId)).addAuth().build()
+                client.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "Media unavailable (HTTP ${response.code})" }
+                    val body = checkNotNull(response.body) { "Media response is empty" }
+                    // Bounded copy: InputStream.readNBytes needs API 33, minSdk is 26.
+                    val source = body.source()
+                    val buffer = okio.Buffer()
+                    var total = 0L
+                    while (total <= maxBytes) {
+                        val read = source.read(buffer, 64L * 1024)
+                        if (read == -1L) break
+                        total += read
+                    }
+                    require(total <= maxBytes) { "Media response is too large" }
+                    buffer.readByteArray()
+                }
+            }
+        }
+
+    /** Album listing for a session, newest first. */
+    suspend fun listMedia(sessionId: String): Result<List<MediaRef>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url(sessionUrl(sessionId).addPathSegment("media").build()).addAuth().build()
+            val element = json.parseToJsonElement(execute(request).getOrThrow()).jsonObject
+            element["media"]?.jsonArray.orEmpty().map {
+                json.decodeFromJsonElement(MediaRef.serializer(), it)
+            }
+        }
+    }
+
+    /** Drops this session's reference; repeated calls stay successful. */
+    suspend fun deleteMedia(sessionId: String, mediaId: String): Result<Unit> {
+        val request = Request.Builder().url(mediaUrl(sessionId, mediaId)).addAuth().delete().build()
+        return execute(request).map {}
+    }
+
+    /**
+     * Streams media bytes into [target] without buffering the whole object, so a
+     * large video can be saved to the system album. Returns the bytes written.
+     */
+    suspend fun downloadMedia(
+        sessionId: String,
+        mediaId: String,
+        target: java.io.File,
+        maxBytes: Long,
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(maxBytes > 0) { "Media limit must be positive" }
+            val request = Request.Builder().url(mediaUrl(sessionId, mediaId)).addAuth().build()
+            client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "Media unavailable (HTTP ${response.code})" }
+                val body = checkNotNull(response.body) { "Media response is empty" }
+                val output = target.sink().buffer()
+                var total = 0L
+                try {
+                    val chunk = okio.Buffer()
+                    while (true) {
+                        val read = body.source().read(chunk, 64L * 1024)
+                        if (read == -1L) break
+                        total += read
+                        require(total <= maxBytes) { "Media response is too large" }
+                        output.write(chunk, read)
+                    }
+                    output.flush()
+                } finally {
+                    output.close()
+                }
+                total
             }
         }
     }

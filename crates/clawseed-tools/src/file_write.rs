@@ -71,6 +71,7 @@ impl Tool for FileWriteTool {
             Ok(path) => path,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(e),
@@ -86,12 +87,14 @@ impl Tool for FileWriteTool {
 
         match tokio::fs::write(&full_path, content).await {
             Ok(()) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Wrote {path}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Failed to write file: {e}")),

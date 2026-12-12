@@ -17,6 +17,7 @@ mod hooks;
 mod identity;
 mod integrations;
 mod knowledge;
+mod media;
 mod memory;
 mod plugins;
 mod providers;
@@ -29,7 +30,7 @@ mod workspaces;
 
 pub use self::{
     attachments::*, background::*, config::*, cron::*, hooks::*, identity::*, integrations::*,
-    knowledge::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*,
+    knowledge::*, media::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*,
     system::*, tts::*, workspaces::*,
 };
 use config_secrets::{hydrate_config_for_save, mask_sensitive_fields};

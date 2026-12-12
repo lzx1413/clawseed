@@ -11,6 +11,7 @@ pub mod api;
 pub mod ask_user;
 pub mod auth_rate_limit;
 pub mod handlers;
+pub mod media;
 pub mod memory_maintenance;
 pub mod ratelimit;
 pub mod remote_tool;
@@ -415,6 +416,7 @@ pub async fn run_gateway(
     let sqlite_backend = if config.gateway.session_persistence {
         match SqliteSessionBackend::new(&config.workspace_dir) {
             Ok(b) => {
+                let b = b.with_media_config(&config.workspace_dir, config.media.clone());
                 tracing::info!("Gateway session persistence enabled (SQLite)");
                 if config.gateway.session_ttl_hours > 0
                     && let Ok(cleaned) = b.cleanup_stale(config.gateway.session_ttl_hours)
@@ -433,10 +435,6 @@ pub async fn run_gateway(
         None
     };
 
-    let media_store: Arc<dyn clawseed_tools::plugins::PluginMediaStore> = sqlite_backend
-        .clone()
-        .map(|backend| backend as Arc<dyn clawseed_tools::plugins::PluginMediaStore>)
-        .unwrap_or_else(|| Arc::new(session_assets::UnavailablePluginMediaStore));
     let session_backend = sqlite_backend.map(|backend| backend as Arc<dyn SessionBackend>);
 
     // ── Workspace registry (anchor + registered project directories) ──
@@ -462,10 +460,9 @@ pub async fn run_gateway(
         clawseed_api::tool_registry::ToolSource,
     )> = if config.plugins.enabled {
         let (_, _, plugin_mounts) = clawseed_config::workspace::filesystem_policy(&config);
-        clawseed_tools::plugins::load_plugin_tools_with_media_store(
+        clawseed_tools::plugins::load_plugin_tools_with_mounts(
             &config.workspace_dir,
             &config.plugins,
-            Some(media_store),
             &plugin_mounts,
         )
         .await
@@ -739,9 +736,22 @@ pub async fn run_gateway(
                 let Some(backend) = backend.upgrade() else {
                     break;
                 };
-                let result = tokio::task::spawn_blocking(move || backend.cleanup_images()).await;
-                if !matches!(result, Ok(Ok(_))) {
-                    tracing::warn!("Image attachment cleanup failed; will retry");
+                let result = tokio::task::spawn_blocking(move || {
+                    let images = backend.cleanup_images();
+                    let media = backend.cleanup_media();
+                    (images, media)
+                })
+                .await;
+                match result {
+                    Ok((images, media)) => {
+                        if let Err(e) = images {
+                            tracing::warn!(%e, "Image attachment cleanup failed; will retry");
+                        }
+                        if let Err(e) = media {
+                            tracing::warn!(%e, "Media blob cleanup failed; will retry");
+                        }
+                    }
+                    Err(e) => tracing::warn!(%e, "Cleanup task failed; will retry"),
                 }
             }
         });
@@ -784,6 +794,35 @@ pub async fn run_gateway(
         .layer(RequestBodyLimitLayer::new(
             session_attachments::MAX_IMAGE_BYTES,
         ));
+
+    // media v2: opaque ids, streaming upload and immutable byte-range reads.
+    // The body ceiling is the largest per-kind limit; the store re-checks the
+    // detected kind against its own tighter limit.
+    let media_body_limit = config
+        .media
+        .max_image_bytes
+        .max(config.media.max_file_bytes)
+        .max(config.media.max_video_bytes)
+        .min(usize::MAX as u64) as usize;
+    let media_router = Router::new()
+        .route(
+            "/api/sessions/{id}/media",
+            post(api::handle_api_media_upload).get(api::handle_api_media_list),
+        )
+        .route(
+            "/api/sessions/{id}/media/{media_id}",
+            get(api::handle_api_media_read).delete(api::handle_api_media_delete),
+        )
+        .route(
+            "/api/sessions/{id}/media/{media_id}/thumb",
+            get(api::handle_api_media_thumb),
+        )
+        .route(
+            "/api/sessions/{id}/workspace-media/{wm_id}",
+            get(api::handle_api_workspace_media_read),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(media_body_limit))
+        .layer(RequestBodyLimitLayer::new(media_body_limit));
 
     let inner = Router::new()
         // ── Admin routes (for CLI management) ──
@@ -980,6 +1019,7 @@ pub async fn run_gateway(
         .fallback(get(static_files::handle_spa_fallback))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE))
         .merge(image_router)
+        .merge(media_router)
         .with_state(state)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

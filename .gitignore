@@ -99,3 +99,6 @@ site/
 /build/proot-runtime-*/
 /build/tawcroot/
 clients/android/app/src/androidTest/jniLibs/*/libcommand-backends-probe.so
+
+# Agent scratch space (one-off scripts, logs, fetched pins, commit messages)
+.temp/

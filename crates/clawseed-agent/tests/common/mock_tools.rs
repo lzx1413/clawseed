@@ -40,6 +40,7 @@ impl Tool for EchoTool {
             .unwrap_or("(empty)")
             .to_string();
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: msg,
             error: None,
@@ -84,6 +85,7 @@ impl Tool for CountingTool {
         let mut c = self.count.lock();
         *c += 1;
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!("call #{}", *c),
             error: None,
@@ -112,6 +114,7 @@ impl Tool for FailingTool {
         _ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some("Service unavailable: connection timeout".into()),
@@ -167,6 +170,7 @@ impl Tool for RecordingTool {
             .unwrap_or("recorded")
             .to_string();
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,

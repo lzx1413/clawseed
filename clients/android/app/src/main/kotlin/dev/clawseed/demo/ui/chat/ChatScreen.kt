@@ -234,6 +234,7 @@ fun ChatScreen(
     var chatRootHeightPx by remember { mutableStateOf(0) }
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
+    var showAlbumSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
@@ -742,7 +743,26 @@ fun ChatScreen(
                     }
                 } },
                 onPickImages = imageTarget?.let { target -> { pickerTarget = target; imagePicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+                onOpenAlbum = if (viewModel.mediaV2Enabled(uiState.currentSessionId)) {
+                    { showAlbumSheet = true }
+                } else {
+                    null
+                },
                 )
+            }
+            if (showAlbumSheet) {
+                // The album lives outside the message list, so it needs its own
+                // media resolver scope to build authenticated image URLs.
+                androidx.compose.runtime.CompositionLocalProvider(LocalSessionMedia provides sessionMedia) {
+                    dev.clawseed.demo.ui.chat.components.MediaAlbumSheet(
+                        gateway = viewModel.mediaGateway(uiState.currentSessionId),
+                        sessionId = uiState.currentSessionId,
+                        onDismiss = { showAlbumSheet = false },
+                        maxBytes = viewModel.mediaSession(uiState.currentSessionId)?.sessionInfo?.value
+                            ?.mediaMaxBytes?.limitFor(dev.clawseed.sdk.core.model.MediaKinds.IMAGE)
+                            ?: (5L * 1024 * 1024),
+                    )
+                }
             }
             if (showUsageSheet && usage != null) {
                 dev.clawseed.demo.ui.chat.components.ChatUsageSheet(

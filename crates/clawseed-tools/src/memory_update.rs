@@ -75,6 +75,7 @@ impl Tool for MemoryUpdateTool {
             .ok_or_else(|| anyhow::anyhow!("Missing 'content' parameter"))?;
         if content.trim().is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Memory content must not be empty".into()),
@@ -91,6 +92,7 @@ impl Tool for MemoryUpdateTool {
             "public" => PUBLIC_NAMESPACE.into(),
             other => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!(
@@ -106,6 +108,7 @@ impl Tool for MemoryUpdateTool {
         };
         let Some(existing) = self.memory.get_scoped(memory_scope, key).await? else {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -116,6 +119,7 @@ impl Tool for MemoryUpdateTool {
         };
         if existing.superseded_by.is_some() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -172,12 +176,14 @@ impl Tool for MemoryUpdateTool {
         };
         match stored {
             Ok(()) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Updated {scope} memory: {key}"),
                 error: None,
                 presentation: None,
             }),
             Err(error) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Failed to update memory: {error}")),

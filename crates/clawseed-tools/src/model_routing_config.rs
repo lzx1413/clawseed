@@ -62,6 +62,7 @@ impl Tool for ModelRoutingConfigTool {
     ) -> anyhow::Result<ToolResult> {
         let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("get");
         Ok(ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some(format!(

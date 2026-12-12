@@ -6,13 +6,18 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use clawseed_api::tool::{Tool, ToolPresentation, ToolResult, ToolSpec};
+use base64::Engine;
+use clawseed_api::media::{MediaAdmitter, MediaKind, MediaRef};
+use clawseed_api::tool::{
+    ContentBlock, PresentationMediaItem, Tool, ToolPresentation, ToolResult, ToolSpec,
+};
 use clawseed_api::tool_context::ToolContext;
 use clawseed_api::tool_registry::ToolSource;
 use clawseed_config::schema::PluginsConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -26,6 +31,15 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 const PROTOCOL_VERSION: u32 = 2;
+/// The CETP v2 media schema was replaced in place, so a plugin must opt in
+/// explicitly; the protocol version alone cannot distinguish old from new.
+const MEDIA_CONTRACT_V2: u32 = 2;
+const MAX_MEDIA_DECLARATIONS: usize = 20;
+const MAX_INLINE_MEDIA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_URL_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INPUT_MEDIA: usize = 32;
+const MAX_MATERIALIZED_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+const INPUT_EXCERPT_CHARS: u64 = 2_000;
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_048_576;
@@ -47,6 +61,9 @@ pub struct PluginManifest {
     pub entry: String,
     pub protocol: ProtocolConfig,
     pub runtime: RuntimeConfig,
+    /// Opt-in to the media v2 `execute_tool` schema. Only `2` is legal.
+    #[serde(default)]
+    pub media_contract: Option<u32>,
     #[serde(default)]
     pub permissions: PermissionsConfig,
     #[serde(default)]
@@ -70,6 +87,8 @@ pub struct RuntimeConfig {
 pub struct PermissionsConfig {
     #[serde(default = "default_workspace_permission")]
     pub workspace: String,
+    #[serde(default = "default_media_permission")]
+    pub media: String,
     #[serde(default = "default_network_permission")]
     pub network: String,
     #[serde(default)]
@@ -77,6 +96,10 @@ pub struct PermissionsConfig {
 }
 
 fn default_workspace_permission() -> String {
+    "none".into()
+}
+
+fn default_media_permission() -> String {
     "none".into()
 }
 
@@ -88,6 +111,7 @@ impl Default for PermissionsConfig {
     fn default() -> Self {
         Self {
             workspace: default_workspace_permission(),
+            media: default_media_permission(),
             network: default_network_permission(),
             environment: Vec::new(),
         }
@@ -171,6 +195,22 @@ impl PluginManifest {
                 self.permissions.network
             );
         }
+        if !matches!(self.permissions.media.as_str(), "none" | "read" | "write") {
+            bail!("unsupported media permission: {}", self.permissions.media);
+        }
+        if let Some(contract) = self.media_contract
+            && contract != MEDIA_CONTRACT_V2
+        {
+            bail!(
+                "PLUGIN_MEDIA_CONTRACT_UNSUPPORTED: media_contract must be {MEDIA_CONTRACT_V2}, got {contract}"
+            );
+        }
+        if self.permissions.media != "none" && self.media_contract != Some(MEDIA_CONTRACT_V2) {
+            bail!(
+                "PLUGIN_MEDIA_CONTRACT_REQUIRED: permissions.media={} requires media_contract: {MEDIA_CONTRACT_V2}",
+                self.permissions.media
+            );
+        }
         if self
             .permissions
             .environment
@@ -248,7 +288,7 @@ struct PluginSession {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    _runtime_guard: Option<crate::linux_exec::LinuxPluginGuard>,
+    runtime_guard: Option<crate::linux_exec::LinuxPluginGuard>,
 }
 
 struct PluginClient {
@@ -383,7 +423,6 @@ impl PluginClient {
         &self,
         tool: &PluginTool,
         args: Value,
-        context: Value,
         ctx: &dyn ToolContext,
     ) -> Result<ToolResult> {
         let mut guard = self.session.lock().await;
@@ -396,18 +435,34 @@ impl PluginClient {
         let session = guard
             .as_mut()
             .ok_or_else(|| anyhow!("plugin session is not running"))?;
+        let call_id = Uuid::new_v4().simple().to_string();
+        let runtime = session
+            .runtime_guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("plugin runtime guard is unavailable"))?;
+        let out_root = runtime.out_dir().to_path_buf();
+        let workspace_mount = runtime.workspace_mount().map(Path::to_path_buf);
+        let admitter = ctx.media_admitter();
+        // Both scoped directories are removed before the process lock is
+        // released: admission must finish first, and the next call must not be
+        // able to overwrite a same-named file this call already admitted.
+        let out_dir = ScopedDir::create(out_root.join(&call_id))?;
+        let inputs = materialize_media(&self.root, &call_id, ctx, admitter.as_deref(), &args)?;
+        let context = json!({
+            "output_dir": format!("/out/{call_id}"),
+            "media": inputs.items,
+        });
         let result = self
             .request_locked(
                 session,
                 "execute_tool",
                 json!({
                     "protocol_version": PROTOCOL_VERSION,
-                "session_token": self.session_token().await,
+                    "session_token": self.session_token().await,
                     "request_id": Uuid::new_v4().to_string(),
                     "tool_name": tool.inner_name,
                     "args": args,
-                    "context": context.clone(),
-                    "attachments": context.get("attachments").cloned().unwrap_or_else(|| json!([]))
+                    "context": context,
                 }),
                 self.request_timeout(),
             )
@@ -417,19 +472,21 @@ impl PluginClient {
         } else {
             self.restart_attempts.store(0, Ordering::Relaxed);
         }
-        let mut result = plugin_tool_result(result?)?;
-        // Snapshot before releasing the process lock: its next call may reuse the output path.
-        if let (Some(store), Some(presentation)) = (&tool.media_store, &mut result.presentation) {
-            store
-                .snapshot(
-                    ctx,
-                    &self.workspace,
-                    self.manifest.permissions.workspace != "none",
-                    presentation,
-                )
-                .await?;
+        let mut output = plugin_tool_result(result?)?;
+        let admitted = admit_plugin_media(
+            &self.manifest,
+            out_dir.path(),
+            workspace_mount.as_deref(),
+            admitter.as_deref(),
+            &output.declarations,
+        )
+        .await?;
+        let by_key: HashMap<String, MediaRef> = admitted.iter().cloned().collect();
+        if let Some(presentation) = output.result.presentation.as_mut() {
+            rewrite_presentation(presentation, &by_key, admitter.as_deref())?;
         }
-        Ok(result)
+        output.result.media = admitted.into_iter().map(|(_, media)| media).collect();
+        Ok(output.result)
     }
 
     async fn stop_session(&self, session: &mut Option<PluginSession>) {
@@ -507,7 +564,7 @@ impl PluginClient {
             child,
             stdin,
             stdout: BufReader::new(stdout),
-            _runtime_guard: runtime_guard,
+            runtime_guard,
         })
     }
 
@@ -618,72 +675,162 @@ struct PluginTool {
     inner_name: String,
     spec: ToolSpec,
     qualified_name: String,
-    media_store: Option<Arc<dyn PluginMediaStore>>,
 }
 
-struct MaterializedAttachments {
-    _directory: tempfile::TempDir,
-    context: Value,
+/// A host directory that is removed when the call ends, even on error.
+struct ScopedDir(PathBuf);
+
+impl ScopedDir {
+    fn create(path: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&path)
+            .with_context(|| format!("could not create {}", path.display()))?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
 }
 
-fn materialize_attachments(
+impl Drop for ScopedDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Media inputs materialized for one plugin call.
+struct MaterializedMedia {
+    _directory: Option<ScopedDir>,
+    items: Vec<Value>,
+}
+
+/// Copy the current turn's media into the plugin's private input directory.
+///
+/// Only ids the bound session can resolve are passed, so a plugin cannot name
+/// an arbitrary id and read another session's bytes. Large or offloaded
+/// references travel as metadata with `path = null`, keeping big videos out of
+/// the sandbox. The directory is removed when the call ends.
+fn materialize_media(
     plugin_root: &Path,
-    attachments: &[clawseed_api::provider::ImageAttachment],
-) -> Result<Option<MaterializedAttachments>> {
-    if attachments.is_empty() {
-        return Ok(None);
+    call_id: &str,
+    ctx: &dyn ToolContext,
+    admitter: Option<&dyn MediaAdmitter>,
+    args: &Value,
+) -> Result<MaterializedMedia> {
+    let empty = MaterializedMedia {
+        _directory: None,
+        items: Vec::new(),
+    };
+    let Some(admitter) = admitter else {
+        return Ok(empty);
+    };
+    let mut ids = Vec::new();
+    for attachment in ctx.image_attachments() {
+        push_media_id(&mut ids, &attachment.id);
     }
-    let input_root = plugin_root.join(".clawseed-input");
-    std::fs::create_dir_all(&input_root).with_context(|| {
-        format!(
-            "could not create plugin input directory {}",
-            input_root.display()
-        )
-    })?;
-    let directory = tempfile::Builder::new()
-        .prefix("images-")
-        .tempdir_in(&input_root)
-        .context("could not create plugin image input directory")?;
-    let directory_name = directory
-        .path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow!("plugin image input directory has no valid name"))?;
-    let mut items = Vec::with_capacity(attachments.len());
-    for attachment in attachments {
-        let source = attachment.resolved_path.as_deref().ok_or_else(|| {
-            anyhow!(
-                "image attachment {} has no resolved file path",
-                attachment.id
-            )
-        })?;
-        anyhow::ensure!(
-            source.is_file(),
-            "image attachment file is unavailable: {}",
-            source.display()
-        );
-        let filename = attachment.id.as_str();
-        let target = directory.path().join(filename);
-        std::fs::copy(source, &target).with_context(|| {
-            format!(
-                "could not materialize image attachment {} for plugin",
-                attachment.id
-            )
-        })?;
-        let guest_path = format!("/plugin/.clawseed-input/{directory_name}/{filename}");
-        items.push(serde_json::json!({
-            "id": attachment.id,
-            "path": guest_path,
-            "mime_type": attachment.mime_type,
-            "size_bytes": attachment.size_bytes,
-            "width": attachment.width,
-            "height": attachment.height
-        }));
+    collect_argument_media_ids(args, &mut ids);
+    if ids.is_empty() {
+        return Ok(empty);
     }
-    Ok(Some(MaterializedAttachments {
-        _directory: directory,
-        context: serde_json::json!({"attachments": items}),
-    }))
+    let directory = ScopedDir::create(plugin_root.join(".clawseed-input").join(call_id))?;
+    let mut items = Vec::new();
+    for id in ids {
+        // A foreign, deleted or tombstoned id is simply not offered.
+        let Ok((file, media)) = admitter.resolve(&id) else {
+            continue;
+        };
+        let mut item = json!({
+            "media_id": media.media_id,
+            "kind": media.kind.as_str(),
+            "name": media.name,
+            "mime_type": media.mime,
+            "size_bytes": media.bytes,
+            "width": media.width,
+            "height": media.height,
+            "path": Value::Null,
+            "excerpt": Value::Null,
+        });
+        if media.offloaded || media.bytes > MAX_MATERIALIZED_INPUT_BYTES {
+            item["unavailable_reason"] = json!("too_large");
+            items.push(item);
+            continue;
+        }
+        let target = directory.path().join(&media.media_id);
+        let copied = (|| -> Result<u64> {
+            let mut sink = std::fs::File::create(&target)
+                .with_context(|| format!("could not create {}", target.display()))?;
+            let mut limited = file.take(MAX_MATERIALIZED_INPUT_BYTES + 1);
+            let copied = std::io::copy(&mut limited, &mut sink)
+                .with_context(|| format!("could not materialize media {}", media.media_id))?;
+            sink.sync_all().ok();
+            Ok(copied)
+        })();
+        match copied {
+            Ok(copied) if copied <= MAX_MATERIALIZED_INPUT_BYTES => {
+                item["path"] = json!(format!(
+                    "/plugin/.clawseed-input/{call_id}/{}",
+                    media.media_id
+                ));
+            }
+            _ => {
+                let _ = std::fs::remove_file(&target);
+                item["unavailable_reason"] = json!("too_large");
+                items.push(item);
+                continue;
+            }
+        }
+        // Text documents get a host-generated excerpt so plugins need no parser.
+        if media.kind == MediaKind::Document
+            && media.mime.starts_with("text/")
+            && let Ok(page) = admitter.read_page(&media.media_id, 0, INPUT_EXCERPT_CHARS)
+        {
+            item["excerpt"] = json!(page.content);
+        }
+        items.push(item);
+    }
+    Ok(MaterializedMedia {
+        _directory: Some(directory),
+        items,
+    })
+}
+
+/// Accept only well-formed, opaque media ids, deduplicated and capped.
+fn push_media_id(ids: &mut Vec<String>, value: &str) {
+    if ids.len() >= MAX_INPUT_MEDIA
+        || !(value.starts_with("med_") || value.starts_with("wm_"))
+        || value.len() <= 4
+        || value.len() > 64
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || ids.iter().any(|id| id == value)
+    {
+        return;
+    }
+    ids.push(value.to_string());
+}
+
+/// Media ids may also appear inside tool arguments (e.g. "edit med_...").
+fn collect_argument_media_ids(value: &Value, ids: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            {
+                push_media_id(ids, token);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_argument_media_ids(item, ids);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_argument_media_ids(item, ids);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[async_trait]
@@ -700,61 +847,387 @@ impl Tool for PluginTool {
         self.spec.parameters.clone()
     }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> Result<ToolResult> {
-        let attachments = materialize_attachments(&self.client.root, _ctx.image_attachments())?;
-        let context = attachments
-            .as_ref()
-            .map(|value| value.context.clone())
-            .unwrap_or_else(|| serde_json::json!({}));
-        self.client.call(self, args, context, _ctx).await
+    async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> Result<ToolResult> {
+        self.client.call(self, args, ctx).await
     }
+}
+
+/// One entry of a plugin result's `media[]`: exactly one source is allowed.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PluginMediaDeclaration {
+    pub key: String,
+    pub kind: String,
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug)]
+struct PluginToolOutput {
+    result: ToolResult,
+    declarations: Vec<PluginMediaDeclaration>,
 }
 
 /// Convert the transport-neutral CETP result into the Agent tool result.
 ///
-/// Existing plugins may return any JSON value directly. New plugins can return
-/// `{ "output": ..., "presentation": ... }` to provide rich client content
-/// without putting media URLs into the LLM-facing text.
-fn plugin_tool_result(value: Value) -> Result<ToolResult> {
-    let (output_value, presentation) = match value {
+/// Plugins may return any JSON value directly, or
+/// `{ "output": ..., "media": [...], "presentation": ... }`. Media is declared
+/// separately so the host can admit it before anything reaches a client.
+fn plugin_tool_result(value: Value) -> Result<PluginToolOutput> {
+    let (output_value, presentation, declarations) = match value {
         Value::Object(mut object) => {
             let presentation = object
                 .remove("presentation")
                 .map(serde_json::from_value::<ToolPresentation>)
                 .transpose()
                 .context("invalid plugin tool presentation")?;
+            let declarations = match object.remove("media") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .into_iter()
+                    .map(serde_json::from_value::<PluginMediaDeclaration>)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .context("invalid plugin media declaration")?,
+                Some(_) => bail!("plugin media must be an array of declarations"),
+            };
             let output_value = object.remove("output").unwrap_or(Value::Object(object));
-            (output_value, presentation)
+            (output_value, presentation, declarations)
         }
-        value => (value, None),
+        value => (value, None, Vec::new()),
     };
     if let Some(presentation) = &presentation {
         presentation
             .validate()
             .context("invalid plugin tool presentation")?;
+        reject_legacy_media_blocks(presentation)?;
     }
     let output = match output_value {
         Value::String(value) => value,
         value => serde_json::to_string(&value)?,
     };
-    Ok(ToolResult {
-        success: true,
-        output,
-        error: None,
-        presentation,
+    Ok(PluginToolOutput {
+        result: ToolResult {
+            media: Vec::new(),
+            success: true,
+            output,
+            error: None,
+            presentation,
+        },
+        declarations,
     })
 }
 
-/// Host-side persistence for files returned by a local plugin.
-#[async_trait]
-pub trait PluginMediaStore: Send + Sync {
-    async fn snapshot(
-        &self,
-        ctx: &dyn ToolContext,
-        workspace: &Path,
-        can_read: bool,
-        presentation: &mut ToolPresentation,
-    ) -> Result<()>;
+/// v1 image/audio/video blocks carried a path or URL the host used to resolve
+/// implicitly. Media must now be declared in `media[]` and referenced by
+/// `media_key`/`media_id` in a v2 block; no compatibility branch is kept.
+fn reject_legacy_media_blocks(presentation: &ToolPresentation) -> Result<()> {
+    for block in &presentation.blocks {
+        if matches!(
+            block,
+            ContentBlock::Image { .. } | ContentBlock::Audio { .. } | ContentBlock::Video { .. }
+        ) {
+            bail!(
+                "PLUGIN_MEDIA_DECLARATION_REQUIRED: declare media in media[] and reference media_key/media_id in a v2 media block"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn media_error(error: clawseed_api::media::MediaError) -> anyhow::Error {
+    anyhow!("{}: {error}", error.code())
+}
+
+/// Per-call admission environment shared by every declared media item.
+struct MediaAdmission<'a> {
+    manifest: &'a PluginManifest,
+    out_dir: &'a Path,
+    workspace_mount: Option<&'a Path>,
+    admitter: &'a dyn MediaAdmitter,
+}
+
+/// Admit every declared media item and return it keyed by declaration key.
+///
+/// Runs while the plugin process lock is held, before the per-call output
+/// directory is removed.
+async fn admit_plugin_media(
+    manifest: &PluginManifest,
+    out_dir: &Path,
+    workspace_mount: Option<&Path>,
+    admitter: Option<&dyn MediaAdmitter>,
+    declarations: &[PluginMediaDeclaration],
+) -> Result<Vec<(String, MediaRef)>> {
+    if declarations.is_empty() {
+        return Ok(Vec::new());
+    }
+    if manifest.media_contract != Some(MEDIA_CONTRACT_V2) {
+        bail!(
+            "PLUGIN_MEDIA_CONTRACT_REQUIRED: returning media requires media_contract: {MEDIA_CONTRACT_V2}"
+        );
+    }
+    if manifest.permissions.media == "none" {
+        bail!("PLUGIN_MEDIA_PERMISSION_DENIED: permissions.media is none");
+    }
+    let admitter = admitter
+        .ok_or_else(|| anyhow!("MEDIA_STORAGE_UNAVAILABLE: no session media admission is bound"))?;
+    let env = MediaAdmission {
+        manifest,
+        out_dir,
+        workspace_mount,
+        admitter,
+    };
+    if declarations.len() > MAX_MEDIA_DECLARATIONS {
+        bail!("plugin declared more than {MAX_MEDIA_DECLARATIONS} media items");
+    }
+    let mut admitted = Vec::new();
+    let mut seen = HashSet::new();
+    for declaration in declarations {
+        let key = declaration.key.trim();
+        if key.is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
+            bail!("invalid plugin media key");
+        }
+        if !seen.insert(key.to_string()) {
+            bail!("duplicate plugin media key: {key}");
+        }
+        let kind = MediaKind::parse(&declaration.kind)
+            .ok_or_else(|| anyhow!("unsupported plugin media kind: {}", declaration.kind))?;
+        let name = declaration.name.as_deref().or_else(|| {
+            declaration
+                .path
+                .as_deref()
+                .and_then(|path| Path::new(path).file_name())
+                .and_then(|name| name.to_str())
+        });
+        let mime = declaration.mime_type.as_deref();
+        let media = match (
+            &declaration.path,
+            &declaration.data_base64,
+            &declaration.url,
+        ) {
+            (Some(path), None, None) => {
+                admit_declared_path(&env, declaration.root.as_deref(), path, name, mime)?
+            }
+            (None, Some(data), None) => {
+                let bytes = decode_inline_media(data)?;
+                admitter
+                    .admit_bytes(name, mime, &bytes)
+                    .map_err(media_error)?
+            }
+            (None, None, Some(url)) => {
+                let bytes = download_plugin_media(manifest, url).await?;
+                admitter
+                    .admit_bytes(name, mime, &bytes)
+                    .map_err(media_error)?
+            }
+            _ => bail!("plugin media {key} must carry exactly one of path, data_base64 or url"),
+        };
+        if media.kind != kind {
+            bail!(
+                "PLUGIN_MEDIA_KIND_MISMATCH: {key} declared {} but content is {}",
+                declaration.kind,
+                media.kind.as_str()
+            );
+        }
+        admitted.push((key.to_string(), media));
+    }
+    Ok(admitted)
+}
+
+/// Resolve a declared root-relative path and admit the file.
+///
+/// `out` is this call's temporary directory; `workspace` is the plugin's actual
+/// mount (never the agent cwd) and additionally requires write permissions.
+/// The read-only plugin directory can never be an output root.
+fn admit_declared_path(
+    env: &MediaAdmission<'_>,
+    root: Option<&str>,
+    path: &str,
+    name: Option<&str>,
+    declared_mime: Option<&str>,
+) -> Result<MediaRef> {
+    let relative = Path::new(path);
+    if path.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        bail!("PLUGIN_MEDIA_PATH_INVALID: media path must be relative without ..: {path}");
+    }
+    match root.unwrap_or("out") {
+        "out" => {
+            let canonical_root = env
+                .out_dir
+                .canonicalize()
+                .map_err(|_| anyhow!("PLUGIN_MEDIA_PATH_INVALID: call output directory is gone"))?;
+            let canonical = env.out_dir.join(relative).canonicalize().map_err(|_| {
+                anyhow!("PLUGIN_MEDIA_PATH_INVALID: output file is missing: {path}")
+            })?;
+            // canonicalize resolves symlinks, so any difference means the path
+            // left the call directory or traversed a link.
+            if canonical != canonical_root.join(relative) {
+                bail!("PLUGIN_MEDIA_PATH_INVALID: output path resolves outside the call directory");
+            }
+            env.admitter
+                .admit_file(&canonical, name, declared_mime)
+                .map_err(media_error)
+        }
+        "workspace" => {
+            if env.manifest.permissions.media != "write"
+                || env.manifest.permissions.workspace != "write"
+            {
+                bail!(
+                    "PLUGIN_MEDIA_PERMISSION_DENIED: root=workspace requires media=write and workspace=write"
+                );
+            }
+            let mount = env.workspace_mount.ok_or_else(|| {
+                anyhow!("PLUGIN_MEDIA_PERMISSION_DENIED: plugin has no workspace mount")
+            })?;
+            env.admitter
+                .admit_workspace_file(mount, relative, None)
+                .map_err(media_error)
+        }
+        "plugin" => bail!(
+            "PLUGIN_MEDIA_PERMISSION_DENIED: the plugin directory is read-only and cannot be a media output root"
+        ),
+        other => bail!("PLUGIN_MEDIA_PATH_INVALID: unsupported media root: {other}"),
+    }
+}
+
+fn decode_inline_media(data: &str) -> Result<Vec<u8>> {
+    // Bound the encoded form before allocating the decoded buffer.
+    if data.len() > MAX_INLINE_MEDIA_BYTES * 2 {
+        bail!("PLUGIN_MEDIA_TOO_LARGE: inline media exceeds {MAX_INLINE_MEDIA_BYTES} bytes");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .context("invalid base64 media payload")?;
+    if bytes.len() > MAX_INLINE_MEDIA_BYTES {
+        bail!("PLUGIN_MEDIA_TOO_LARGE: inline media exceeds {MAX_INLINE_MEDIA_BYTES} bytes");
+    }
+    Ok(bytes)
+}
+
+/// Download a declared HTTPS URL with the same SSRF posture as `http_request`:
+/// no redirects, no userinfo, no private/local hosts, and a hard byte ceiling.
+async fn download_plugin_media(manifest: &PluginManifest, url: &str) -> Result<Vec<u8>> {
+    if manifest.permissions.network != "allow" {
+        bail!("PLUGIN_MEDIA_PERMISSION_DENIED: downloading media requires network=allow");
+    }
+    if !url.starts_with("https://") {
+        bail!("PLUGIN_MEDIA_URL_INVALID: media URL must use HTTPS");
+    }
+    let host = crate::http_request::extract_host(url)?;
+    if crate::http_request::is_private_or_local_host(&host) {
+        bail!("PLUGIN_MEDIA_URL_INVALID: media URL host is not allowed");
+    }
+    // A public name can still resolve to a private address.
+    let addresses = tokio::net::lookup_host((host.as_str(), 443))
+        .await
+        .context("could not resolve media URL host")?;
+    let mut resolved = false;
+    for address in addresses {
+        resolved = true;
+        if crate::http_request::is_private_or_local_host(&address.ip().to_string()) {
+            bail!("PLUGIN_MEDIA_URL_INVALID: media URL resolves to a private address");
+        }
+    }
+    if !resolved {
+        bail!("PLUGIN_MEDIA_URL_INVALID: media URL host did not resolve");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .context("media download failed")?;
+    if !response.status().is_success() {
+        bail!(
+            "PLUGIN_MEDIA_URL_INVALID: media download returned {}",
+            response.status()
+        );
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_URL_MEDIA_BYTES)
+    {
+        bail!("PLUGIN_MEDIA_TOO_LARGE: media download exceeds {MAX_URL_MEDIA_BYTES} bytes");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("media download failed")? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_URL_MEDIA_BYTES as usize {
+            bail!("PLUGIN_MEDIA_TOO_LARGE: media download exceeds {MAX_URL_MEDIA_BYTES} bytes");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Replace plugin-declared keys with admitted ids and authoritative metadata.
+///
+/// An existing `media_id` must resolve inside the bound session, so a plugin
+/// cannot reference another session's media.
+fn rewrite_presentation(
+    presentation: &mut ToolPresentation,
+    admitted: &HashMap<String, MediaRef>,
+    admitter: Option<&dyn MediaAdmitter>,
+) -> Result<()> {
+    for block in &mut presentation.blocks {
+        let items = match block {
+            ContentBlock::Media { items, .. } | ContentBlock::File { items } => items,
+            _ => continue,
+        };
+        for item in items {
+            let media = if let Some(key) = item.media_key.take() {
+                admitted.get(&key).cloned().ok_or_else(|| {
+                    anyhow!("PLUGIN_MEDIA_UNKNOWN_KEY: presentation references undeclared media key {key}")
+                })?
+            } else if let Some(id) = item.media_id.as_deref() {
+                let admitter = admitter.ok_or_else(|| {
+                    anyhow!("MEDIA_STORAGE_UNAVAILABLE: cannot resolve media id {id}")
+                })?;
+                let (_file, media) = admitter.resolve(id).map_err(media_error)?;
+                media
+            } else {
+                bail!("media item requires media_id or media_key");
+            };
+            fill_media_item(item, &media);
+            if let Some(poster) = item.poster_media_id.as_deref() {
+                let admitter = admitter.ok_or_else(|| {
+                    anyhow!("MEDIA_STORAGE_UNAVAILABLE: cannot resolve poster media id")
+                })?;
+                admitter.resolve(poster).map_err(media_error)?;
+            }
+        }
+    }
+    presentation
+        .validate()
+        .context("invalid plugin tool presentation")?;
+    Ok(())
+}
+
+fn fill_media_item(item: &mut PresentationMediaItem, media: &MediaRef) {
+    item.media_id = Some(media.media_id.clone());
+    item.media_key = None;
+    item.mime = Some(media.mime.clone());
+    item.bytes = Some(media.bytes);
+    item.width = media.width;
+    item.height = media.height;
+    item.duration_ms = media.duration_ms;
+    item.name = Some(media.name.clone());
 }
 
 /// Discover and initialize enabled local plugins.
@@ -762,13 +1235,12 @@ pub async fn load_plugin_tools(
     workspace_dir: &Path,
     config: &PluginsConfig,
 ) -> Vec<PluginToolRegistration> {
-    load_plugin_tools_with_media_store(workspace_dir, config, None, &[]).await
+    load_plugin_tools_with_mounts(workspace_dir, config, &[]).await
 }
 
-pub async fn load_plugin_tools_with_media_store(
+pub async fn load_plugin_tools_with_mounts(
     workspace_dir: &Path,
     config: &PluginsConfig,
-    media_store: Option<Arc<dyn PluginMediaStore>>,
     mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> Vec<PluginToolRegistration> {
     if !config.enabled || config.max_loaded == 0 {
@@ -858,7 +1330,6 @@ pub async fn load_plugin_tools_with_media_store(
                         inner_name,
                         spec,
                         qualified_name,
-                        media_store: media_store.clone(),
                     }),
                     source: ToolSource::Plugin {
                         plugin_id: plugin_id.clone(),
@@ -882,8 +1353,11 @@ fn valid_tool_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clawseed_api::media::{MediaError, MediaPage};
     use clawseed_config::schema::PluginsConfig;
     use std::fs;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
 
     struct TestContext {
@@ -896,12 +1370,13 @@ mod tests {
         }
     }
 
-    struct ImageContext {
+    struct MediaContext {
         workspace: PathBuf,
         images: Vec<clawseed_api::provider::ImageAttachment>,
+        admitter: Option<Arc<dyn MediaAdmitter>>,
     }
 
-    impl ToolContext for ImageContext {
+    impl ToolContext for MediaContext {
         fn workspace_dir(&self) -> &Path {
             &self.workspace
         }
@@ -909,21 +1384,177 @@ mod tests {
         fn image_attachments(&self) -> &[clawseed_api::provider::ImageAttachment] {
             &self.images
         }
+
+        fn media_admitter(&self) -> Option<Arc<dyn MediaAdmitter>> {
+            self.admitter.clone()
+        }
     }
 
     fn runtime_configured() -> bool {
         std::env::var_os("CLAWSEED_PROOT_RUNTIME_DIR").is_some()
     }
 
-    #[test]
-    fn validates_python_and_node_manifests() {
-        let root = tempdir().unwrap();
-        let entry = root.path().join("entry.py");
-        fs::write(&entry, "print('ok')").unwrap();
-        let manifest = PluginManifest {
+    const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    fn png_bytes() -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(PNG_1X1)
+            .unwrap()
+    }
+
+    /// In-memory stand-in for the gateway's session-bound admitter.
+    struct MockAdmitter {
+        dir: PathBuf,
+        next: AtomicUsize,
+        items: Mutex<HashMap<String, (PathBuf, MediaRef)>>,
+    }
+
+    impl MockAdmitter {
+        fn new(dir: &Path) -> Self {
+            Self {
+                dir: dir.to_path_buf(),
+                next: AtomicUsize::new(1),
+                items: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn classify(bytes: &[u8], name: &str) -> (MediaKind, &'static str) {
+            if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                (MediaKind::Image, "image/png")
+            } else if bytes.starts_with(b"%PDF") {
+                (MediaKind::Document, "application/pdf")
+            } else if name.ends_with(".mp4") {
+                (MediaKind::Video, "video/mp4")
+            } else {
+                (MediaKind::Document, "text/plain")
+            }
+        }
+
+        fn record(&self, id: String, bytes: &[u8], name: &str, offloaded: bool) -> MediaRef {
+            let path = self.dir.join(&id);
+            fs::write(&path, bytes).unwrap();
+            let (kind, mime) = Self::classify(bytes, name);
+            let media = MediaRef {
+                media_id: id.clone(),
+                kind,
+                mime: mime.into(),
+                bytes: bytes.len() as u64,
+                width: (kind == MediaKind::Image).then_some(1),
+                height: (kind == MediaKind::Image).then_some(1),
+                duration_ms: None,
+                name: name.into(),
+                sha256: "0".repeat(64),
+                offloaded,
+            };
+            self.items.lock().unwrap().insert(id, (path, media.clone()));
+            media
+        }
+
+        fn store(&self, prefix: &str, bytes: &[u8], name: &str) -> MediaRef {
+            let n = self.next.fetch_add(1, Ordering::SeqCst);
+            self.record(format!("{prefix}_{n}"), bytes, name, false)
+        }
+
+        fn seed(&self, id: &str, bytes: &[u8], name: &str) -> MediaRef {
+            self.record(id.into(), bytes, name, false)
+        }
+
+        fn mark_offloaded(&self, id: &str) {
+            self.items.lock().unwrap().get_mut(id).unwrap().1.offloaded = true;
+        }
+    }
+
+    impl MediaAdmitter for MockAdmitter {
+        fn admit_bytes(
+            &self,
+            name: Option<&str>,
+            _declared_mime: Option<&str>,
+            bytes: &[u8],
+        ) -> Result<MediaRef, MediaError> {
+            Ok(self.store("med", bytes, name.unwrap_or("file")))
+        }
+
+        fn snapshot_path(
+            &self,
+            path: &Path,
+            _turn_id: Option<&str>,
+        ) -> Result<MediaRef, MediaError> {
+            let bytes = fs::read(path).map_err(|_| MediaError::PathUnavailable)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            Ok(self.store("wm", &bytes, &name))
+        }
+
+        fn read_page(
+            &self,
+            media_id: &str,
+            start: u64,
+            count: u64,
+        ) -> Result<MediaPage, MediaError> {
+            let items = self.items.lock().unwrap();
+            let (path, _) = items.get(media_id).ok_or(MediaError::NotFound)?;
+            let text = fs::read_to_string(path).map_err(|_| MediaError::PathUnavailable)?;
+            let chars: Vec<char> = text.chars().collect();
+            let start = (start as usize).min(chars.len());
+            let end = start.saturating_add(count as usize).min(chars.len());
+            Ok(MediaPage {
+                media_id: media_id.into(),
+                content: chars[start..end].iter().collect(),
+                start: start as u64,
+                next: (end < chars.len()).then_some(end as u64),
+                eof: end >= chars.len(),
+                total_chars: chars.len() as u64,
+            })
+        }
+
+        fn admit_file(
+            &self,
+            path: &Path,
+            name: Option<&str>,
+            _declared_mime: Option<&str>,
+        ) -> Result<MediaRef, MediaError> {
+            let bytes = fs::read(path).map_err(|_| MediaError::PathUnavailable)?;
+            let fallback = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            Ok(self.store("med", &bytes, name.unwrap_or(&fallback)))
+        }
+
+        fn admit_workspace_file(
+            &self,
+            root: &Path,
+            path: &Path,
+            _turn_id: Option<&str>,
+        ) -> Result<MediaRef, MediaError> {
+            let bytes = fs::read(root.join(path)).map_err(|_| MediaError::PathUnavailable)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            Ok(self.store("wm", &bytes, &name))
+        }
+
+        fn resolve(&self, media_id: &str) -> Result<(std::fs::File, MediaRef), MediaError> {
+            let items = self.items.lock().unwrap();
+            let (path, media) = items.get(media_id).ok_or(MediaError::NotFound)?;
+            Ok((
+                fs::File::open(path).map_err(|_| MediaError::PathUnavailable)?,
+                media.clone(),
+            ))
+        }
+    }
+
+    fn manifest_with(media: &str, contract: Option<u32>, workspace: &str) -> PluginManifest {
+        PluginManifest {
             schema_version: 1,
-            plugin_id: "example.weather".into(),
-            name: "Weather".into(),
+            plugin_id: "example.media".into(),
+            name: "Media".into(),
             version: "0.1.0".into(),
             description: None,
             entry: "entry.py".into(),
@@ -935,13 +1566,662 @@ mod tests {
                 language: "python".into(),
                 components: vec!["python".into()],
             },
-            permissions: PermissionsConfig::default(),
+            media_contract: contract,
+            permissions: PermissionsConfig {
+                workspace: workspace.into(),
+                media: media.into(),
+                network: "deny".into(),
+                environment: Vec::new(),
+            },
             limits: LimitsConfig::default(),
-        };
+        }
+    }
+
+    fn plugin_root() -> tempfile::TempDir {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join("entry.py"), "print('ok')").unwrap();
+        root
+    }
+
+    fn declaration(key: &str, kind: &str, root: &str, path: &str) -> PluginMediaDeclaration {
+        PluginMediaDeclaration {
+            key: key.into(),
+            kind: kind.into(),
+            root: Some(root.into()),
+            path: Some(path.into()),
+            mime_type: None,
+            name: None,
+            data_base64: None,
+            url: None,
+        }
+    }
+
+    #[test]
+    fn validates_python_and_node_manifests() {
+        let root = plugin_root();
+        let manifest = manifest_with("none", None, "none");
         assert!(manifest.validate(root.path()).is_ok());
         let mut node_manifest = manifest.clone();
         node_manifest.runtime.language = "node".into();
         assert!(node_manifest.validate(root.path()).is_ok());
+    }
+
+    #[test]
+    fn media_contract_is_required_for_media_permissions_and_must_be_two() {
+        let root = plugin_root();
+        let error = manifest_with("read", None, "none")
+            .validate(root.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("PLUGIN_MEDIA_CONTRACT_REQUIRED"), "{error}");
+        for bad in [1u32, 3] {
+            let error = manifest_with("none", Some(bad), "none")
+                .validate(root.path())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("PLUGIN_MEDIA_CONTRACT_UNSUPPORTED"),
+                "{error}"
+            );
+        }
+        assert!(
+            manifest_with("write", Some(2), "write")
+                .validate(root.path())
+                .is_ok()
+        );
+        // A plain-text plugin may omit both fields.
+        assert!(
+            manifest_with("none", None, "read")
+                .validate(root.path())
+                .is_ok()
+        );
+        let mut invalid = manifest_with("none", None, "none");
+        invalid.permissions.media = "readwrite".into();
+        assert!(
+            invalid
+                .validate(root.path())
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported media permission")
+        );
+    }
+
+    #[test]
+    fn plugin_result_preserves_legacy_json_values() {
+        let output = plugin_tool_result(json!({"temperature": 21})).unwrap();
+        assert_eq!(output.result.output, r#"{"temperature":21}"#);
+        assert!(output.result.presentation.is_none());
+        assert!(output.declarations.is_empty());
+    }
+
+    #[test]
+    fn plugin_result_parses_media_declarations_and_v2_presentation() {
+        let output = plugin_tool_result(json!({
+            "output": "generated cat.png",
+            "media": [{
+                "key": "cat",
+                "kind": "image",
+                "root": "out",
+                "path": "cat.png",
+                "mime_type": "image/png"
+            }],
+            "presentation": {
+                "version": 2,
+                "blocks": [{
+                    "type": "media",
+                    "kind": "image",
+                    "items": [{"media_key": "cat"}]
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(output.result.output, "generated cat.png");
+        assert_eq!(output.declarations.len(), 1);
+        assert_eq!(output.declarations[0].key, "cat");
+        assert_eq!(output.declarations[0].root.as_deref(), Some("out"));
+        assert!(output.result.media.is_empty(), "host admits media later");
+    }
+
+    #[test]
+    fn plugin_result_rejects_implicit_v1_media_blocks() {
+        for media in [
+            json!({"path": "result.png", "mime_type": "image/png"}),
+            json!({"url": "https://cdn.example.com/result.png"}),
+        ] {
+            let error = plugin_tool_result(json!({
+                "output": "x",
+                "presentation": {
+                    "version": 1,
+                    "blocks": [{"type": "image", "media": media}]
+                }
+            }))
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("PLUGIN_MEDIA_DECLARATION_REQUIRED"),
+                "{error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_result_rejects_non_array_media() {
+        assert!(
+            plugin_tool_result(json!({"output": "x", "media": {"key": "cat"}}))
+                .unwrap_err()
+                .to_string()
+                .contains("array of declarations")
+        );
+    }
+
+    #[tokio::test]
+    async fn admits_out_root_media_for_read_only_workspace_plugins() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let out_dir = root.path().join("out-call");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("cat.png"), png_bytes()).unwrap();
+        let manifest = manifest_with("read", Some(2), "read");
+        let admitted = admit_plugin_media(
+            &manifest,
+            &out_dir,
+            None,
+            Some(&admitter),
+            &[declaration("cat", "image", "out", "cat.png")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].0, "cat");
+        assert!(admitted[0].1.media_id.starts_with("med_"));
+        assert_eq!(admitted[0].1.kind, MediaKind::Image);
+    }
+
+    #[tokio::test]
+    async fn workspace_root_requires_write_permissions_and_uses_the_plugin_mount() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let out_dir = root.path().join("out-call");
+        fs::create_dir_all(&out_dir).unwrap();
+        let mount = root.path().join("anchor");
+        fs::create_dir_all(&mount).unwrap();
+        fs::write(mount.join("report.png"), png_bytes()).unwrap();
+
+        let denied = manifest_with("read", Some(2), "write");
+        let error = admit_plugin_media(
+            &denied,
+            &out_dir,
+            Some(&mount),
+            Some(&admitter),
+            &[declaration("r", "image", "workspace", "report.png")],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("PLUGIN_MEDIA_PERMISSION_DENIED"),
+            "{error}"
+        );
+
+        let allowed = manifest_with("write", Some(2), "write");
+        let admitted = admit_plugin_media(
+            &allowed,
+            &out_dir,
+            Some(&mount),
+            Some(&admitter),
+            &[declaration("r", "image", "workspace", "report.png")],
+        )
+        .await
+        .unwrap();
+        assert!(admitted[0].1.media_id.starts_with("wm_"));
+
+        // Without a workspace mount the same declaration cannot be resolved.
+        let error = admit_plugin_media(
+            &allowed,
+            &out_dir,
+            None,
+            Some(&admitter),
+            &[declaration("r", "image", "workspace", "report.png")],
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no workspace mount"));
+    }
+
+    #[tokio::test]
+    async fn rejects_unsafe_output_roots_and_paths() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let out_dir = root.path().join("out-call");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("cat.png"), png_bytes()).unwrap();
+        let outside = root.path().join("outside.png");
+        fs::write(&outside, png_bytes()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, out_dir.join("link.png")).unwrap();
+        let manifest = manifest_with("write", Some(2), "write");
+
+        for (declaration_item, expected) in [
+            (declaration("a", "image", "plugin", "cat.png"), "read-only"),
+            (
+                declaration("b", "image", "out", "../outside.png"),
+                "PATH_INVALID",
+            ),
+            (
+                declaration("c", "image", "out", "/etc/passwd"),
+                "PATH_INVALID",
+            ),
+            (
+                declaration("d", "image", "out", "missing.png"),
+                "PATH_INVALID",
+            ),
+            (
+                declaration("e", "image", "bogus", "cat.png"),
+                "PATH_INVALID",
+            ),
+        ] {
+            let error = admit_plugin_media(
+                &manifest,
+                &out_dir,
+                Some(root.path()),
+                Some(&admitter),
+                &[declaration_item],
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+
+        #[cfg(unix)]
+        {
+            let error = admit_plugin_media(
+                &manifest,
+                &out_dir,
+                Some(root.path()),
+                Some(&admitter),
+                &[declaration("f", "image", "out", "link.png")],
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("outside the call directory"),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn admission_enforces_contract_permission_kind_and_keys() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let out_dir = root.path().join("out-call");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("cat.png"), png_bytes()).unwrap();
+        let items = [declaration("cat", "image", "out", "cat.png")];
+
+        let error = admit_plugin_media(
+            &manifest_with("read", None, "none"),
+            &out_dir,
+            None,
+            Some(&admitter),
+            &items,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("PLUGIN_MEDIA_CONTRACT_REQUIRED"),
+            "{error}"
+        );
+
+        let error = admit_plugin_media(
+            &manifest_with("none", Some(2), "none"),
+            &out_dir,
+            None,
+            Some(&admitter),
+            &items,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("PLUGIN_MEDIA_PERMISSION_DENIED"),
+            "{error}"
+        );
+
+        let error = admit_plugin_media(
+            &manifest_with("read", Some(2), "none"),
+            &out_dir,
+            None,
+            None,
+            &items,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("MEDIA_STORAGE_UNAVAILABLE"),
+            "{error}"
+        );
+
+        let error = admit_plugin_media(
+            &manifest_with("read", Some(2), "none"),
+            &out_dir,
+            None,
+            Some(&admitter),
+            &[declaration("cat", "video", "out", "cat.png")],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("PLUGIN_MEDIA_KIND_MISMATCH"),
+            "{error}"
+        );
+
+        let error = admit_plugin_media(
+            &manifest_with("read", Some(2), "none"),
+            &out_dir,
+            None,
+            Some(&admitter),
+            &[
+                declaration("cat", "image", "out", "cat.png"),
+                declaration("cat", "image", "out", "cat.png"),
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("duplicate"), "{error}");
+
+        // No declarations is always fine, even for a plain-text plugin.
+        assert!(
+            admit_plugin_media(
+                &manifest_with("none", None, "none"),
+                &out_dir,
+                None,
+                None,
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn inline_and_url_media_sources_are_bounded_and_permission_checked() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let out_dir = root.path().join("out-call");
+        fs::create_dir_all(&out_dir).unwrap();
+        let manifest = manifest_with("read", Some(2), "none");
+
+        let inline = PluginMediaDeclaration {
+            data_base64: Some(PNG_1X1.into()),
+            ..declaration("cat", "image", "out", "cat.png")
+        };
+        // path must not coexist with another source
+        let mut both = inline.clone();
+        both.path = Some("cat.png".into());
+        assert!(
+            admit_plugin_media(&manifest, &out_dir, None, Some(&admitter), &[both])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("exactly one of")
+        );
+        let mut only_inline = inline.clone();
+        only_inline.path = None;
+        only_inline.root = None;
+        let admitted =
+            admit_plugin_media(&manifest, &out_dir, None, Some(&admitter), &[only_inline])
+                .await
+                .unwrap();
+        assert_eq!(admitted[0].1.kind, MediaKind::Image);
+
+        let oversized = PluginMediaDeclaration {
+            path: None,
+            root: None,
+            data_base64: Some("A".repeat(MAX_INLINE_MEDIA_BYTES * 2 + 4)),
+            ..declaration("big", "image", "out", "big.png")
+        };
+        assert!(
+            admit_plugin_media(&manifest, &out_dir, None, Some(&admitter), &[oversized])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("PLUGIN_MEDIA_TOO_LARGE")
+        );
+
+        let url = PluginMediaDeclaration {
+            path: None,
+            root: None,
+            url: Some("https://example.com/cat.png".into()),
+            ..declaration("remote", "image", "out", "cat.png")
+        };
+        assert!(
+            admit_plugin_media(
+                &manifest,
+                &out_dir,
+                None,
+                Some(&admitter),
+                std::slice::from_ref(&url),
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("network=allow")
+        );
+        let mut online = manifest.clone();
+        online.permissions.network = "allow".into();
+        let mut insecure = url.clone();
+        insecure.url = Some("http://example.com/cat.png".into());
+        assert!(
+            admit_plugin_media(&online, &out_dir, None, Some(&admitter), &[insecure])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("HTTPS")
+        );
+        let mut local = url.clone();
+        local.url = Some("https://127.0.0.1/cat.png".into());
+        assert!(
+            admit_plugin_media(&online, &out_dir, None, Some(&admitter), &[local])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not allowed")
+        );
+    }
+
+    #[test]
+    fn presentation_keys_are_rewritten_to_admitted_ids() {
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        let media = admitter.seed("med_7", &png_bytes(), "cat.png");
+        let mut admitted = HashMap::new();
+        admitted.insert("cat".to_string(), media.clone());
+        let mut presentation = ToolPresentation::new_v2(vec![ContentBlock::Media {
+            kind: MediaKind::Image,
+            status: Some("done".into()),
+            job_id: None,
+            items: vec![PresentationMediaItem {
+                media_key: Some("cat".into()),
+                ..Default::default()
+            }],
+            prompt: None,
+            revised_prompt: None,
+            error: None,
+        }]);
+        rewrite_presentation(&mut presentation, &admitted, Some(&admitter)).unwrap();
+        let ContentBlock::Media { items, .. } = &presentation.blocks[0] else {
+            panic!("expected a media block");
+        };
+        assert_eq!(items[0].media_id.as_deref(), Some("med_7"));
+        assert!(items[0].media_key.is_none());
+        assert_eq!(items[0].mime.as_deref(), Some("image/png"));
+        assert_eq!(items[0].bytes, Some(media.bytes));
+        assert_eq!(items[0].name.as_deref(), Some("cat.png"));
+        let json = serde_json::to_string(&presentation).unwrap();
+        assert!(!json.contains("media_key"));
+    }
+
+    #[test]
+    fn presentation_rejects_unknown_keys_and_foreign_ids() {
+        let store = tempdir().unwrap();
+        let admitter = MockAdmitter::new(store.path());
+        admitter.seed("med_7", &png_bytes(), "cat.png");
+        let admitted = HashMap::new();
+        let block = |item: PresentationMediaItem| {
+            ToolPresentation::new_v2(vec![ContentBlock::File { items: vec![item] }])
+        };
+        let mut unknown = block(PresentationMediaItem {
+            media_key: Some("nope".into()),
+            ..Default::default()
+        });
+        assert!(
+            rewrite_presentation(&mut unknown, &admitted, Some(&admitter))
+                .unwrap_err()
+                .to_string()
+                .contains("PLUGIN_MEDIA_UNKNOWN_KEY")
+        );
+        let mut foreign = block(PresentationMediaItem {
+            media_id: Some("med_999".into()),
+            ..Default::default()
+        });
+        assert!(
+            rewrite_presentation(&mut foreign, &admitted, Some(&admitter))
+                .unwrap_err()
+                .to_string()
+                .contains("MEDIA_UNAVAILABLE")
+        );
+        let mut known = block(PresentationMediaItem {
+            media_id: Some("med_7".into()),
+            ..Default::default()
+        });
+        rewrite_presentation(&mut known, &admitted, Some(&admitter)).unwrap();
+    }
+
+    #[test]
+    fn materializes_session_media_and_cleans_up_after_the_call() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = Arc::new(MockAdmitter::new(store.path()));
+        admitter.seed("med_1", &png_bytes(), "cat.png");
+        admitter.seed("med_doc", b"hello document", "notes.txt");
+        let ctx = MediaContext {
+            workspace: root.path().to_path_buf(),
+            images: vec![clawseed_api::provider::ImageAttachment {
+                id: "med_1".into(),
+                mime_type: "image/png".into(),
+                size_bytes: 68,
+                width: 1,
+                height: 1,
+                resolved_path: None,
+            }],
+            admitter: Some(admitter.clone()),
+        };
+        let call_id = "call123";
+        let materialized = materialize_media(
+            root.path(),
+            call_id,
+            &ctx,
+            Some(admitter.as_ref()),
+            &json!({"document": "med_doc", "foreign": "med_999"}),
+        )
+        .unwrap();
+        assert_eq!(materialized.items.len(), 2);
+        let image = &materialized.items[0];
+        assert_eq!(image["media_id"], "med_1");
+        let guest_path = image["path"].as_str().unwrap();
+        assert_eq!(
+            guest_path,
+            format!("/plugin/.clawseed-input/{call_id}/med_1")
+        );
+        let host_path = root
+            .path()
+            .join(".clawseed-input")
+            .join(call_id)
+            .join("med_1");
+        assert!(host_path.is_file());
+        assert!(image["excerpt"].is_null());
+        let document = &materialized.items[1];
+        assert_eq!(document["media_id"], "med_doc");
+        assert_eq!(document["excerpt"], "hello document");
+        drop(materialized);
+        assert!(!root.path().join(".clawseed-input").join(call_id).exists());
+    }
+
+    #[test]
+    fn oversized_and_offloaded_inputs_are_metadata_only() {
+        let root = plugin_root();
+        let store = tempdir().unwrap();
+        let admitter = Arc::new(MockAdmitter::new(store.path()));
+        admitter.seed("med_big", b"small-on-disk", "clip.mp4");
+        admitter.mark_offloaded("med_big");
+        let ctx = MediaContext {
+            workspace: root.path().to_path_buf(),
+            images: Vec::new(),
+            admitter: Some(admitter.clone()),
+        };
+        let materialized = materialize_media(
+            root.path(),
+            "call456",
+            &ctx,
+            Some(admitter.as_ref()),
+            &json!({"media_id": "med_big"}),
+        )
+        .unwrap();
+        assert_eq!(materialized.items.len(), 1);
+        assert!(materialized.items[0]["path"].is_null());
+        assert_eq!(materialized.items[0]["unavailable_reason"], "too_large");
+        assert_eq!(materialized.items[0]["size_bytes"], 13);
+        assert!(
+            !root
+                .path()
+                .join(".clawseed-input")
+                .join("call456")
+                .join("med_big")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn without_an_admitter_no_media_is_offered() {
+        let root = plugin_root();
+        let ctx = TestContext {
+            workspace: root.path().to_path_buf(),
+        };
+        let materialized =
+            materialize_media(root.path(), "call789", &ctx, None, &json!({"id": "med_1"})).unwrap();
+        assert!(materialized.items.is_empty());
+        assert!(!root.path().join(".clawseed-input").exists());
+    }
+
+    #[test]
+    fn media_id_collection_is_opaque_deduplicated_and_capped() {
+        let mut ids = Vec::new();
+        collect_argument_media_ids(
+            &json!({"a": "med_1", "b": ["med_1", "wm_22"], "c": "att_legacy", "d": "med_../x"}),
+            &mut ids,
+        );
+        assert_eq!(ids, vec!["med_1".to_string(), "wm_22".to_string()]);
+        let mut capped = Vec::new();
+        for i in 0..(MAX_INPUT_MEDIA + 5) {
+            push_media_id(&mut capped, &format!("med_{i}"));
+        }
+        assert_eq!(capped.len(), MAX_INPUT_MEDIA);
+    }
+
+    #[test]
+    fn scoped_dirs_are_removed_on_drop() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("call");
+        {
+            let scoped = ScopedDir::create(path.clone()).unwrap();
+            fs::write(scoped.path().join("out.png"), png_bytes()).unwrap();
+            assert!(scoped.path().is_dir());
+        }
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -979,7 +2259,9 @@ for line in sys.stdin:
     elif method == "list_tools":
         data = {"tools": [{"name": "echo", "description": "Echo input", "parameters": {"type": "object"}}]}
     elif method == "execute_tool":
-        data = request["params"].get("context") if request["params"]["args"].get("return_context") else request["params"]["args"]
+        params = request["params"]
+        assert "attachments" not in params, "CETP v2 media contract removed attachments"
+        data = params.get("context") if params["args"].get("return_context") else params["args"]
     else:
         data = {}
     print(json.dumps({"id": request["id"], "status": "success", "data": data}), flush=True)
@@ -1008,28 +2290,110 @@ for line in sys.stdin:
         assert!(result.success);
         assert_eq!(result.output, r#"{"text":"hello"}"#);
 
-        let source = root.path().join("uploaded.png");
-        fs::write(&source, b"image-bytes").unwrap();
         let result = registration
             .tool
             .execute(
                 json!({"return_context": true}),
-                &ImageContext {
+                &TestContext {
                     workspace: root.path().to_path_buf(),
-                    images: vec![clawseed_api::provider::ImageAttachment {
-                        id: "att_0123456789abcdef0123456789abcdef".into(),
-                        mime_type: "image/png".into(),
-                        size_bytes: 11,
-                        width: 2,
-                        height: 3,
-                        resolved_path: Some(source),
-                    }],
                 },
             )
             .await
             .unwrap();
         assert!(result.success);
-        assert!(result.output.contains("/plugin/.clawseed-input/"));
+        assert!(result.output.contains("/out/"));
+        assert!(result.output.contains("\"media\":[]"));
+    }
+
+    #[tokio::test]
+    async fn plugin_generated_media_is_admitted_and_rewritten() {
+        if !runtime_configured() {
+            return;
+        }
+        let root = tempdir().unwrap();
+        let plugin = root.path().join("example.paint");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(
+            plugin.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "plugin_id": "example.paint",
+                "name": "Paint",
+                "version": "0.1.0",
+                "entry": "plugin.py",
+                "media_contract": 2,
+                "protocol": {"versions": [2], "transport": "stdio"},
+                "runtime": {"language": "python", "components": ["python"]},
+                "permissions": {"workspace": "read", "media": "read", "network": "deny"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("plugin.py"),
+            r#"import base64, json, os, sys
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "negotiate":
+        data = {"selected_version": 2}
+    elif method == "get_provider_info":
+        data = {"provider_id": "example.paint"}
+    elif method == "list_tools":
+        data = {"tools": [{"name": "paint", "description": "Paint", "parameters": {"type": "object"}}]}
+    elif method == "execute_tool":
+        out = request["params"]["context"]["output_dir"]
+        with open(os.path.join(out, "cat.png"), "wb") as handle:
+            handle.write(PNG)
+        data = {
+            "output": "painted",
+            "media": [{"key": "cat", "kind": "image", "root": "out", "path": "cat.png", "mime_type": "image/png"}],
+            "presentation": {"version": 2, "blocks": [{"type": "media", "kind": "image", "items": [{"media_key": "cat"}]}]},
+        }
+    else:
+        data = {}
+    print(json.dumps({"id": request["id"], "status": "success", "data": data}), flush=True)
+"#,
+        )
+        .unwrap();
+        let config = PluginsConfig {
+            enabled: true,
+            extra_roots: vec![root.path().to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let store = tempdir().unwrap();
+        let admitter = Arc::new(MockAdmitter::new(store.path()));
+        let registrations = load_plugin_tools(root.path(), &config).await;
+        assert_eq!(registrations.len(), 1);
+        let result = registrations[0]
+            .tool
+            .execute(
+                json!({}),
+                &MediaContext {
+                    workspace: root.path().to_path_buf(),
+                    images: Vec::new(),
+                    admitter: Some(admitter.clone()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.output, "painted");
+        assert_eq!(result.media.len(), 1);
+        let presentation = result.presentation.unwrap();
+        let ContentBlock::Media { items, .. } = &presentation.blocks[0] else {
+            panic!("expected a media block");
+        };
+        assert_eq!(
+            items[0].media_id.as_deref(),
+            Some(result.media[0].media_id.as_str())
+        );
+        assert!(items[0].media_key.is_none());
+        // The per-call input directory must not survive the call.
+        assert!(
+            !plugin.join(".clawseed-input").exists(),
+            "input directory must be cleaned up"
+        );
     }
 
     #[tokio::test]
@@ -1077,90 +2441,5 @@ input.on('line', (line) => {
         let registrations = load_plugin_tools(root.path(), &config).await;
         assert_eq!(registrations.len(), 1);
         assert_eq!(registrations[0].tool.name(), "example.node__echo");
-    }
-
-    #[test]
-    fn plugin_result_preserves_legacy_json_values() {
-        let result = plugin_tool_result(json!({"temperature": 21})).unwrap();
-        assert_eq!(result.output, r#"{"temperature":21}"#);
-        assert!(result.presentation.is_none());
-    }
-
-    #[test]
-    fn plugin_result_maps_and_validates_media_presentation() {
-        let result = plugin_tool_result(json!({
-            "output": "forecast",
-            "presentation": {
-                "version": 1,
-                "blocks": [{
-                    "type": "image",
-                    "media": {
-                        "url": "https://cdn.example.com/weather.png",
-                        "mime_type": "image/png"
-                    },
-                    "alt": "Weather chart"
-                }, {
-                    "type": "audio",
-                    "media": {
-                        "url": "https://cdn.example.com/forecast.mp3",
-                        "mime_type": "audio/mpeg"
-                    },
-                    "title": "Forecast"
-                }, {
-                    "type": "video",
-                    "media": {
-                        "url": "https://cdn.example.com/radar.mp4",
-                        "mime_type": "video/mp4"
-                    },
-                    "title": "Radar"
-                }]
-            }
-        }))
-        .unwrap();
-        assert_eq!(result.output, "forecast");
-        assert_eq!(result.presentation.as_ref().unwrap().blocks.len(), 3);
-    }
-
-    #[test]
-    fn plugin_result_rejects_insecure_media() {
-        let error = plugin_tool_result(json!({
-            "output": "unsafe",
-            "presentation": {
-                "version": 1,
-                "blocks": [{
-                    "type": "image",
-                    "media": {"url": "http://cdn.example.com/image.png"}
-                }]
-            }
-        }))
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("HTTPS"));
-    }
-
-    #[test]
-    fn materializes_current_turn_images_for_plugin_context() {
-        let root = tempdir().unwrap();
-        let source = root.path().join("uploaded.png");
-        fs::write(&source, b"png-bytes").unwrap();
-        let attachment = clawseed_api::provider::ImageAttachment {
-            id: "att_0123456789abcdef0123456789abcdef".into(),
-            mime_type: "image/png".into(),
-            size_bytes: 9,
-            width: 2,
-            height: 3,
-            resolved_path: Some(source),
-        };
-        let materialized = materialize_attachments(root.path(), &[attachment]).unwrap();
-        let materialized = materialized.unwrap();
-        let item = &materialized.context["attachments"][0];
-        let guest_path = item["path"].as_str().unwrap();
-        assert!(guest_path.starts_with("/plugin/.clawseed-input/"));
-        assert!(
-            materialized
-                ._directory
-                .path()
-                .join("att_0123456789abcdef0123456789abcdef")
-                .is_file()
-        );
     }
 }

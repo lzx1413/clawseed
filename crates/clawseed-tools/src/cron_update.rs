@@ -31,6 +31,7 @@ impl Tool for CronUpdateTool {
     async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!("Cron job {} updated", id),
             error: None,

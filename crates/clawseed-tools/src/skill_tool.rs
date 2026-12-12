@@ -59,6 +59,7 @@ impl Tool for SkillTool {
 
         if skill_name.is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: "Skill name is required.".into(),
                 error: Some("missing skill name".into()),
@@ -73,18 +74,21 @@ impl Tool for SkillTool {
 
         match action {
             "activate" => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Activating skill '{skill_name}'..."),
                 error: None,
                 presentation: None,
             }),
             "deactivate" => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Deactivating skill '{skill_name}'..."),
                 error: None,
                 presentation: None,
             }),
             _ => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: format!("Unknown action '{action}'. Use 'activate' or 'deactivate'."),
                 error: Some(format!("invalid action: {action}")),

@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clawseed_api::tool::{ContentBlock, MediaReference, Tool, ToolPresentation, ToolResult};
 use clawseed_api::tool_context::ToolContext;
 use tokio::sync::{mpsc, oneshot};
@@ -55,18 +54,20 @@ pub struct RemoteToolResult {
     pub error: Option<String>,
     /// Structured media or other rich content returned by the remote tool.
     pub presentation: Option<ToolPresentation>,
-    /// Media payloads referenced by relative paths in `presentation`.
+    /// Media ids uploaded by the client, mapped to presentation-relative paths.
     pub assets: Vec<RemoteToolAsset>,
 }
 
-/// A remote tool artifact transferred to the gateway before presentation.
+/// A remote tool artifact reference (protocol v2).
+///
+/// The client uploads bytes to `POST /api/sessions/{id}/media` first and only
+/// sends the resulting opaque id here; inline base64 payloads are retired.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct RemoteToolAsset {
+    /// Presentation-relative path this artifact belongs to.
     pub path: String,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(alias = "content", alias = "data")]
-    pub content_base64: String,
+    /// Opaque media id (`med_*`) owned by the current session.
+    pub media_id: String,
 }
 
 /// Handle shared between ws.rs and RemoteTool instances.
@@ -188,6 +189,7 @@ impl Tool for RemoteTool {
         // Send request to ws.rs handler
         if self.handle.request_tx.send(request).await.is_err() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("WebSocket handler not available".into()),
@@ -202,6 +204,7 @@ impl Tool for RemoteTool {
                 let mut result = result;
                 materialize_remote_media(&self.handle, ctx, &mut result).await?;
                 Ok(ToolResult {
+                    media: Vec::new(),
                     success: result.success,
                     output: result.output,
                     error: result.error,
@@ -209,12 +212,14 @@ impl Tool for RemoteTool {
                 })
             }
             Ok(Err(_)) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Response channel closed".into()),
                 presentation: None,
             }),
             Err(_) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -289,25 +294,27 @@ async fn materialize_remote_media(
             .assets
             .iter()
             .find(|asset| asset.path == path)
-            .ok_or_else(|| anyhow::anyhow!("Remote media payload missing for path: {path}"))?;
-        let bytes = STANDARD
-            .decode(&asset.content_base64)
-            .map_err(|error| anyhow::anyhow!("Invalid remote media payload for {path}: {error}"))?;
+            .ok_or_else(|| anyhow::anyhow!("Remote media id missing for path: {path}"))?;
+        let media_id = asset.media_id.clone();
         let backend_for_call = backend.clone();
         let session_key_for_call = session_key.clone();
         let user_id = user.user_id.clone();
-        let declared = declared_mime.or_else(|| asset.mime_type.clone());
-        let stored = tokio::task::spawn_blocking(move || {
-            backend_for_call.store_media_bytes(
-                &session_key_for_call,
-                &user_id,
-                kind,
-                declared.as_deref(),
-                &bytes,
-            )
+        // Resolve through the session-scoped store: this both authorizes the
+        // id and yields the authoritative kind/MIME metadata.
+        let resolved = tokio::task::spawn_blocking(move || {
+            backend_for_call.open_media(&session_key_for_call, &user_id, &media_id)
         })
         .await??;
-        replacements.insert(path, stored);
+        let (_, media) = resolved;
+        if media.kind.as_str() != kind {
+            anyhow::bail!("Remote media kind does not match its presentation for {path}");
+        }
+        if let Some(declared) = declared_mime.as_deref()
+            && !declared.eq_ignore_ascii_case(&media.mime)
+        {
+            anyhow::bail!("Declared media MIME does not match uploaded media for {path}");
+        }
+        replacements.insert(path, (media.media_id, media.mime));
     }
 
     for block in &mut presentation.blocks {
@@ -465,7 +472,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_tool_materializes_media_before_returning_presentation() {
+    async fn remote_tool_resolves_uploaded_media_before_returning_presentation() {
         let tmp = tempfile::tempdir().unwrap();
         let backend = Arc::new(SqliteSessionBackend::new(tmp.path()).unwrap());
         backend
@@ -478,6 +485,17 @@ mod tests {
                 image::ImageFormat::Png,
             )
             .unwrap();
+        // Protocol v2: the client uploads first and only sends the opaque id.
+        let uploaded = backend
+            .admit_media_bytes(
+                "gw_remote",
+                crate::LOCAL_OWNER_USER_ID,
+                Some("result.png"),
+                Some("image/png"),
+                &image_bytes,
+            )
+            .unwrap();
+        let uploaded_id = uploaded.media_id.clone();
 
         let (tx, mut rx) = mpsc::channel(32);
         let mut raw_handle = RemoteToolRegistryHandle::new(tx);
@@ -489,7 +507,6 @@ mod tests {
             serde_json::json!({"type": "object"}),
             handle,
         );
-        let encoded = STANDARD.encode(&image_bytes);
         tokio::spawn(async move {
             if let Some(req) = rx.recv().await {
                 let presentation = ToolPresentation::new(vec![ContentBlock::Image {
@@ -512,8 +529,7 @@ mod tests {
                     presentation: Some(presentation),
                     assets: vec![RemoteToolAsset {
                         path: "outputs/result.png".into(),
-                        mime_type: Some("image/png".into()),
-                        content_base64: encoded,
+                        media_id: uploaded_id,
                     }],
                 });
             }
@@ -534,14 +550,92 @@ mod tests {
         let presentation = result.presentation.unwrap();
         let value = serde_json::to_value(&presentation).unwrap();
         let asset_id = value["blocks"][0]["media"]["asset_id"].as_str().unwrap();
+        assert_eq!(asset_id, uploaded.media_id);
         assert!(value["blocks"][0]["media"].get("path").is_none());
-        let (mut file, mime) = backend
-            .open_asset("gw_remote", crate::LOCAL_OWNER_USER_ID, asset_id)
+        let (mut file, media) = backend
+            .open_media("gw_remote", crate::LOCAL_OWNER_USER_ID, asset_id)
             .unwrap();
         let mut saved = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut saved).unwrap();
-        assert_eq!(mime, "image/png");
+        assert_eq!(media.mime, "image/png");
         assert_eq!(saved, image_bytes);
+    }
+
+    #[tokio::test]
+    async fn remote_tool_rejects_media_from_another_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = Arc::new(SqliteSessionBackend::new(tmp.path()).unwrap());
+        backend
+            .bind_session_user("gw_remote", crate::LOCAL_OWNER_USER_ID)
+            .unwrap();
+        backend
+            .bind_session_user("gw_other", crate::LOCAL_OWNER_USER_ID)
+            .unwrap();
+        let png = {
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgb8(image::RgbImage::new(2, 2))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            bytes
+        };
+        let foreign = backend
+            .admit_media_bytes("gw_other", crate::LOCAL_OWNER_USER_ID, None, None, &png)
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut raw_handle = RemoteToolRegistryHandle::new(tx);
+        raw_handle.asset_store = Some(backend.clone());
+        let handle = Arc::new(raw_handle);
+        let tool = RemoteTool::new(
+            "image_tool".into(),
+            "Image tool".into(),
+            serde_json::json!({"type": "object"}),
+            handle,
+        );
+        let foreign_id = foreign.media_id.clone();
+        tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                let presentation = ToolPresentation::new(vec![ContentBlock::Image {
+                    media: MediaReference {
+                        path: Some("outputs/result.png".into()),
+                        asset_id: None,
+                        url: None,
+                        mime_type: None,
+                        thumbnail_url: None,
+                        width: None,
+                        height: None,
+                        duration_ms: None,
+                    },
+                    alt: None,
+                }]);
+                let _ = req.response_tx.send(RemoteToolResult {
+                    success: true,
+                    output: "ready".into(),
+                    error: None,
+                    presentation: Some(presentation),
+                    assets: vec![RemoteToolAsset {
+                        path: "outputs/result.png".into(),
+                        media_id: foreign_id,
+                    }],
+                });
+            }
+        });
+        let ctx = AgentToolContext::new(
+            tmp.path().into(),
+            Some(UserContext {
+                user_id: crate::LOCAL_OWNER_USER_ID.into(),
+                session_id: Some("remote".into()),
+                persona_id: None,
+            }),
+            None,
+            None,
+            vec![],
+        );
+        let error = tool.execute(serde_json::json!({}), &ctx).await.unwrap_err();
+        assert!(error.to_string().contains("unavailable"));
     }
 
     #[tokio::test]

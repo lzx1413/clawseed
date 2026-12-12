@@ -29,7 +29,7 @@ internal fun DraftImageStrip(images: List<ChatImageDraft>, file: (String) -> Fil
                     ZoomableChatImage(file(image.id))
                     if (image.preparing) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.chat_image_processing)) }
                     else if (image.uploading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.chat_image_uploading)) }
-                    else if (image.error != null || image.attachment == null) {
+                    else if (image.error != null || (image.attachment == null && image.mediaRef == null)) {
                         image.error?.let { Text(it, maxLines = 2, style = MaterialTheme.typography.labelSmall) }
                         ClawSeedTextButton(onClick = { onRetry(image.id) }) { Text(stringResource(R.string.common_retry)) }
                     }

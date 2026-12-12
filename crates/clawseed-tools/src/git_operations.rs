@@ -170,6 +170,7 @@ impl GitOperationsTool {
         );
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&result).unwrap_or_default(),
             error: None,
@@ -254,6 +255,7 @@ impl GitOperationsTool {
         result.insert("file_count".to_string(), json!(hunks.len()));
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&result).unwrap_or_default(),
             error: None,
@@ -298,6 +300,7 @@ impl GitOperationsTool {
         }
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&json!({ "commits": commits }))
                 .unwrap_or_default(),
@@ -335,6 +338,7 @@ impl GitOperationsTool {
         }
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&json!({
                 "current": current,
@@ -385,12 +389,14 @@ impl GitOperationsTool {
 
         match output {
             Ok(_) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Committed: {message}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Commit failed: {e}")),
@@ -418,12 +424,14 @@ impl GitOperationsTool {
 
         match output {
             Ok(_) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Staged: {paths}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Add failed: {e}")),
@@ -462,12 +470,14 @@ impl GitOperationsTool {
 
         match output {
             Ok(_) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!("Switched to branch: {branch_name}"),
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Checkout failed: {e}")),
@@ -508,12 +518,14 @@ impl GitOperationsTool {
 
         match output {
             Ok(out) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: out,
                 error: None,
                 presentation: None,
             }),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Stash {action} failed: {e}")),
@@ -593,6 +605,7 @@ impl Tool for GitOperationsTool {
             Some(op) => op,
             None => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some("Missing 'operation' parameter".into()),
@@ -606,6 +619,7 @@ impl Tool for GitOperationsTool {
             Ok(d) => d,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Invalid path: {e}")),
@@ -620,6 +634,7 @@ impl Tool for GitOperationsTool {
             .is_err()
         {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Not in a git repository".into()),
@@ -640,6 +655,7 @@ impl Tool for GitOperationsTool {
             "checkout" => self.git_checkout(args, &working_dir).await,
             "stash" => self.git_stash(args, &working_dir).await,
             _ => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Unknown operation: {operation}")),
@@ -650,6 +666,7 @@ impl Tool for GitOperationsTool {
         match result {
             Ok(result) => Ok(result),
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(e.to_string()),

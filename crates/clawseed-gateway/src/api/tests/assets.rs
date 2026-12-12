@@ -2,86 +2,80 @@ use super::*;
 use crate::session_backend::SessionBackend;
 use crate::session_sqlite::SqliteSessionBackend;
 use clawseed_agent::context::AgentToolContext;
-use clawseed_api::provider::ChatMessage;
+use clawseed_api::provider::{ChatMessage, ImageAttachment};
 use clawseed_api::tool::ToolPresentation;
 use clawseed_api::user_profile::UserContext;
-use clawseed_tools::plugins::PluginMediaStore;
 use serde_json::json;
 
-fn context(root: &std::path::Path, id: &str) -> AgentToolContext {
-    AgentToolContext::new(
-        root.into(),
-        Some(UserContext {
-            user_id: crate::LOCAL_OWNER_USER_ID.into(),
-            session_id: Some(id.into()),
-            persona_id: None,
-        }),
-        None,
-        None,
-        vec![],
-    )
-}
-
-fn media(path: &str, kind: &str, mime: &str) -> ToolPresentation {
-    serde_json::from_value(
-        json!({"version":1,"blocks":[{"type":kind,"media":{"mime_type":mime,"path":path}}]}),
-    )
+/// A presentation v2 media card referencing an admitted workspace snapshot.
+fn v2_media_presentation(media: &clawseed_api::media::MediaRef) -> ToolPresentation {
+    serde_json::from_value(json!({
+        "version": 2,
+        "blocks": [{
+            "type": "media",
+            "kind": media.kind.as_str(),
+            "items": [{
+                "media_id": media.media_id,
+                "mime": media.mime,
+                "bytes": media.bytes,
+                "name": media.name
+            }]
+        }]
+    }))
     .unwrap()
 }
 
 #[tokio::test]
-async fn session_assets_preserve_each_turn_after_restart_and_delete() {
+async fn workspace_media_presentations_survive_restart_and_session_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let owner = crate::LOCAL_OWNER_USER_ID;
     let backend = SqliteSessionBackend::new(root).unwrap();
     let mut expected = Vec::new();
     for (index, id) in ["chat", "chat", "task"].into_iter().enumerate() {
         let key = format!("gw_{id}");
-        backend
-            .bind_session_user(&key, crate::LOCAL_OWNER_USER_ID)
-            .unwrap();
+        backend.bind_session_user(&key, owner).unwrap();
         let img = image::RgbImage::new(2 + index as u32, 3);
         img.save(root.join("output.png")).unwrap();
-        let mut p = media("output.png", "image", "image/png");
-        backend
-            .snapshot(&context(root, id), root, true, &mut p)
-            .await
+        let bytes = std::fs::read(root.join("output.png")).unwrap();
+        let media = backend
+            .snapshot_workspace_file(&key, owner, root, std::path::Path::new("output.png"), None)
             .unwrap();
+        let presentation = v2_media_presentation(&media);
         backend
             .append(&key, &ChatMessage::assistant("done"))
             .unwrap();
-        backend.set_last_assistant_presentation(&key, &p).unwrap();
-        expected.push((key, p, std::fs::read(root.join("output.png")).unwrap()));
+        backend
+            .set_last_assistant_presentation(&key, &presentation)
+            .unwrap();
+        expected.push((key, presentation, media.media_id, bytes));
     }
     drop(backend);
     let backend = SqliteSessionBackend::new(root).unwrap();
-    for (i, (key, p, bytes)) in expected.iter().enumerate() {
+    for (i, (key, presentation, media_id, bytes)) in expected.iter().enumerate() {
         let msgs = backend.load_with_presentations(key);
         assert_eq!(
             msgs[if i == 1 { 1 } else { 0 }].presentation.as_ref(),
-            Some(p)
+            Some(presentation)
         );
-        let value = serde_json::to_value(p).unwrap();
-        let m = &value["blocks"][0]["media"];
-        assert!(m.get("path").is_none());
-        let (mut file, mime) = backend
-            .open_asset(
-                key,
-                crate::LOCAL_OWNER_USER_ID,
-                m["asset_id"].as_str().unwrap(),
-            )
-            .unwrap();
-        assert_eq!(mime, "image/png");
+        // Clients only ever see an opaque id, never a server-local path.
+        let value = serde_json::to_value(presentation).unwrap();
+        assert!(value["blocks"][0]["items"][0].get("path").is_none());
+        let (mut file, media) = backend.open_workspace_media(key, owner, media_id).unwrap();
+        assert_eq!(media.mime, "image/png");
         let mut actual = vec![];
         std::io::Read::read_to_end(&mut file, &mut actual).unwrap();
         assert_eq!(&actual, bytes);
     }
     backend.delete_session("gw_chat").unwrap();
-    assert_eq!(
-        std::fs::read_dir(root.join("gateway/assets"))
-            .unwrap()
-            .count(),
-        1
+    let error = backend
+        .open_workspace_media("gw_chat", owner, &expected[0].2)
+        .unwrap_err();
+    assert_eq!(error.code(), "MEDIA_SESSION_GONE");
+    assert!(
+        backend
+            .open_workspace_media("gw_task", owner, &expected[2].2)
+            .is_ok()
     );
 }
 
@@ -97,52 +91,18 @@ async fn session_assets_http_range_auth_and_registration() {
     bytes[4..8].copy_from_slice(b"ftyp");
     let tail = bytes.len() - 2;
     bytes[tail..].copy_from_slice(b"ok");
-    std::fs::write(root.join("out.mp4"), &bytes).unwrap();
-    let ctx = context(root, "chat");
-    let mut p = media("out.mp4", "video", "video/mp4");
-    assert!(backend.snapshot(&ctx, root, false, &mut p).await.is_err());
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(root.parent().unwrap(), root.join("outside")).unwrap();
-        assert!(
-            backend
-                .snapshot(
-                    &ctx,
-                    root,
-                    true,
-                    &mut media("outside/file", "video", "video/mp4")
-                )
-                .await
-                .is_err()
-        );
-    }
-    assert!(
-        backend
-            .snapshot(
-                &ctx,
-                root,
-                true,
-                &mut media("../out.mp4", "video", "video/mp4")
-            )
-            .await
-            .is_err()
-    );
-    assert!(
-        backend
-            .snapshot(
-                &ctx,
-                root,
-                true,
-                &mut media("out.mp4", "video", "video/webm")
-            )
-            .await
-            .is_err()
-    );
-    backend.snapshot(&ctx, root, true, &mut p).await.unwrap();
-    let id = serde_json::to_value(&p).unwrap()["blocks"][0]["media"]["asset_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // The legacy asset endpoint is fed by the legacy byte store; plugin media
+    // now goes through the content-addressed store instead.
+    let (id, mime) = backend
+        .store_media_bytes(
+            "gw_chat",
+            crate::LOCAL_OWNER_USER_ID,
+            "video",
+            Some("video/mp4"),
+            &bytes,
+        )
+        .unwrap();
+    assert_eq!(mime, "video/mp4");
     let mut state = test_state(Default::default());
     state.session_backend = Some(backend);
     let path = Path(("chat".to_owned(), id.clone()));
@@ -235,54 +195,45 @@ fn remote_media_bytes_are_saved_as_session_assets() {
 
 #[tokio::test]
 #[ignore = "requires CLAWSEED_PROOT_RUNTIME_DIR with Python"]
-async fn uploaded_png_is_read_by_cetp_and_returned_as_a_session_asset() {
+async fn session_media_is_read_by_cetp_and_returned_as_admitted_media() {
     use std::fs;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let backend = Arc::new(SqliteSessionBackend::new(root).unwrap());
     let owner = crate::LOCAL_OWNER_USER_ID;
     backend.bind_session_user("gw_chat", owner).unwrap();
-    backend.bind_session_user("gw_other", owner).unwrap();
-    let mut state = test_state(Default::default());
-    state.session_backend = Some(backend.clone());
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(2, 3)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
-    let response = handle_api_image_upload(
-        State(state),
-        HeaderMap::new(),
-        Path("chat".into()),
-        png.get_ref().clone().into(),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let id = response_json(response).await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(
-        backend
-            .resolve_images("gw_other", owner, std::slice::from_ref(&id))
-            .is_err()
-    );
-    let images = backend.resolve_images("gw_chat", owner, &[id]).unwrap();
+    let png = png.into_inner();
+    let input = backend
+        .admit_media_bytes("gw_chat", owner, Some("cat.png"), Some("image/png"), &png)
+        .unwrap();
     let plugin = root.join(".clawseed/plugins/image.probe");
     fs::create_dir_all(&plugin).unwrap();
-    fs::write(plugin.join("manifest.json"), json!({
-        "schema_version":1,"plugin_id":"image.probe","name":"Image probe","version":"1",
-        "entry":"probe.py","protocol":{"versions":[2],"transport":"stdio"},
-        "runtime":{"language":"python","components":["python"]},"permissions":{"workspace":"write"}
-    }).to_string()).unwrap();
-    fs::write(plugin.join("probe.py"), r#"import json, sys, struct, zlib
+    fs::write(
+        plugin.join("manifest.json"),
+        json!({
+            "schema_version":1,"plugin_id":"image.probe","name":"Image probe","version":"1",
+            "entry":"probe.py","media_contract":2,
+            "protocol":{"versions":[2],"transport":"stdio"},
+            "runtime":{"language":"python","components":["python"]},
+            "permissions":{"workspace":"write","media":"read","network":"deny"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(plugin.join("probe.py"), r#"import json, os, sys, struct, zlib
 from pathlib import Path
 for line in sys.stdin:
     req = json.loads(line)
     method = req["method"]
     if method == "execute_tool":
         params = req["params"]
-        assert params["attachments"] == params["context"]["attachments"]
-        raw = Path(params["attachments"][0]["path"]).read_bytes()
+        assert "attachments" not in params
+        context = params["context"]
+        raw = Path(context["media"][0]["path"]).read_bytes()
         width, height = struct.unpack(">II", raw[16:24])
         offset, compressed = 8, bytearray()
         while offset < len(raw):
@@ -291,8 +242,13 @@ for line in sys.stdin:
                 compressed.extend(raw[offset+8:offset+8+length])
             offset += 12 + length
         assert len(zlib.decompress(compressed)) == height * (1 + width * 3)
-        Path("/workspace/result.png").write_bytes(raw)
-        data = {"output":f"{width}x{height}", "presentation":{"version":1,"blocks":[{"type":"image","media":{"path":"result.png","mime_type":"image/png"}}]}}
+        out = Path(context["output_dir"])
+        (out / "result.png").write_bytes(raw)
+        data = {
+            "output": f"{width}x{height}",
+            "media": [{"key":"result","kind":"image","root":"out","path":"result.png","mime_type":"image/png"}],
+            "presentation": {"version":2,"blocks":[{"type":"media","kind":"image","items":[{"media_key":"result"}]}]},
+        }
     elif method == "negotiate":
         data = {"selected_version":2,"session_token":"test"}
     elif method == "get_provider_info":
@@ -305,13 +261,7 @@ for line in sys.stdin:
         enabled: true,
         ..Default::default()
     };
-    let tools = clawseed_tools::plugins::load_plugin_tools_with_media_store(
-        root,
-        &config,
-        Some(backend.clone()),
-        &[],
-    )
-    .await;
+    let tools = clawseed_tools::plugins::load_plugin_tools_with_mounts(root, &config, &[]).await;
     assert_eq!(tools.len(), 1);
     let ctx = AgentToolContext::new(
         root.into(),
@@ -322,20 +272,35 @@ for line in sys.stdin:
         }),
         None,
         None,
-        images,
-    );
+        vec![ImageAttachment {
+            id: input.media_id.clone(),
+            mime_type: "image/png".into(),
+            size_bytes: png.len() as u64,
+            width: 2,
+            height: 3,
+            resolved_path: None,
+        }],
+    )
+    .with_media_admitter(Some(Arc::new(crate::media::SessionMediaAdmitter::new(
+        backend.clone(),
+        "gw_chat".into(),
+        owner.into(),
+        root.to_path_buf(),
+    ))));
     let result = tools[0].tool.execute(json!({}), &ctx).await.unwrap();
     assert_eq!(result.output, "2x3");
+    assert_eq!(result.media.len(), 1);
     let value = serde_json::to_value(result.presentation.unwrap()).unwrap();
-    let asset = value["blocks"][0]["media"]["asset_id"].as_str().unwrap();
-    let (mut file, _) = backend.open_asset("gw_chat", owner, asset).unwrap();
+    assert_eq!(
+        value["blocks"][0]["items"][0]["media_id"].as_str().unwrap(),
+        result.media[0].media_id
+    );
+    assert!(value["blocks"][0]["items"][0].get("media_key").is_none());
+    let (mut file, _) = backend
+        .open_media("gw_chat", owner, &result.media[0].media_id)
+        .unwrap();
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
-    assert_eq!(bytes, png.into_inner());
-    assert_eq!(
-        fs::read_dir(plugin.join(".clawseed-input"))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert_eq!(bytes, png);
+    assert!(!plugin.join(".clawseed-input").exists());
 }

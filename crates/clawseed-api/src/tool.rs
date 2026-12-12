@@ -18,9 +18,14 @@ pub struct ToolPresentation {
 
 impl ToolPresentation {
     pub const VERSION: u16 = 1;
+    /// Media v2 presentation: media/file blocks reference opaque media ids.
+    pub const VERSION_V2: u16 = 2;
     pub const MAX_BLOCKS: usize = 20;
     pub const MAX_SEARCH_RESULTS: usize = 10;
     pub const MAX_PROFILE_ITEMS: usize = 100;
+    pub const MAX_MEDIA_ITEMS: usize = 20;
+    /// Presentation v2 is persisted as JSON and never carries bytes.
+    pub const MAX_V2_BYTES: usize = 16 * 1024;
 
     pub fn new(blocks: Vec<ContentBlock>) -> Self {
         Self {
@@ -29,18 +34,92 @@ impl ToolPresentation {
         }
     }
 
+    pub fn new_v2(blocks: Vec<ContentBlock>) -> Self {
+        Self {
+            version: Self::VERSION_V2,
+            blocks,
+        }
+    }
+
+    /// True when this presentation uses the media v2 schema.
+    pub fn is_v2(&self) -> bool {
+        self.version == Self::VERSION_V2
+    }
+
+    /// Every opaque media id this presentation references, posters included.
+    ///
+    /// The gateway uses this to prove each id belongs to the session before a
+    /// presentation is persisted or replayed to a client.
+    pub fn media_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        for block in &self.blocks {
+            let items = match block {
+                ContentBlock::Media { items, .. } | ContentBlock::File { items } => items,
+                _ => continue,
+            };
+            for item in items {
+                if let Some(id) = item.media_id.as_deref() {
+                    ids.push(id);
+                }
+                if let Some(poster) = item.poster_media_id.as_deref() {
+                    ids.push(poster);
+                }
+            }
+        }
+        ids
+    }
+
     /// Validates the untrusted, client-facing portion of a tool result before
     /// it crosses the gateway boundary. The LLM-facing `ToolResult::output`
     /// remains available even when a presentation is rejected.
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.version != Self::VERSION {
+        if !matches!(self.version, Self::VERSION | Self::VERSION_V2) {
             anyhow::bail!("unsupported presentation version: {}", self.version);
         }
         if self.blocks.len() > Self::MAX_BLOCKS {
             anyhow::bail!("presentation exceeds {} blocks", Self::MAX_BLOCKS);
         }
+        if self.version == Self::VERSION_V2 {
+            let size = serde_json::to_vec(self)?.len();
+            if size > Self::MAX_V2_BYTES {
+                anyhow::bail!("presentation exceeds {} bytes", Self::MAX_V2_BYTES);
+            }
+        }
         for block in &self.blocks {
             match block {
+                ContentBlock::Media {
+                    status,
+                    job_id,
+                    items,
+                    prompt,
+                    revised_prompt,
+                    error,
+                    ..
+                } => {
+                    if self.version != Self::VERSION_V2 {
+                        anyhow::bail!("media blocks require presentation v2");
+                    }
+                    validate_media_items(items)?;
+                    if let Some(status) = status.as_deref()
+                        && !matches!(status, "running" | "done" | "failed")
+                    {
+                        anyhow::bail!("invalid media status: {status}");
+                    }
+                    validate_optional_text("media job id", job_id.as_deref(), 128)?;
+                    validate_optional_text("media prompt", prompt.as_deref(), 4_096)?;
+                    validate_optional_text(
+                        "media revised prompt",
+                        revised_prompt.as_deref(),
+                        4_096,
+                    )?;
+                    validate_optional_text("media error", error.as_deref(), 1_024)?;
+                }
+                ContentBlock::File { items } => {
+                    if self.version != Self::VERSION_V2 {
+                        anyhow::bail!("file blocks require presentation v2");
+                    }
+                    validate_media_items(items)?;
+                }
                 ContentBlock::Markdown { text } => validate_text("markdown", text, 16 * 1024)?,
                 ContentBlock::Image { media, alt } => {
                     validate_media(media)?;
@@ -122,6 +201,51 @@ impl ToolPresentation {
         }
         Ok(())
     }
+}
+
+fn validate_media_items(items: &[PresentationMediaItem]) -> anyhow::Result<()> {
+    if items.len() > ToolPresentation::MAX_MEDIA_ITEMS {
+        anyhow::bail!(
+            "media block exceeds {} items",
+            ToolPresentation::MAX_MEDIA_ITEMS
+        );
+    }
+    for item in items {
+        match (item.media_id.as_deref(), item.media_key.as_deref()) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("media item must carry either media_id or media_key, not both")
+            }
+            (None, None) => anyhow::bail!("media item requires media_id or media_key"),
+            (Some(id), None) => validate_media_id("media id", id)?,
+            (None, Some(key)) => {
+                validate_text("media key", key, 128)?;
+                if key.trim().is_empty() {
+                    anyhow::bail!("media key must not be empty");
+                }
+            }
+        }
+        if let Some(poster) = item.poster_media_id.as_deref() {
+            validate_media_id("poster media id", poster)?;
+        }
+        validate_optional_text("media item mime", item.mime.as_deref(), 128)?;
+        validate_optional_text("media item name", item.name.as_deref(), 255)?;
+    }
+    Ok(())
+}
+
+/// Media ids are opaque store handles that also travel as URL path segments,
+/// so they are restricted to a path-safe alphabet in addition to the prefix.
+fn validate_media_id(name: &str, value: &str) -> anyhow::Result<()> {
+    validate_text(name, value, 64)?;
+    if !(value.starts_with("med_") || value.starts_with("wm_"))
+        || value.len() <= 4
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        anyhow::bail!("{name} must be an opaque med_/wm_ identifier");
+    }
+    Ok(())
 }
 
 fn validate_optional_json(
@@ -234,6 +358,27 @@ pub enum ContentBlock {
         query: String,
         items: Vec<SearchResultItem>,
     },
+    /// A media v2 card: items reference admitted media by id (or by a
+    /// plugin-declared `media_key` that the host rewrites before persistence).
+    /// UI-only; never projected into model history.
+    Media {
+        kind: crate::media::MediaKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
+        items: Vec<PresentationMediaItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revised_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// A media v2 file card: documents referenced by opaque media id.
+    File {
+        items: Vec<PresentationMediaItem>,
+    },
     /// A deterministic profile view or change preview. Actions are user-visible
     /// commands; applying a plan still requires server-side identity, TTL, and
     /// version validation.
@@ -295,6 +440,34 @@ pub struct MediaReference {
     pub duration_ms: Option<u64>,
 }
 
+/// One media item inside a presentation v2 `media`/`file` block.
+///
+/// Exactly one of `media_id` / `media_key` must be present. Plugins declare
+/// `media_key` in their result; the host admits the media and rewrites the key
+/// to an opaque `media_id` before the presentation is persisted or sent to a
+/// client. Metadata fields are filled from the authoritative store record.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PresentationMediaItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// A single item in a structured web-search result block.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchResultItem {
@@ -320,6 +493,12 @@ pub struct ToolResult {
     /// from `output`, which is the tool context visible to the LLM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<ToolPresentation>,
+    /// Media produced by this call, admitted into the session media store.
+    ///
+    /// These are opaque identities, never paths: the host resolves bytes by
+    /// `media_id`. `output` must not contain absolute paths or base64 payloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<crate::media::MediaRef>,
 }
 
 /// Description of a tool for the LLM.
@@ -451,5 +630,180 @@ mod tests {
         let json = serde_json::to_string(&presentation).unwrap();
         let decoded: ToolPresentation = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, presentation);
+    }
+
+    fn media_block(items: Vec<PresentationMediaItem>) -> ContentBlock {
+        ContentBlock::Media {
+            kind: crate::media::MediaKind::Image,
+            status: Some("done".into()),
+            job_id: None,
+            items,
+            prompt: Some("a cat".into()),
+            revised_prompt: None,
+            error: None,
+        }
+    }
+
+    fn id_item(id: &str) -> PresentationMediaItem {
+        PresentationMediaItem {
+            media_id: Some(id.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn media_v2_blocks_round_trip_with_opaque_ids() {
+        let presentation = ToolPresentation::new_v2(vec![
+            media_block(vec![PresentationMediaItem {
+                media_id: Some("med_1".into()),
+                mime: Some("image/png".into()),
+                bytes: Some(12),
+                width: Some(4),
+                height: Some(4),
+                name: Some("cat.png".into()),
+                ..Default::default()
+            }]),
+            ContentBlock::File {
+                items: vec![id_item("wm_abc")],
+            },
+        ]);
+        presentation.validate().unwrap();
+        let json = serde_json::to_string(&presentation).unwrap();
+        assert!(!json.contains("path"));
+        let decoded: ToolPresentation = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, presentation);
+        assert_eq!(decoded.version, 2);
+    }
+
+    #[test]
+    fn media_and_file_blocks_require_presentation_v2() {
+        for block in [
+            media_block(vec![id_item("med_1")]),
+            ContentBlock::File {
+                items: vec![id_item("med_1")],
+            },
+        ] {
+            let err = ToolPresentation::new(vec![block])
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("require presentation v2"), "{err}");
+        }
+    }
+
+    #[test]
+    fn media_item_requires_exactly_one_reference() {
+        let both = PresentationMediaItem {
+            media_id: Some("med_1".into()),
+            media_key: Some("cat".into()),
+            ..Default::default()
+        };
+        assert!(
+            ToolPresentation::new_v2(vec![media_block(vec![both])])
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("not both")
+        );
+        assert!(
+            ToolPresentation::new_v2(vec![media_block(vec![Default::default()])])
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("requires media_id or media_key")
+        );
+        // A plugin-declared key is valid pre-admission.
+        ToolPresentation::new_v2(vec![media_block(vec![PresentationMediaItem {
+            media_key: Some("cat".into()),
+            ..Default::default()
+        }])])
+        .validate()
+        .unwrap();
+    }
+
+    #[test]
+    fn media_ids_must_be_opaque_store_identifiers() {
+        for bad in [
+            "/etc/passwd",
+            "med_",
+            "wm_",
+            "wm_2",
+            "asset_1",
+            "med_../../etc/passwd",
+            "med_1 2",
+        ] {
+            assert!(
+                ToolPresentation::new_v2(vec![media_block(vec![id_item(bad)])])
+                    .validate()
+                    .is_err(),
+                "accepted {bad}"
+            );
+        }
+        for good in ["med_1", "wm_abc-def"] {
+            ToolPresentation::new_v2(vec![media_block(vec![id_item(good)])])
+                .validate()
+                .unwrap();
+        }
+        let poster = PresentationMediaItem {
+            media_id: Some("med_1".into()),
+            poster_media_id: Some("../escape".into()),
+            ..Default::default()
+        };
+        assert!(
+            ToolPresentation::new_v2(vec![media_block(vec![poster])])
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn media_block_rejects_unknown_status_and_oversized_items() {
+        let bad_status = ContentBlock::Media {
+            kind: crate::media::MediaKind::Image,
+            status: Some("pending".into()),
+            job_id: None,
+            items: vec![id_item("med_1")],
+            prompt: None,
+            revised_prompt: None,
+            error: None,
+        };
+        assert!(
+            ToolPresentation::new_v2(vec![bad_status])
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("invalid media status")
+        );
+        let many = (0..=ToolPresentation::MAX_MEDIA_ITEMS)
+            .map(|i| id_item(&format!("med_{i}")))
+            .collect();
+        assert!(
+            ToolPresentation::new_v2(vec![media_block(many)])
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("items")
+        );
+    }
+
+    #[test]
+    fn presentation_v2_enforces_serialized_byte_budget() {
+        let block = ContentBlock::Media {
+            kind: crate::media::MediaKind::Image,
+            status: None,
+            job_id: None,
+            items: vec![id_item("med_1")],
+            prompt: Some("x".repeat(4_000)),
+            revised_prompt: Some("y".repeat(4_000)),
+            error: None,
+        };
+        let blocks = (0..3).map(|_| block.clone()).collect();
+        assert!(
+            ToolPresentation::new_v2(blocks)
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("bytes")
+        );
     }
 }

@@ -58,6 +58,7 @@ impl FetchFailure {
 
     fn into_tool_result(self) -> ToolResult {
         ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some(
@@ -274,6 +275,7 @@ impl WebFetchTool {
         };
 
         ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string(&output).expect("web_fetch output is serializable"),
             error: None,
@@ -423,6 +425,7 @@ impl Tool for WebFetchTool {
             Ok(c) => c,
             Err(e) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Failed to build HTTP client: {e}")),

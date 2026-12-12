@@ -64,6 +64,7 @@ impl Tool for MemoryPurgeTool {
             args.get("namespace").and_then(|v| v.as_str())
         } else {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -91,6 +92,7 @@ impl Tool for MemoryPurgeTool {
                 }
                 Err(e) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!("Failed to purge namespace: {e}")),
@@ -108,6 +110,7 @@ impl Tool for MemoryPurgeTool {
                 }
                 Err(e) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!("Failed to purge session: {e}")),
@@ -118,6 +121,7 @@ impl Tool for MemoryPurgeTool {
         }
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: if output_parts.is_empty() {
                 format!("Purged {total_purged} memories")

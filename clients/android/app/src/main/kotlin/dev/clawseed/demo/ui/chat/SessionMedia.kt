@@ -22,6 +22,14 @@ internal class SessionMedia(context: Context, private val gateway: GatewayClient
     private val directory = File(context.filesDir, "session-media/${ChatImageDrafts.key(gateway, sessionId)}")
 
     fun resolve(media: MediaReference): MediaLocation? {
+        // Media v2 objects are immutable and fetched over authenticated HTTP; the
+        // player's data source adds Range headers itself when seeking.
+        media.mediaId?.let { id ->
+            if (!id.startsWith("med_") && !id.startsWith("wm_")) return null
+            val auth = gateway.authTokenProvider()?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
+            val url = if (id.startsWith("wm_")) gateway.workspaceMediaUrl(sessionId, id) else gateway.mediaUrl(sessionId, id)
+            return MediaLocation(Uri.parse(url), auth)
+        }
         media.url?.takeIf { it.startsWith("https://") }?.let { return MediaLocation(Uri.parse(it)) }
         media.assetId?.let { id ->
             if (id.matches(Regex("gateway_asset_[a-f0-9]{32}"))) {

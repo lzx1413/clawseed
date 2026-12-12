@@ -67,6 +67,7 @@ impl Tool for LlmTaskTool {
         _ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some("llm_task provider backend not available".to_string()),

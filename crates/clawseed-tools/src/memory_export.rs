@@ -94,6 +94,7 @@ impl Tool for MemoryExportTool {
                 let json_output = serde_json::to_string(&entries)
                     .unwrap_or_else(|e| format!("{{\"error\": \"serialization failed: {e}\"}}"));
                 Ok(ToolResult {
+                    media: Vec::new(),
                     success: true,
                     output: json_output,
                     error: None,
@@ -101,6 +102,7 @@ impl Tool for MemoryExportTool {
                 })
             }
             Err(e) => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Export failed: {e}")),

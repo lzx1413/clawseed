@@ -235,6 +235,7 @@ impl Tool for CanvasTool {
             Some(a) => a,
             None => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some("Missing required parameter: action".to_string()),
@@ -259,6 +260,7 @@ impl Tool for CanvasTool {
                     Some(c) => c,
                     None => {
                         return Ok(ToolResult {
+                            media: Vec::new(),
                             success: false,
                             output: String::new(),
                             error: Some(
@@ -272,6 +274,7 @@ impl Tool for CanvasTool {
 
                 if content.len() > MAX_CONTENT_SIZE {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!(
@@ -284,6 +287,7 @@ impl Tool for CanvasTool {
 
                 match self.store.render(canvas_id, content_type, content) {
                     Some(frame) => Ok(ToolResult {
+                        media: Vec::new(),
                         success: true,
                         output: format!(
                             "Rendered {} content to canvas '{}' (frame: {})",
@@ -293,6 +297,7 @@ impl Tool for CanvasTool {
                         presentation: None,
                     }),
                     None => Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!(
@@ -306,6 +311,7 @@ impl Tool for CanvasTool {
 
             "snapshot" => match self.store.snapshot(canvas_id) {
                 Some(frame) => Ok(ToolResult {
+                    media: Vec::new(),
                     success: true,
                     output: serde_json::to_string_pretty(&frame)
                         .unwrap_or_else(|_| frame.content.clone()),
@@ -313,6 +319,7 @@ impl Tool for CanvasTool {
                     presentation: None,
                 }),
                 None => Ok(ToolResult {
+                    media: Vec::new(),
                     success: true,
                     output: format!("Canvas '{}' is empty", canvas_id),
                     error: None,
@@ -323,6 +330,7 @@ impl Tool for CanvasTool {
             "clear" => {
                 let existed = self.store.clear(canvas_id);
                 Ok(ToolResult {
+                    media: Vec::new(),
                     success: true,
                     output: if existed {
                         format!("Canvas '{}' cleared", canvas_id)
@@ -339,6 +347,7 @@ impl Tool for CanvasTool {
                     Some(e) => e,
                     None => {
                         return Ok(ToolResult {
+                            media: Vec::new(),
                             success: false,
                             output: String::new(),
                             error: Some(
@@ -352,6 +361,7 @@ impl Tool for CanvasTool {
 
                 match self.store.render(canvas_id, "eval", expression) {
                     Some(frame) => Ok(ToolResult {
+                        media: Vec::new(),
                         success: true,
                         output: format!(
                             "Eval request sent to canvas '{}' (frame: {}). \
@@ -362,6 +372,7 @@ impl Tool for CanvasTool {
                         presentation: None,
                     }),
                     None => Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(format!(
@@ -374,6 +385,7 @@ impl Tool for CanvasTool {
             }
 
             other => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(

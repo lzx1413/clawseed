@@ -1492,3 +1492,56 @@ async fn ws_persona_image_capability_uses_effective_model_and_saved_binding() {
     }
     task.abort();
 }
+
+/// session_start advertises the media v2 pipeline so clients render by opaque
+/// id and stream uploads instead of embedding bytes or server-local paths.
+#[tokio::test]
+async fn session_start_advertises_media_v2_capabilities() {
+    let ctx = setup_test_env(vec![]).await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Without session persistence there is no media store, so media v2 is off.
+    let (socket, _) = connect_async(format!("ws://{}/ws/chat", ctx.ws_addr))
+        .await
+        .unwrap();
+    let (mut tx, mut rx) = socket.split();
+    let started = expect_msg_type(&mut rx, "session_start").await;
+    assert_eq!(started["media_v2"], false);
+    assert!(started.get("media_max_bytes").is_none());
+    tx.close().await.unwrap();
+
+    // With a backend the client gets the full capability set and the limits.
+    let mut config = make_config(ctx.api_addr);
+    config.workspace_dir = tmp.path().to_path_buf();
+    config.user_model.enabled = false;
+    let mut state = test_app_state(config, Some(ctx.api_addr));
+    state.session_backend = Some(Arc::new(
+        clawseed_gateway::session_sqlite::SqliteSessionBackend::new(tmp.path()).unwrap(),
+    ));
+    let app = Router::new()
+        .route("/ws/chat", get(handle_ws_chat))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (socket, _) = connect_async(format!("ws://{addr}/ws/chat?session_id=media-caps"))
+        .await
+        .unwrap();
+    let (mut tx, mut rx) = socket.split();
+    let started = expect_msg_type(&mut rx, "session_start").await;
+    for flag in [
+        "media_v2",
+        "media_upload_stream",
+        "media_range",
+        "media_video",
+    ] {
+        assert_eq!(started[flag], true, "{flag}");
+    }
+    let limits = &started["media_max_bytes"];
+    assert_eq!(limits["image"], 20 * 1024 * 1024);
+    assert_eq!(limits["file"], 200 * 1024 * 1024);
+    assert_eq!(limits["video"], 300 * 1024 * 1024);
+    tx.close().await.unwrap();
+    task.abort();
+}

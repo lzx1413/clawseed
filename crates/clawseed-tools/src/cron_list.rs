@@ -30,6 +30,7 @@ impl Tool for CronListTool {
     }
     async fn execute(&self, _args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: "No cron jobs found".to_string(),
             error: None,

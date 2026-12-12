@@ -106,12 +106,14 @@ impl Tool for KnowledgeTool {
     async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> Result<ToolResult> {
         Ok(match self.run(args, ctx).await {
             Ok(value) => ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: serde_json::to_string(&value)?,
                 error: None,
                 presentation: None,
             },
             Err(error) => ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(error.to_string()),

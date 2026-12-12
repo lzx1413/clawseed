@@ -849,6 +849,7 @@ fn success(value: Value) -> ToolResult {
         Err(error) => return failure(format!("Failed to encode CSV result: {error}")),
     };
     ToolResult {
+        media: Vec::new(),
         success: true,
         output,
         error: None,
@@ -857,6 +858,7 @@ fn success(value: Value) -> ToolResult {
 }
 fn failure(error: impl Into<String>) -> ToolResult {
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: String::new(),
         error: Some(error.into()),

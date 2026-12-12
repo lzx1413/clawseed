@@ -201,6 +201,13 @@ impl Agent {
         self.clear_prompt_calibration();
     }
 
+    /// Whether the active provider/model accepts image input. Media v2 uses this
+    /// to decide between pixel input and a metadata placeholder, instead of
+    /// failing the turn on a text-only model.
+    pub fn supports_image_input(&self) -> bool {
+        self.provider.supports_image_attachments(&self.model_name)
+    }
+
     pub fn validate_image_model(&self, new_images: bool) -> anyhow::Result<()> {
         let has_images = new_images || self.history.iter().any(|message| {
             matches!(message, ConversationMessage::Chat(chat) if !chat.attachments.is_empty())
@@ -232,6 +239,17 @@ impl Agent {
             .rev()
             .find_map(|message| match message {
                 ConversationMessage::Chat(chat) if chat.role == "user" => Some(chat.files.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn last_user_media(&self) -> Vec<clawseed_api::media::MediaRef> {
+        self.history
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                ConversationMessage::Chat(chat) if chat.role == "user" => Some(chat.media.clone()),
                 _ => None,
             })
             .unwrap_or_default()

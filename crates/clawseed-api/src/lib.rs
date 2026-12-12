@@ -19,7 +19,9 @@
 pub mod channel;
 pub mod hook;
 pub mod knowledge;
+pub mod media;
 pub mod memory_traits;
+pub mod message;
 pub mod provider;
 pub mod schema;
 pub mod tool;

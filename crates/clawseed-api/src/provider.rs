@@ -32,6 +32,11 @@ pub struct ChatMessage {
     pub attachments: Vec<ImageAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<crate::file_attachment::FileAttachment>,
+    /// Media v2 references attached to a user message (documents, audio,
+    /// video). Expanded into model text only at request time; durable history
+    /// keeps the original question plus this structured metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<crate::media::MediaRef>,
     /// When `Some`, indicates the prefix portion of `content` that providers
     /// supporting prompt caching should mark as cacheable. Only meaningful on
     /// system messages. `content` always contains the full text (stable + dynamic)
@@ -54,12 +59,28 @@ impl ChatMessage {
         message
     }
 
+    /// Expand media v2 references in a user-role provider message.
+    ///
+    /// Mirrors [`Self::with_file_context`]: durable history keeps the original
+    /// question and structured metadata; the model sees the description plus
+    /// the opaque id it can pass to `media_read`.
+    pub fn with_media_context(&self) -> Self {
+        let mut message = self.clone();
+        if self.role == "user" && !self.media.is_empty() {
+            message
+                .content
+                .push_str(&crate::media::media_context_text(&self.media));
+        }
+        message
+    }
+
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: "system".into(),
             content: content.into(),
             attachments: Vec::new(),
             files: Vec::new(),
+            media: Vec::new(),
             stable_prefix: None,
         }
     }
@@ -70,6 +91,7 @@ impl ChatMessage {
             content: content.into(),
             attachments: Vec::new(),
             files: Vec::new(),
+            media: Vec::new(),
             stable_prefix: None,
         }
     }
@@ -80,6 +102,7 @@ impl ChatMessage {
             content: content.into(),
             attachments: Vec::new(),
             files: Vec::new(),
+            media: Vec::new(),
             stable_prefix: None,
         }
     }
@@ -90,6 +113,40 @@ impl ChatMessage {
             content: content.into(),
             attachments: Vec::new(),
             files: Vec::new(),
+            media: Vec::new(),
+            stable_prefix: None,
+        }
+    }
+
+    /// Build a message from content blocks using the model projection.
+    ///
+    /// `vision` declares whether the target provider accepts image inputs.
+    /// Images that survive the projection become attachments keyed by their
+    /// opaque `media_id`; the caller resolves their bytes from the media store.
+    /// UI-only cards and file excerpts never reach the model text.
+    pub fn from_blocks(
+        role: impl Into<String>,
+        blocks: &[crate::message::ContentBlock],
+        vision: bool,
+    ) -> Self {
+        let projection = crate::message::project_for_model(blocks, vision);
+        Self {
+            role: role.into(),
+            content: projection.text,
+            attachments: projection
+                .images
+                .iter()
+                .map(|media| ImageAttachment {
+                    id: media.media_id.clone(),
+                    mime_type: media.mime.clone(),
+                    size_bytes: media.bytes,
+                    width: media.width.unwrap_or(0),
+                    height: media.height.unwrap_or(0),
+                    resolved_path: None,
+                })
+                .collect(),
+            files: Vec::new(),
+            media: Vec::new(),
             stable_prefix: None,
         }
     }
@@ -107,6 +164,7 @@ impl ChatMessage {
             "system_partitioned: full must start with stable"
         );
         Self {
+            media: Vec::new(),
             role: "system".into(),
             content: full,
             attachments: Vec::new(),

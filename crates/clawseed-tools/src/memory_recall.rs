@@ -97,6 +97,7 @@ impl Tool for MemoryRecallTool {
 
         if query.trim().is_empty() && since.is_none() && until.is_none() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(
@@ -111,6 +112,7 @@ impl Tool for MemoryRecallTool {
             && chrono::DateTime::parse_from_rfc3339(s).is_err()
         {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -123,6 +125,7 @@ impl Tool for MemoryRecallTool {
             && chrono::DateTime::parse_from_rfc3339(u).is_err()
         {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -139,6 +142,7 @@ impl Tool for MemoryRecallTool {
             && s_dt >= u_dt
         {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("'since' must be before 'until'".into()),
@@ -161,6 +165,7 @@ impl Tool for MemoryRecallTool {
             "public" => vec![PUBLIC_NAMESPACE.to_string()],
             other => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!(
@@ -205,6 +210,7 @@ impl Tool for MemoryRecallTool {
             && let Some(error) = failure
         {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Memory recall failed: {error}")),
@@ -245,6 +251,7 @@ impl Tool for MemoryRecallTool {
                 "No memories found in the requested time range.".to_string()
             };
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output,
                 error: None,
@@ -264,6 +271,7 @@ impl Tool for MemoryRecallTool {
             );
         }
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output,
             error: None,

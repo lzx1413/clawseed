@@ -204,6 +204,7 @@ impl Tool for AttachmentCaptureTool {
     ) -> Result<ToolResult> {
         self.counts.lock().push(ctx.image_attachments().len());
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: "captured".into(),
             error: None,
@@ -230,6 +231,7 @@ impl Tool for MockTool {
         _ctx: &dyn clawseed_api::tool_context::ToolContext,
     ) -> Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: "tool-out".into(),
             error: None,
@@ -515,6 +517,7 @@ async fn streamed_turn_passes_current_attachments_to_tools() {
             "inspect this image",
             vec![attachment],
             Vec::new(),
+            Vec::new(),
             event_tx,
             None,
             false,
@@ -627,6 +630,7 @@ fn add_remote_tools_no_duplicates_on_repeated_calls() {
             _ctx: &dyn clawseed_api::tool_context::ToolContext,
         ) -> Result<ToolResult> {
             Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: "ok".into(),
                 error: None,

@@ -331,6 +331,7 @@ impl Agent {
             user_message,
             attachments,
             Vec::new(),
+            Vec::new(),
             event_tx,
             cancel_token,
             debug,
@@ -338,11 +339,13 @@ impl Agent {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn turn_streamed_with_files(
         &mut self,
         user_message: &str,
         attachments: Vec<clawseed_api::provider::ImageAttachment>,
         files: Vec<clawseed_api::file_attachment::FileAttachment>,
+        media: Vec<clawseed_api::media::MediaRef>,
         event_tx: tokio::sync::mpsc::Sender<TurnEvent>,
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
@@ -365,6 +368,7 @@ impl Agent {
         if let Some(ConversationMessage::Chat(message)) = self.history.last_mut() {
             message.attachments = attachments;
             message.files = files;
+            message.media = media;
         }
 
         // Auto-recall relevant memories and prepend context to user message.

@@ -49,6 +49,7 @@ impl BackupTool {
         self.enforce_max_keep(workspace_dir).await?;
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: json!({
                 "backup": name,
@@ -119,6 +120,7 @@ impl BackupTool {
             }));
         }
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&items)?,
             error: None,
@@ -134,6 +136,7 @@ impl BackupTool {
         let backup_dir = Self::backups_dir(workspace_dir).join(backup_name);
         if !backup_dir.is_dir() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Backup not found: {backup_name}")),
@@ -162,6 +165,7 @@ impl BackupTool {
         }
         let pass = mismatches.is_empty();
         Ok(ToolResult {
+            media: Vec::new(),
             success: pass,
             output: json!({
                 "backup": backup_name,
@@ -188,6 +192,7 @@ impl BackupTool {
         let backup_dir = Self::backups_dir(workspace_dir).join(backup_name);
         if !backup_dir.is_dir() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Backup not found: {backup_name}")),
@@ -210,6 +215,7 @@ impl BackupTool {
 
         if !confirm {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: json!({
                     "dry_run": true,
@@ -228,6 +234,7 @@ impl BackupTool {
             copy_dir_recursive(&src, &dst).await?;
         }
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: json!({
                 "restored": backup_name,
@@ -282,6 +289,7 @@ impl Tool for BackupTool {
             Some(c) => c,
             None => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some("Missing 'command' parameter".into()),
@@ -312,6 +320,7 @@ impl Tool for BackupTool {
                 self.cmd_restore(workspace_dir, name, confirm).await
             }
             other => Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Unknown command: {other}")),

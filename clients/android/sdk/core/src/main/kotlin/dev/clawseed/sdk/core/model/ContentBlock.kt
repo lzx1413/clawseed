@@ -41,6 +41,23 @@ sealed interface ContentBlock {
         val actions: List<PresentationAction>,
     ) : ContentBlock
 
+    /**
+     * Media v2 card: items are fetched by opaque media id. UI-only — the model
+     * never sees this block. [status] is `running`, `done` or `failed`.
+     */
+    data class Media(
+        val kind: String,
+        val status: String?,
+        val jobId: String?,
+        val items: List<PresentationMediaItem>,
+        val prompt: String?,
+        val revisedPrompt: String?,
+        val error: String?,
+    ) : ContentBlock
+
+    /** Media v2 file card: documents referenced by opaque media id. */
+    data class File(val items: List<PresentationMediaItem>) : ContentBlock
+
     /** Preserves forward-compatible blocks that this SDK version cannot render yet. */
     data class Unsupported(val type: String, val raw: JsonObject) : ContentBlock
 }
@@ -54,7 +71,30 @@ data class MediaReference(
     val width: Int?,
     val height: Int?,
     val durationMs: Long?,
+    /** Immutable media-v2 object id (`med_…` or `wm_…`); resolved over authenticated HTTP. */
+    val mediaId: String? = null,
 )
+
+/**
+ * One item inside a media v2 `media`/`file` block.
+ *
+ * Exactly one of [mediaId] / [mediaKey] is present: plugins declare a key and the
+ * host rewrites it to an opaque id before the card reaches a client. A key-only
+ * item is not renderable yet.
+ */
+data class PresentationMediaItem(
+    val mediaId: String?,
+    val mediaKey: String?,
+    val mime: String?,
+    val bytes: Long?,
+    val width: Int?,
+    val height: Int?,
+    val durationMs: Long?,
+    val posterMediaId: String?,
+    val name: String?,
+) {
+    val isRenderable: Boolean get() = !mediaId.isNullOrEmpty()
+}
 
 data class SearchResultItem(
     val id: String?,
@@ -142,6 +182,16 @@ private fun parseContentBlock(block: JsonObject): ContentBlock {
                 )
             },
         )
+        "media" -> ContentBlock.Media(
+            kind = block.string("kind").orEmpty(),
+            status = block.string("status"),
+            jobId = block.string("job_id"),
+            items = block.presentationItems(),
+            prompt = block.string("prompt"),
+            revisedPrompt = block.string("revised_prompt"),
+            error = block.string("error"),
+        )
+        "file" -> ContentBlock.File(items = block.presentationItems())
         else -> ContentBlock.Unsupported(type, block)
     }
 }
@@ -157,7 +207,23 @@ private fun parseMedia(element: JsonElement?): MediaReference {
         width = media?.get("width")?.jsonPrimitive?.intOrNull,
         height = media?.get("height")?.jsonPrimitive?.intOrNull,
         durationMs = media?.get("duration_ms")?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+        mediaId = media?.string("media_id")?.takeIf { it.startsWith("med_") || it.startsWith("wm_") },
     )
 }
+
+private fun JsonObject.presentationItems(): List<PresentationMediaItem> =
+    this["items"]?.jsonArray.orEmpty().mapNotNull { it as? JsonObject }.map { item ->
+        PresentationMediaItem(
+            mediaId = item.string("media_id"),
+            mediaKey = item.string("media_key"),
+            mime = item.string("mime"),
+            bytes = item["bytes"]?.jsonPrimitive?.longOrNull,
+            width = item["width"]?.jsonPrimitive?.intOrNull,
+            height = item["height"]?.jsonPrimitive?.intOrNull,
+            durationMs = item["duration_ms"]?.jsonPrimitive?.longOrNull,
+            posterMediaId = item.string("poster_media_id"),
+            name = item.string("name"),
+        )
+    }
 
 private fun JsonObject.string(name: String): String? = this[name]?.jsonPrimitive?.contentOrNull

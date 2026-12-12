@@ -1015,4 +1015,17 @@
         <item quantity="one">Called %1$d tool</item>
         <item quantity="other">Called %1$d tools</item>
     </plurals>
+
+    <!-- Media v2 -->
+    <string name="media_generating">Generating…</string>
+    <string name="media_generation_failed">Generation failed</string>
+    <string name="media_play">Play</string>
+    <string name="media_album">Album</string>
+    <string name="media_album_close">Close</string>
+    <string name="media_album_empty">No media in this session yet</string>
+    <string name="media_save_to_album">Save to album</string>
+    <string name="media_saved">Saved to album</string>
+    <string name="media_save_failed">Save failed: %1$s</string>
+    <string name="media_load_failed">Could not load media: %1$s</string>
+    <string name="media_unavailable">Media unavailable</string>
 </resources>

@@ -140,6 +140,7 @@ impl Tool for McpToolWrapper {
         _ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some("MCP stub".into()),
@@ -177,6 +178,7 @@ impl Tool for ToolSearchTool {
         _ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         Ok(ToolResult {
+            media: Vec::new(),
             success: false,
             output: String::new(),
             error: Some("Tool search stub".into()),

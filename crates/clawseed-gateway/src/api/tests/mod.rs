@@ -22,6 +22,7 @@ mod background;
 mod config;
 mod cron;
 mod identity;
+mod media;
 mod plugins;
 mod profile;
 mod providers;

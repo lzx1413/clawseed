@@ -1649,6 +1649,7 @@ mod tests {
     fn should_cache_conversation_short() {
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "system".to_string(),
                 content: "System prompt".to_string(),
                 attachments: Vec::new(),
@@ -1656,6 +1657,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "Hello".to_string(),
                 attachments: Vec::new(),
@@ -1670,6 +1672,7 @@ mod tests {
     #[test]
     fn should_cache_conversation_long() {
         let mut messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "system".to_string(),
             content: "System prompt".to_string(),
             attachments: Vec::new(),
@@ -1679,6 +1682,7 @@ mod tests {
         // Add 3 non-system messages
         for i in 0..3 {
             messages.push(ChatMessage {
+                media: Vec::new(),
                 role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
                 content: format!("Message {i}"),
                 attachments: Vec::new(),
@@ -1692,6 +1696,7 @@ mod tests {
     #[test]
     fn should_cache_conversation_boundary() {
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "user".to_string(),
             content: "Hello".to_string(),
             attachments: Vec::new(),
@@ -1704,6 +1709,7 @@ mod tests {
         // Add one more to cross boundary (>1)
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "Hello".to_string(),
                 attachments: Vec::new(),
@@ -1711,6 +1717,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: "Hi".to_string(),
                 attachments: Vec::new(),
@@ -1832,6 +1839,7 @@ mod tests {
     #[test]
     fn convert_messages_small_system_prompt_uses_blocks_with_cache() {
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "system".to_string(),
             content: "Short system prompt".to_string(),
             attachments: Vec::new(),
@@ -1860,6 +1868,7 @@ mod tests {
     fn convert_messages_large_system_prompt() {
         let large_content = "a".repeat(3073);
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "system".to_string(),
             content: large_content.clone(),
             attachments: Vec::new(),
@@ -1922,6 +1931,7 @@ mod tests {
     fn convert_messages_preserves_multi_turn_history() {
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "system".to_string(),
                 content: "You are helpful.".to_string(),
                 attachments: Vec::new(),
@@ -1929,6 +1939,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "gen a 2 sum in golang".to_string(),
                 attachments: Vec::new(),
@@ -1936,6 +1947,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: "```go\nfunc twoSum(nums []int) {}\n```".to_string(),
                 attachments: Vec::new(),
@@ -1943,6 +1955,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "what's meaning of make here?".to_string(),
                 attachments: Vec::new(),
@@ -2198,6 +2211,7 @@ mod tests {
     #[test]
     fn convert_messages_with_image_marker_data_uri() {
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "user".to_string(),
             content: "Check this image: [IMAGE:data:image/jpeg;base64,/9j/4AAQ] What do you see?"
                 .to_string(),
@@ -2240,6 +2254,7 @@ mod tests {
     #[test]
     fn convert_messages_with_only_image_marker() {
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "user".to_string(),
             content: "[IMAGE:data:image/png;base64,iVBORw0KGgo]".to_string(),
             attachments: Vec::new(),
@@ -2272,6 +2287,7 @@ mod tests {
     #[test]
     fn convert_messages_without_image_marker() {
         let messages = vec![ChatMessage {
+            media: Vec::new(),
             role: "user".to_string(),
             content: "Hello, how are you?".to_string(),
             attachments: Vec::new(),
@@ -2319,6 +2335,7 @@ mod tests {
         // followed by two separate tool result messages.
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "system".to_string(),
                 content: "You are helpful.".to_string(),
                 attachments: Vec::new(),
@@ -2326,6 +2343,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "Do two things.".to_string(),
                 attachments: Vec::new(),
@@ -2333,6 +2351,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: serde_json::json!({
                     "content": "",
@@ -2347,6 +2366,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "tool".to_string(),
                 content: serde_json::json!({
                     "tool_call_id": "call_1",
@@ -2358,6 +2378,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "tool".to_string(),
                 content: serde_json::json!({
                     "tool_call_id": "call_2",
@@ -2399,6 +2420,7 @@ mod tests {
         // same role, regardless of input ordering.
         let messages = vec![
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "Hello".to_string(),
                 attachments: Vec::new(),
@@ -2406,6 +2428,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "assistant".to_string(),
                 content: serde_json::json!({
                     "content": "I'll run a command",
@@ -2419,6 +2442,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "tool".to_string(),
                 content: serde_json::json!({
                     "tool_call_id": "tc1",
@@ -2430,6 +2454,7 @@ mod tests {
                 stable_prefix: None,
             },
             ChatMessage {
+                media: Vec::new(),
                 role: "user".to_string(),
                 content: "Thanks!".to_string(),
                 attachments: Vec::new(),

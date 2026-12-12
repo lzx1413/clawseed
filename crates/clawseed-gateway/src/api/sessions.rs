@@ -124,6 +124,7 @@ pub async fn handle_api_session_messages(
                 "metrics": m.metrics,
                 "attachments": m.attachments,
                 "files": m.files,
+                "media": m.media,
                 "timeline": m.timeline,
             })
         })
@@ -260,9 +261,12 @@ pub async fn handle_api_session_delete(
         }
     }
 
-    // 4. Reclaim orphaned image files.
+    // 4. Reclaim orphaned image files and unreferenced media blobs.
     if let Err(error) = backend.cleanup_images() {
         tracing::warn!(%error, "Image cleanup failed");
+    }
+    if let Err(error) = backend.cleanup_media() {
+        tracing::warn!(%error, "Media blob cleanup failed");
     }
     Json(serde_json::json!({"deleted": true, "session_id": id})).into_response()
 }

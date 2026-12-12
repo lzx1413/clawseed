@@ -111,6 +111,7 @@ impl Tool for ContentSearchTool {
 
         if pattern.is_empty() {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Empty pattern is not allowed.".into()),
@@ -127,6 +128,7 @@ impl Tool for ContentSearchTool {
 
         if !matches!(output_mode, "content" | "files_with_matches" | "count") {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!(
@@ -171,6 +173,7 @@ impl Tool for ContentSearchTool {
         // --- Path security checks ---
         if search_path.contains("../") || search_path.contains("..\\") || search_path == ".." {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some("Path traversal ('..') is not allowed.".into()),
@@ -193,6 +196,7 @@ impl Tool for ContentSearchTool {
                 Ok(p) => p,
                 Err(e) => {
                     return Ok(ToolResult {
+                        media: Vec::new(),
                         success: false,
                         output: String::new(),
                         error: Some(e),
@@ -205,6 +209,7 @@ impl Tool for ContentSearchTool {
         // --- Multiline check for grep fallback ---
         if multiline && !self.has_rg {
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(
@@ -258,6 +263,7 @@ impl Tool for ContentSearchTool {
             Ok(Ok(out)) => out,
             Ok(Err(e)) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Failed to execute search command: {e}")),
@@ -266,6 +272,7 @@ impl Tool for ContentSearchTool {
             }
             Err(_) => {
                 return Ok(ToolResult {
+                    media: Vec::new(),
                     success: false,
                     output: String::new(),
                     error: Some(format!("Search timed out after {TIMEOUT_SECS} seconds.")),
@@ -279,6 +286,7 @@ impl Tool for ContentSearchTool {
         if exit_code >= 2 {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Ok(ToolResult {
+                media: Vec::new(),
                 success: false,
                 output: String::new(),
                 error: Some(format!("Search error: {}", stderr.trim())),
@@ -308,6 +316,7 @@ impl Tool for ContentSearchTool {
         };
 
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: final_output,
             error: None,

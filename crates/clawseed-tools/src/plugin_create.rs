@@ -65,7 +65,19 @@ impl Tool for PluginCreateTool {
                         "required": ["name", "description"]
                     }
                 },
-                "overwrite": {"type": "boolean", "default": false}
+                "overwrite": {"type": "boolean", "default": false},
+                "workspace": {
+                    "type": "string",
+                    "enum": ["none", "read", "write"],
+                    "default": "none",
+                    "description": "Workspace access. media=write also requires workspace=write"
+                },
+                "media": {
+                    "type": "string",
+                    "enum": ["none", "read", "write"],
+                    "default": "none",
+                    "description": "CETP v2 media access: read receives input media and writes to /out; write may also admit workspace files"
+                }
             },
             "required": ["plugin_id", "language", "description"]
         })
@@ -107,6 +119,24 @@ impl Tool for PluginCreateTool {
                 ));
             }
         }
+        let workspace_permission = args
+            .get("workspace")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        if !matches!(workspace_permission, "none" | "read" | "write") {
+            return Ok(failure("workspace must be none, read or write"));
+        }
+        let media_permission = args.get("media").and_then(Value::as_str).unwrap_or("none");
+        if !matches!(media_permission, "none" | "read" | "write") {
+            return Ok(failure("media must be none, read or write"));
+        }
+        // Admitting a workspace file as media requires write access to the
+        // workspace mount as well, otherwise the declaration can never succeed.
+        if media_permission == "write" && workspace_permission != "write" {
+            return Ok(failure(
+                "media=write also requires workspace=write so the plugin can declare workspace files",
+            ));
+        }
         let root = ctx
             .workspace_dir()
             .join(".clawseed/plugins")
@@ -128,7 +158,7 @@ impl Tool for PluginCreateTool {
         } else {
             "plugin.js"
         };
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "schema_version": 1,
             "plugin_id": plugin_id,
             "name": plugin_id,
@@ -137,7 +167,12 @@ impl Tool for PluginCreateTool {
             "entry": entry_name,
             "protocol": {"versions": [2], "transport": "stdio"},
             "runtime": {"language": language, "components": [language]},
-            "permissions": {"workspace": "none", "network": "deny", "environment": []},
+            "permissions": {
+                "workspace": workspace_permission,
+                "media": media_permission,
+                "network": "deny",
+                "environment": []
+            },
             "limits": {
                 "startup_timeout_ms": 5000,
                 "request_timeout_ms": 30000,
@@ -145,6 +180,11 @@ impl Tool for PluginCreateTool {
                 "max_output_bytes": 1048576
             }
         });
+        // Media access is an explicit opt-in to the CETP v2 media schema; a
+        // plain-text plugin omits the field entirely.
+        if media_permission != "none" {
+            manifest["media_contract"] = serde_json::json!(2);
+        }
         let manifest_path = root.join("manifest.json");
         tokio::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?).await?;
         let entry_path = root.join(entry_name);
@@ -156,10 +196,11 @@ impl Tool for PluginCreateTool {
         tokio::fs::write(&entry_path, entry).await?;
         tokio::fs::write(
             root.join("README.md"),
-            format!("# {plugin_id}\n\nCETP {language} plugin. Run `plugin_validate` after editing the entrypoint.\n"),
+            readme(plugin_id, language, media_permission),
         )
         .await?;
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: format!(
                 "Created {language} plugin at {}.\nFiles:\n- .clawseed/plugins/{plugin_id}/manifest.json\n- .clawseed/plugins/{plugin_id}/{entry_name}\n- .clawseed/plugins/{plugin_id}/README.md\nEnable [plugins].enabled after review.",
@@ -268,6 +309,7 @@ impl Tool for PluginListTool {
             }
         }
         Ok(ToolResult {
+            media: Vec::new(),
             success: true,
             output: serde_json::to_string_pretty(&entries)?,
             error: None,
@@ -309,6 +351,7 @@ impl Tool for PluginValidateTool {
         let root = ctx.home_dir().join(".clawseed/plugins").join(plugin_id);
         match validate_plugin_root(&root, ctx.home_dir()).await {
             Ok((manifest, tools)) => Ok(ToolResult {
+                media: Vec::new(),
                 success: true,
                 output: format!(
                     "Plugin '{}' is valid. language={}, version={}, tools={}",
@@ -332,6 +375,7 @@ impl Tool for PluginValidateTool {
 fn failure(message: impl Into<String>) -> ToolResult {
     let message = message.into();
     ToolResult {
+        media: Vec::new(),
         success: false,
         output: message.clone(),
         error: Some(message),
@@ -346,6 +390,52 @@ fn valid_tool_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Scaffold README. Media-enabled plugins get the CETP v2 media contract spelled
+/// out, since the host no longer resolves plugin paths implicitly.
+fn readme(plugin_id: &str, language: &str, media: &str) -> String {
+    let mut text = format!(
+        "# {plugin_id}\n\nCETP {language} plugin. Run `plugin_validate` after editing the entrypoint.\n"
+    );
+    if media == "none" {
+        text.push_str(
+            "\nThis plugin is text-only. To return images, audio, video or documents, set\n\
+             `permissions.media` to `read` or `write` and add `\"media_contract\": 2`.\n",
+        );
+        return text;
+    }
+    text.push_str(
+        "\n## CETP v2 media contract\n\n\
+         The manifest opts in with `\"media_contract\": 2` plus `permissions.media`;\n\
+         without both, the host rejects any returned media.\n\n\
+         Inputs arrive in `params.context.media` (there is no `attachments` field):\n\n\
+         ```json\n\
+         {\"output_dir\": \"/out/<call_id>\", \"media\": [{\"media_id\": \"med_...\", \"kind\": \"image\",\n\
+           \"name\": \"cat.png\", \"mime_type\": \"image/png\", \"size_bytes\": 12345,\n\
+           \"path\": \"/plugin/.clawseed-input/<call_id>/med_...\", \"excerpt\": null}]}\n\
+         ```\n\n\
+         - `path` is a temporary copy, removed when the call ends. It is `null` with\n\
+           `unavailable_reason: \"too_large\"` for inputs over 32 MiB.\n\
+         - Write generated files into `params.context.output_dir` (`/out/<call_id>`),\n\
+           which is writable regardless of the workspace permission.\n\
+         - Declare each output in the result's `media` array and reference its `key`\n\
+           from a presentation v2 block; the host admits it and rewrites the key to\n\
+           an opaque `media_id`.\n\n\
+         ```json\n\
+         {\"output\": \"generated cat.png\",\n\
+          \"media\": [{\"key\": \"cat\", \"kind\": \"image\", \"root\": \"out\",\n\
+                     \"path\": \"cat.png\", \"mime_type\": \"image/png\"}],\n\
+          \"presentation\": {\"version\": 2, \"blocks\": [\n\
+            {\"type\": \"media\", \"kind\": \"image\", \"items\": [{\"media_key\": \"cat\"}]}]}}\n\
+         ```\n\n\
+         Roots: `out` (this call's directory), `workspace` (requires `media=write`\n\
+         and `workspace=write`). The plugin directory is read-only and cannot be an\n\
+         output root. Paths must be relative, with no `..` and no symlinks. Inline\n\
+         `data_base64` is limited to 8 MiB; `url` must be HTTPS and needs\n\
+         `network=allow`. Only `output` reaches the model.\n",
+    );
+    text
 }
 
 fn python_template(plugin_id: &str, tools: &[PluginToolInput]) -> Result<String> {
@@ -367,6 +457,9 @@ for line in sys.stdin:
     elif method == "list_tools":
         data = {{"revision": "tools-1", "tools": TOOLS}}
     elif method == "execute_tool":
+        # CETP v2 media: inputs are in request["params"]["context"]["media"], and
+        # generated files go to request["params"]["context"]["output_dir"].
+        # Declare them in the result's "media" array (root="out", relative path).
         data = {{"tool_name": request["params"].get("tool_name"), "args": request["params"].get("args")}}
     else:
         print(json.dumps({{"id": request.get("id"), "status": "error", "error": {{"code": "METHOD_NOT_FOUND", "message": method}}}}), flush=True)
@@ -390,7 +483,12 @@ input.on('line', (line) => {{
   if (method === 'negotiate') data = {{ selected_version: 2, session_token: 'local-session' }};
   else if (method === 'get_provider_info') data = {{ provider_id: PLUGIN_ID, provider_name: PLUGIN_ID }};
   else if (method === 'list_tools') data = {{ revision: 'tools-1', tools: TOOLS }};
-  else if (method === 'execute_tool') data = {{ tool_name: request.params.tool_name, args: request.params.args }};
+  else if (method === 'execute_tool') {{
+    // CETP v2 media: inputs are in request.params.context.media, and generated
+    // files go to request.params.context.output_dir. Declare them in the
+    // result's media array (root: 'out', relative path).
+    data = {{ tool_name: request.params.tool_name, args: request.params.args }};
+  }}
   else {{ process.stdout.write(JSON.stringify({{ id: request.id, status: 'error', error: {{ code: 'METHOD_NOT_FOUND', message: method }} }}) + '\n'); return; }}
   process.stdout.write(JSON.stringify({{ id: request.id, status: 'success', data }}) + '\n');
 }});
@@ -473,6 +571,158 @@ mod tests {
                 .path()
                 .join(".clawseed/plugins/example.node/plugin.js")
                 .is_file()
+        );
+    }
+
+    /// Media-enabled scaffolds must declare the v2 contract and ship a README
+    /// that documents it, and the manifest must pass the loader's validation.
+    #[tokio::test]
+    async fn media_scaffold_declares_v2_contract_and_documents_it() {
+        let workspace = tempdir().unwrap();
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.media",
+                    "language": "python",
+                    "description": "Generate images",
+                    "workspace": "write",
+                    "media": "write"
+                }),
+                &TestContext(workspace.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        let root = workspace.path().join(".clawseed/plugins/example.media");
+        let raw = std::fs::read_to_string(root.join("manifest.json")).unwrap();
+        assert!(raw.contains("\"media_contract\": 2"), "{raw}");
+        assert!(raw.contains("\"media\": \"write\""), "{raw}");
+        assert!(raw.contains("\"workspace\": \"write\""), "{raw}");
+
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        for token in [
+            "media_contract",
+            "output_dir",
+            "params.context.media",
+            "/out/",
+        ] {
+            assert!(readme.contains(token), "README missing {token}");
+        }
+        assert!(!readme.contains("text-only"), "{readme}");
+
+        let manifest: PluginManifest = serde_json::from_str(&raw).unwrap();
+        manifest.validate(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_only_media_needs_no_workspace_permission() {
+        let workspace = tempdir().unwrap();
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.reader",
+                    "language": "node",
+                    "description": "Read input media",
+                    "media": "read"
+                }),
+                &TestContext(workspace.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        let root = workspace.path().join(".clawseed/plugins/example.reader");
+        let raw = std::fs::read_to_string(root.join("manifest.json")).unwrap();
+        assert!(raw.contains("\"media_contract\": 2"), "{raw}");
+        assert!(raw.contains("\"media\": \"read\""), "{raw}");
+        assert!(raw.contains("\"workspace\": \"none\""), "{raw}");
+        let manifest: PluginManifest = serde_json::from_str(&raw).unwrap();
+        manifest.validate(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_text_scaffold_omits_the_media_contract() {
+        let workspace = tempdir().unwrap();
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.plain",
+                    "language": "python",
+                    "description": "Text only",
+                    "workspace": "read"
+                }),
+                &TestContext(workspace.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        let root = workspace.path().join(".clawseed/plugins/example.plain");
+        let raw = std::fs::read_to_string(root.join("manifest.json")).unwrap();
+        assert!(!raw.contains("media_contract"), "{raw}");
+        assert!(raw.contains("\"media\": \"none\""), "{raw}");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(readme.contains("text-only"), "{readme}");
+        let manifest: PluginManifest = serde_json::from_str(&raw).unwrap();
+        manifest.validate(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn writable_media_requires_a_writable_workspace() {
+        let workspace = tempdir().unwrap();
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.bad",
+                    "language": "python",
+                    "description": "Invalid combination",
+                    "workspace": "read",
+                    "media": "write"
+                }),
+                &TestContext(workspace.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert!(
+            result.output.contains("workspace=write"),
+            "{}",
+            result.output
+        );
+        // Rejected before anything was scaffolded.
+        assert!(
+            !workspace
+                .path()
+                .join(".clawseed/plugins/example.bad")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_unknown_permission_values() {
+        let workspace = tempdir().unwrap();
+        let context = TestContext(workspace.path().to_path_buf());
+        for (field, value) in [("media", "sometimes"), ("workspace", "maybe")] {
+            let mut args = serde_json::json!({
+                "plugin_id": "example.badvalue",
+                "language": "python",
+                "description": "Invalid permission"
+            });
+            args[field] = serde_json::json!(value);
+            let result = PluginCreateTool::new()
+                .execute(args, &context)
+                .await
+                .unwrap();
+            assert!(!result.success, "{field}={value} should be rejected");
+            assert!(
+                result.output.contains(&format!("{field} must be")),
+                "{}",
+                result.output
+            );
+        }
+        assert!(
+            !workspace
+                .path()
+                .join(".clawseed/plugins/example.badvalue")
+                .exists()
         );
     }
 }
