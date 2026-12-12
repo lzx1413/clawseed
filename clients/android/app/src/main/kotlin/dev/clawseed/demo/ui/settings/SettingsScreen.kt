@@ -1243,7 +1243,7 @@ private fun ProviderFormEditor(
                 val status = state.status
                 val support = if (status?.model == state.selectedModel &&
                     status.provider == state.channelId
-                ) status.imageAttachments.modelSupport else "unknown"
+                ) status.imageModelSupport else "unknown"
                 Text(
                     stringResource(when (support) {
                         "supported" -> R.string.settings_vision_supported

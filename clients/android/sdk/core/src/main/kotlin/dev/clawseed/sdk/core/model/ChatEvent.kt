@@ -48,11 +48,11 @@ sealed class ChatEvent {
         val workspaceId: String? = null,
         val workspaceTitle: String? = null,
         val cwd: String? = null,
-        val imageAttachmentsSupported: Boolean = false,
-        val fileAttachmentsSupported: Boolean = false,
         val modelRoutingSupported: Boolean = false,
         /** Provider context window used by compaction and context-pressure UI. */
         val contextWindowTokens: Int? = null,
+        /** Whether the bound model accepts image pixels: supported/unsupported/unknown. */
+        val imageModelSupport: String = "unknown",
         /** Media v2: render by opaque id instead of paths or inline bytes. */
         val mediaV2: Boolean = false,
         val mediaUploadStream: Boolean = false,
@@ -169,9 +169,7 @@ sealed class ChatEvent {
             val type = obj["type"]?.jsonPrimitive?.content ?: return null
             return when (type) {
                 "session_start" -> SessionStarted(
-                    imageAttachmentsSupported = obj["image_attachments_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     modelRoutingSupported = obj["model_routing_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    fileAttachmentsSupported = obj["file_attachments_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
                     name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() },
                     resumed = obj["resumed"]?.jsonPrimitive?.booleanOrNull ?: false,
@@ -183,6 +181,7 @@ sealed class ChatEvent {
                     workspaceId = obj["workspace_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                     workspaceTitle = obj["workspace_title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
                     cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    imageModelSupport = obj["image_model_support"]?.jsonPrimitive?.contentOrNull ?: "unknown",
                     mediaV2 = obj["media_v2"]?.jsonPrimitive?.booleanOrNull ?: false,
                     mediaUploadStream = obj["media_upload_stream"]?.jsonPrimitive?.booleanOrNull ?: false,
                     mediaRange = obj["media_range"]?.jsonPrimitive?.booleanOrNull ?: false,

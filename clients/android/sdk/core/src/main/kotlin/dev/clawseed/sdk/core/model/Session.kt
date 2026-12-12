@@ -20,11 +20,11 @@ data class SessionInfo(
     val workspaceId: String? = null,
     val workspaceTitle: String? = null,
     val cwd: String? = null,
-    val imageAttachmentsSupported: Boolean = false,
-    val fileAttachmentsSupported: Boolean = false,
     val modelRoutingSupported: Boolean = false,
     /** Provider context window used by compaction and context-pressure UI. */
     val contextWindowTokens: Int? = null,
+    /** Whether the bound model accepts image pixels: supported/unsupported/unknown. */
+    val imageModelSupport: String = "unknown",
     /** Media v2 capabilities echoed by the gateway; false on older gateways. */
     val mediaV2: Boolean = false,
     val mediaUploadStream: Boolean = false,
@@ -78,8 +78,6 @@ data class SessionMessage(
     @SerialName("tool_args") val toolArgs: String? = null,
     @SerialName("tool_result") val toolResult: String? = null,
     val success: Boolean? = null,
-    val attachments: List<ImageAttachment> = emptyList(),
-        val files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(),
     /** Media v2 references carried by a user message; bytes are fetched by id. */
     val media: List<MediaRef> = emptyList(),
 )

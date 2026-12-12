@@ -77,7 +77,6 @@ fun MessageBubble(
     onStop: (() -> Unit)? = null,
     onPresentationAction: ((String) -> Unit)? = null,
     isSpeakingThis: Boolean = false,
-    onReadImage: (suspend (String) -> Result<ByteArray>)? = null,
     onQuote: ((String) -> Unit)? = null,
 ) {
     when (entry) {
@@ -86,15 +85,6 @@ fun MessageBubble(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (entry.attachments.isNotEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.TopEnd,
-                ) {
-                    MessageImageStrip(entry.attachments, onReadImage)
-                }
-            }
-            MessageFileList(entry.files)
             if (entry.media.isNotEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -118,13 +108,12 @@ fun MessageBubble(
             onStop = onStop,
             onPresentationAction = onPresentationAction,
             isSpeakingThis = isSpeakingThis,
-            onReadImage = onReadImage,
             onQuote = onQuote,
             modifier = modifier,
         )
-        is ChatEntry.ToolInvocations -> ToolInvocationsCard(entry, onReadImage, modifier)
+        is ChatEntry.ToolInvocations -> ToolInvocationsCard(entry, modifier)
         is ChatEntry.Thinking -> ThinkingCard(entry, modifier)
-        is ChatEntry.TurnActivity -> TurnActivityCard(entry, onReadImage, modifier)
+        is ChatEntry.TurnActivity -> TurnActivityCard(entry, modifier)
         is ChatEntry.ChangedFiles -> ChangedFilesCard(entry.files, modifier)
         is ChatEntry.SystemMessage -> SystemBubble(entry.content, modifier)
         is ChatEntry.DebugInfo -> DebugInfoCard(entry, modifier)
@@ -135,7 +124,6 @@ fun MessageBubble(
 @Composable
 private fun TurnActivityCard(
     entry: ChatEntry.TurnActivity,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     val onlyThinking = entry.activities.singleOrNull() as? ChatEntry.Thinking
@@ -169,7 +157,7 @@ private fun TurnActivityCard(
         AnimatedVisibility(visible = expanded) {
             Column {
                 entry.activities.forEach { activity ->
-                    MessageBubble(entry = activity, onReadImage = onReadImage)
+                    MessageBubble(entry = activity)
                 }
             }
         }
@@ -221,7 +209,6 @@ private fun AssistantBubble(
     onStop: (() -> Unit)?,
     onPresentationAction: ((String) -> Unit)?,
     isSpeakingThis: Boolean,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     onQuote: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -233,7 +220,7 @@ private fun AssistantBubble(
         SelectionContainer(modifier = Modifier.quoteContextMenuItem(onQuote)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 MarkdownContent(content = content, cacheDocument = !isStreaming, streaming = isStreaming)
-                presentation?.let { RichContentBlocks(it, onPresentationAction, onReadImage) }
+                presentation?.let { RichContentBlocks(it, onPresentationAction) }
             }
         }
         if (!isStreaming && (metrics != null || estimatedTokens != null || estimatedToolTokens != null)) {
@@ -564,7 +551,6 @@ val SpeakerOffIcon: ImageVector by lazy {
 @Composable
 private fun ToolInvocationsCard(
     entry: ChatEntry.ToolInvocations,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember(entry.id) { mutableStateOf(false) }
@@ -574,7 +560,6 @@ private fun ToolInvocationsCard(
             calls = calls,
             expanded = expanded,
             onToggle = { expanded = !expanded },
-            onReadImage = onReadImage,
             modifier = modifier,
         )
         return
@@ -596,10 +581,10 @@ private fun ToolInvocationsCard(
         )
         AnimatedVisibility(visible = expanded) {
             if (calls.size == 1) {
-                ToolDetails(calls.single(), onReadImage)
+                ToolDetails(calls.single())
             } else {
                 Column {
-                    for (inv in calls) ToolCallRow(inv, onReadImage)
+                    for (inv in calls) ToolCallRow(inv)
                 }
             }
         }
@@ -615,7 +600,6 @@ private fun ToolCallGroup(
     calls: List<ToolCallInfo>,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     val running = toolGroupLiveCalls(calls)
@@ -650,12 +634,12 @@ private fun ToolCallGroup(
                     }
                     .padding(start = 10.dp),
             ) {
-                for (inv in calls) ToolCallRow(inv, onReadImage)
+                for (inv in calls) ToolCallRow(inv)
             }
         }
         AnimatedVisibility(visible = !expanded && running.isNotEmpty()) {
             Column {
-                for (inv in running) ToolCallRow(inv, onReadImage)
+                for (inv in running) ToolCallRow(inv)
             }
         }
     }
@@ -674,7 +658,6 @@ private fun ToolGroupPhrase.labelRes(): Int = when (this) {
 private fun RichContentBlocks(
     presentation: ToolPresentation,
     onAction: ((String) -> Unit)?,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -685,12 +668,12 @@ private fun RichContentBlocks(
             when (block) {
                 is ContentBlock.Markdown -> MarkdownContent(block.text)
                 is ContentBlock.SearchResults -> SearchResultsCard(block)
-                is ContentBlock.Image -> ImageContentCard(block.media, block.alt, onReadImage)
+                is ContentBlock.Image -> ImageContentCard(block.media, block.alt)
                 is ContentBlock.Audio -> AudioContentCard(block.media, block.title)
                 is ContentBlock.Video -> VideoContentCard(block.media, block.title)
                 is ContentBlock.Link -> LinkContentCard(block)
                 is ContentBlock.Profile -> ProfileContentCard(block, onAction)
-                is ContentBlock.Media -> MediaV2Card(block, onReadImage)
+                is ContentBlock.Media -> MediaV2Card(block)
                 is ContentBlock.File -> FileV2Card(block)
                 is ContentBlock.Unsupported -> Unit
             }
@@ -859,7 +842,6 @@ private fun SearchResultsCard(block: ContentBlock.SearchResults, modifier: Modif
 @Composable
 private fun ToolCallRow(
     inv: ToolCallInfo,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     var detailExpanded by remember { mutableStateOf(false) }
@@ -884,13 +866,13 @@ private fun ToolCallRow(
             glyph = { ToolStatusIcon(toolStatus(listOf(inv))) },
         )
         AnimatedVisibility(visible = detailExpanded) {
-            ToolDetails(inv, onReadImage)
+            ToolDetails(inv)
         }
     }
 }
 
 @Composable
-private fun ToolDetails(inv: ToolCallInfo, onReadImage: (suspend (String) -> Result<ByteArray>)?) {
+private fun ToolDetails(inv: ToolCallInfo) {
     Column(modifier = Modifier.padding(top = 6.dp)) {
         // Per-tool rendering: commands keep terminal colours, reads get line numbers,
         // edits become a diff, writes highlight their content.
@@ -900,7 +882,6 @@ private fun ToolDetails(inv: ToolCallInfo, onReadImage: (suspend (String) -> Res
             RichContentBlocks(
                 presentation = presentation,
                 onAction = null,
-                onReadImage = onReadImage,
             )
         }
     }

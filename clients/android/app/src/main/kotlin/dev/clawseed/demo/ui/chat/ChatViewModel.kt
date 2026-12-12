@@ -93,8 +93,8 @@ data class AuthPrompt(
 
 data class ChatUiState(
     val showDebugInfo: Boolean = false,
-    val imageAttachmentsSupported: Boolean = false,
-    val fileAttachmentsSupported: Boolean = false,
+    val imageModelSupport: String = "unknown",
+    val mediaV2: Boolean = false,
     val modelRoutingSupported: Boolean = false,
     /** Session-level model override chosen in the chat model picker; null = gateway default. */
     val currentProvider: String? = null,
@@ -149,15 +149,15 @@ internal data class SessionSlot(
 
     fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
-    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(), media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()): Boolean {
-        if ((content.isBlank() && attachments.isEmpty() && files.isEmpty() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
+    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()): Boolean {
+        if ((content.isBlank() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
         if (expectedSessionId != null && session.sessionInfo.value?.sessionId != expectedSessionId) return false
-        accumulator.addUserMessage(content, attachments, files, media)
+        accumulator.addUserMessage(content, media)
         // Mark the turn before writing to the WebSocket. If the Activity goes to
         // the background immediately after sendMessage(), the foreground service
         // must already know that it has work to keep alive.
         onGenerationStateChanged(true)
-        return runCatching { session.sendMessage(content, debug, attachments, files, media.map { it.mediaId }) }
+        return runCatching { session.sendMessage(content, debug, mediaIds = media.map { it.mediaId }) }
             .onFailure {
                 onGenerationStateChanged(false)
                 accumulator.failTurn(it.message ?: "Failed to send message")
@@ -213,8 +213,6 @@ internal data class SessionSlot(
                         id = msg.id,
                         timestamp = msg.timestamp,
                         content = if (stripEnrichment) stripEnrichmentPrefixes(msg.content) else msg.content,
-                        attachments = msg.attachments,
-                        files = msg.files,
                         media = msg.media,
                     ))
                 }
@@ -552,8 +550,6 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                     id = "hist-$idx",
                     timestamp = timestamp,
                     content = stripEnrichmentPrefixes(msg.content.orEmpty()),
-                    attachments = msg.attachments,
-                    files = msg.files,
                     media = msg.media,
                 )
                 "assistant" -> {
@@ -614,7 +610,7 @@ internal fun mapPersistedSessionMessages(messages: List<SessionMessage>): List<C
                 // Older gateways omitted the type or used an unknown type while
                 // retaining the role/content payload.
                 when (msg.role) {
-                    "user" -> intermediate += ChatEntry.UserMessage("hist-$idx", timestamp, stripEnrichmentPrefixes(msg.content.orEmpty()), msg.attachments, msg.files)
+                    "user" -> intermediate += ChatEntry.UserMessage("hist-$idx", timestamp, stripEnrichmentPrefixes(msg.content.orEmpty()), media = msg.media)
                     "assistant" -> intermediate += ChatEntry.AssistantMessage("hist-$idx", timestamp, msg.content.orEmpty(), presentation = parseToolPresentation(msg.presentation)?.assistantPresentation(), metrics = msg.metrics)
                 }
             }
@@ -638,13 +634,25 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     internal val fileDrafts = fileStore.entries
     internal val fileDraftsReady = fileStore.ready
 
+    /** Streams a staged document to the session media endpoint (plan §12). */
+    private fun fileUploader(target: ImageDraftTarget): suspend (java.io.File, ChatFileDraft) -> dev.clawseed.sdk.core.model.MediaRef = { file, draft ->
+        val limit = currentSlot?.session?.sessionInfo?.value?.mediaMaxBytes
+            ?.limitFor(dev.clawseed.sdk.core.model.MediaKinds.DOCUMENT) ?: (200L * 1024 * 1024)
+        withContext(Dispatchers.IO) {
+            file.inputStream().use { input ->
+                target.gateway.uploadMediaStream(target.sessionId, input, draft.name, draft.mime, limit).getOrThrow()
+            }
+        }
+    }
+
     internal fun addFiles(target: ImageDraftTarget, uris: List<android.net.Uri>) {
         if (imageDraftTarget()?.key != target.key || !imageOperations.add(target.key)) return
         viewModelScope.launch {
             try {
-                check(currentSlot?.session?.sessionInfo?.value?.fileAttachmentsSupported == true) { "当前 Gateway 不支持文件附件，请升级 Gateway" }
+                check(mediaV2Enabled(target.sessionId)) { "当前 Gateway 不支持媒体上传，请升级 Gateway" }
                 check(fileDrafts.value[target.key].orEmpty().count { !it.sent } + uris.size <= 4) { "每条消息最多 4 个文件" }
-                for (uri in uris) fileStore.import(target.key, uri)
+                val upload = fileUploader(target)
+                for (uri in uris) fileStore.import(target.key, uri, upload = upload)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 _uiState.value = _uiState.value.copy(error = error.message)
@@ -655,7 +663,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     internal fun changeFile(target: ImageDraftTarget, id: String, retry: Boolean) {
         if (!imageOperations.add(target.key)) return
         viewModelScope.launch {
-            try { if (retry) fileStore.retry(target.key, id) else fileStore.remove(target.key, id) }
+            try { if (retry) fileStore.retry(target.key, id, fileUploader(target)) else fileStore.remove(target.key, id) }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
                 _uiState.value = _uiState.value.copy(error = error.message)
@@ -677,14 +685,14 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 }
                 val bundle = sharedInbox.bind(target.sessionId, target.key)
                 check(bundle.items.none { it.image } || canPickImages()) { "当前网关不支持图片，分享副本已保存，请切换配置后重试" }
-                check(bundle.items.none { !it.image } || currentSlot?.session?.sessionInfo?.value?.fileAttachmentsSupported == true) { "当前网关不支持文件，分享副本已保存，请升级后重试" }
+                check(bundle.items.none { !it.image } || currentSlot?.session?.sessionInfo?.value?.mediaV2 == true) { "当前网关不支持文件，分享副本已保存，请升级后重试" }
                 val staged = mutableListOf<ChatImageDraft>()
                 for (item in bundle.items) {
                     val uri = android.net.Uri.fromFile(sharedInbox.file(bundle, item))
                     if (item.image) {
                         val existing = imageDrafts.value[target.key].orEmpty().find { it.id == item.id }
                         if (existing != null) {
-                            if (existing.attachment == null && existing.mediaRef == null) staged += existing
+                            if (existing.mediaRef == null) staged += existing
                         } else {
                             check(imageDrafts.value[target.key].orEmpty().size < 4) { "每条消息最多 4 张图片" }
                             val draft = imageDraftStore.stageImage(uri, item.id)
@@ -693,8 +701,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         }
                     } else {
                         val id = "file_" + item.id.replace("-", "")
-                        if (fileDrafts.value[target.key].orEmpty().any { it.id == id } && !fileStore.hasOriginal(id)) fileStore.retry(target.key, id)
-                        else fileStore.import(target.key, uri, id)
+                        val upload = fileUploader(target)
+                        if (fileDrafts.value[target.key].orEmpty().any { it.id == id } && !fileStore.hasOriginal(id)) fileStore.retry(target.key, id, upload)
+                        else fileStore.import(target.key, uri, id, upload)
                         check(fileStore.hasOriginal(id)) { "文件副本保存失败，请释放存储空间后重新打开会话" }
                     }
                 }
@@ -721,7 +730,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private val imageOperations = mutableSetOf<String>()
 
     internal fun canPickImages(): Boolean =
-        currentSlot?.session?.sessionInfo?.value?.imageAttachmentsSupported == true
+        currentSlot?.session?.sessionInfo?.value?.let { it.mediaV2 && it.imageModelSupport == "supported" } == true
 
     internal fun imageDraftTarget(): ImageDraftTarget? {
         val session = currentSlot?.session ?: return null
@@ -796,22 +805,17 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             imageDraftStore.replace(target.key, prepared.copy(preparing = false, uploading = true, error = null))
             val file = withContext(Dispatchers.IO) { imageDraftStore.file(image.id) }
             val info = currentSlot?.session?.sessionInfo?.value
-            if (info?.mediaV2 == true) {
-                // Stream the prepared bytes so a large image never sits in memory twice.
-                val mime = if (file.extension == "jpg") "image/jpeg" else "image/png"
-                val limit = info.mediaMaxBytes?.limitFor(dev.clawseed.sdk.core.model.MediaKinds.IMAGE)
-                    ?: (5L * 1024 * 1024)
-                val ref = withContext(Dispatchers.IO) {
-                    file.inputStream().use { input ->
-                        target.gateway.uploadMediaStream(target.sessionId, input, file.name, mime, limit).getOrThrow()
-                    }
+            check(info != null && info.mediaV2) { "当前 Gateway 不支持媒体上传，请升级 Gateway" }
+            // Stream the prepared bytes so a large image never sits in memory twice.
+            val mime = if (file.extension == "jpg") "image/jpeg" else "image/png"
+            val limit = info.mediaMaxBytes?.limitFor(dev.clawseed.sdk.core.model.MediaKinds.IMAGE)
+                ?: (5L * 1024 * 1024)
+            val ref = withContext(Dispatchers.IO) {
+                file.inputStream().use { input ->
+                    target.gateway.uploadMediaStream(target.sessionId, input, file.name, mime, limit).getOrThrow()
                 }
-                imageDraftStore.replace(target.key, prepared.copy(mediaRef = ref, preparing = false, uploading = false, error = null))
-            } else {
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                val attachment = target.gateway.uploadImage(target.sessionId, bytes).getOrThrow()
-                imageDraftStore.replace(target.key, prepared.copy(attachment = attachment, preparing = false, uploading = false, error = null))
             }
+            imageDraftStore.replace(target.key, prepared.copy(mediaRef = ref, preparing = false, uploading = false, error = null))
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             imageDraftStore.replace(target.key, prepared.copy(preparing = false, uploading = false, error = error.message ?: "图片处理或上传失败"))
@@ -825,15 +829,16 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         val fileDrafts = fileDrafts.value[target.key].orEmpty().filter { !it.sent && !it.awaitingReply }
         if (images.isEmpty() && fileDrafts.isEmpty()) return sendMessage(content, target.sessionId)
         if (fileDrafts.any { it.status != "ready" }) return false
-        if (images.any { it.preparing || it.uploading || (it.attachment == null && it.mediaRef == null) || it.error != null }) return false
+        if (images.any { it.preparing || it.uploading || it.mediaRef == null || it.error != null }) return false
         if (!imageOperations.add(target.key)) return false
         viewModelScope.launch {
             try {
                 // Preserve crash recovery before sending, without blocking keyboard dismissal.
                 imageDraftStore.saveText(target.key, content)
                 if (currentSlot !== slot || imageDraftTarget()?.key != target.key) return@launch
-                val files = fileStore.metadata(target.key)
-                fileStore.markSending(target.key, files.map { it.id }.toSet())
+                val fileMedia = fileStore.mediaRefs(target.key)
+                val fileIds = fileDrafts.map { it.id }.toSet()
+                fileStore.markSending(target.key, fileIds)
                 kotlinx.coroutines.coroutineScope {
                     // Subscribe before sending so a very fast response cannot be missed.
                     val response = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
@@ -849,10 +854,10 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                             getApplication<Application>().getString(R.string.chat_connection_interrupted),
                         )
                     }
-                    if (!slot.sendMessage(content, debugEnabled, target.sessionId, images.mapNotNull { it.attachment }, files, images.mapNotNull { it.mediaRef })) {
+                    if (!slot.sendMessage(content, debugEnabled, target.sessionId, media = images.mapNotNull { it.mediaRef } + fileMedia)) {
                         response.cancel()
                         disconnected.cancel()
-                        fileStore.finish(target.key, files.map { it.id }.toSet(), false)
+                        fileStore.finish(target.key, fileIds, false)
                         return@coroutineScope
                     }
                     val ids = images.map { it.id }.toSet()
@@ -866,7 +871,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     }
                     response.cancel()
                     disconnected.cancel()
-                    fileStore.finish(target.key, files.map { it.id }.toSet(), event is dev.clawseed.sdk.core.model.ChatEvent.Done)
+                    fileStore.finish(target.key, fileIds, event is dev.clawseed.sdk.core.model.ChatEvent.Done)
                     when (event) {
                         is dev.clawseed.sdk.core.model.ChatEvent.Done -> imageDraftStore.removeAll(target.key, ids)
                         else -> imageDraftStore.transform(target.key) { current ->
@@ -905,16 +910,6 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
 
     /** Whether the active session's gateway advertised media v2 at session start. */
     internal fun mediaV2Enabled(id: String?): Boolean = mediaSession(id)?.sessionInfo?.value?.mediaV2 == true
-
-    private val attachmentImageCache = AttachmentImageCache()
-
-    internal suspend fun readImage(sessionId: String, id: String): Result<ByteArray> {
-        val session = currentSlot?.session ?: return Result.failure(IllegalStateException("会话未连接"))
-        if (session.sessionInfo.value?.sessionId != sessionId) return Result.failure(IllegalStateException("会话已切换"))
-        return attachmentImageCache.load("${ChatImageDrafts.key(session.gateway, sessionId)}:$id") {
-            session.gateway.readImage(sessionId, id)
-        }
-    }
 
     private val localStore = LocalStore(application)
     private var debugEnabled = false
@@ -1122,9 +1117,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             currentWorkspaceCwd = null,
             isRenamingSession = false,
             renameError = null,
-            imageAttachmentsSupported = false,
+            imageModelSupport = "unknown",
+            mediaV2 = false,
             modelRoutingSupported = false,
-            fileAttachmentsSupported = false,
             pendingQuestion = null,
             questionSubmitting = false,
             error = null,
@@ -1180,9 +1175,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             currentWorkspaceCwd = slot.session.sessionInfo.value?.cwd,
             currentProvider = sessionModelRoutes[sessionId]?.first,
             currentModel = sessionModelRoutes[sessionId]?.second,
-            imageAttachmentsSupported = slot.session.sessionInfo.value?.imageAttachmentsSupported == true,
+            imageModelSupport = slot.session.sessionInfo.value?.imageModelSupport ?: "unknown",
+            mediaV2 = slot.session.sessionInfo.value?.mediaV2 == true,
             modelRoutingSupported = slot.session.sessionInfo.value?.modelRoutingSupported == true,
-            fileAttachmentsSupported = slot.session.sessionInfo.value?.fileAttachmentsSupported == true,
             pendingQuestion = slot.pendingQuestion,
             questionSubmitting = slot.questionSubmitting,
         )
@@ -1336,16 +1331,14 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private fun registerTools(session: ClawSeedSession) {
         session.tools.register(
             name = "media_present",
-            description = "在 Android 客户端显示媒体。当前会话的用户图片使用 attachment_ids。path 仅适用于 Android 本地插件或内嵌网关的 workspace 文件。插件已经返回 presentation 时不要调用此工具。",
+            description = "在 Android 客户端显示媒体。当前会话已有的媒体使用 media_ids（med_ 或 wm_）。path 仅适用于内嵌网关的 workspace 文件。插件已经返回 presentation 时不要调用此工具。",
             parameters = """{
                 "type":"object",
                 "properties":{
-                    "attachment_ids":{"type":"array","items":{"type":"string"},"maxItems":4},
+                    "media_ids":{"type":"array","items":{"type":"string"},"maxItems":8},
                     "path":{"type":"string","description":"workspace 根目录下的相对媒体路径"},
-                    "media_type":{"type":"string","enum":["image","audio","video"]},
-                    "mime_type":{"type":"string"},
-                    "alt":{"type":"string"},
-                    "title":{"type":"string"}
+                    "media_type":{"type":"string","enum":["image","audio","video","document"]},
+                    "mime_type":{"type":"string"}
                 },
                 "additionalProperties":false
             }""",
@@ -1353,88 +1346,68 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             try {
                 val path = args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 require(path == null || (!path.startsWith('/') && !path.contains(".."))) { "媒体路径必须是 workspace 内的相对路径" }
-                val attachmentIds = args["attachment_ids"]?.jsonArray
+                val mediaIds = args["media_ids"]?.jsonArray
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
                     .orEmpty()
-                require(attachmentIds.size <= 4) { "最多显示 4 张图片" }
-                require(attachmentIds.all { it.matches(Regex("att_[0-9a-f]{32}")) }) {
-                    "attachment_ids 必须是当前会话的图片附件 ID"
-                }
-                require(path != null || attachmentIds.isNotEmpty()) { "缺少 path 或 attachment_ids" }
-                require(path == null || attachmentIds.isEmpty()) { "path 与 attachment_ids 只能选择一个" }
+                require(mediaIds.size <= dev.clawseed.sdk.core.model.MediaLimits.MAX_MESSAGE_MEDIA) { "一次展示的媒体过多" }
+                require(mediaIds.all { it.startsWith("med_") || it.startsWith("wm_") }) { "media_ids 必须是媒体 ID" }
+                require(path != null || mediaIds.isNotEmpty()) { "缺少 path 或 media_ids" }
+                require(path == null || mediaIds.isEmpty()) { "path 与 media_ids 只能选择一个" }
                 val mediaType = args["media_type"]?.jsonPrimitive?.contentOrNull ?: "image"
-                require(mediaType in setOf("image", "audio", "video")) { "不支持的媒体类型" }
+                require(mediaType in setOf("image", "audio", "video", "document")) { "不支持的媒体类型" }
                 val mimeType = args["mime_type"]?.jsonPrimitive?.contentOrNull
-                if (attachmentIds.isNotEmpty()) {
-                    require(mediaType == "image") { "attachment_ids 只能用于图片" }
-                    val sessionId = session.sessionInfo.value?.sessionId ?: error("会话未连接")
-                    val knownAttachments = session.gateway.sessionMessages(sessionId).getOrThrow()
-                        .flatMap { it.attachments }
-                        .associateBy { it.id }
-                    require(attachmentIds.all { it in knownAttachments }) {
-                        "attachment_ids 必须属于当前会话"
-                    }
-                    require(mimeType == null || attachmentIds.all { knownAttachments[it]?.mimeType == mimeType }) {
-                        "mime_type 与当前会话图片不匹配"
+                val sessionId = session.sessionInfo.value?.sessionId ?: error("会话未连接")
+                val limits = session.sessionInfo.value?.mediaMaxBytes
+                val refs: List<dev.clawseed.sdk.core.model.MediaRef?> = if (path != null) {
+                    val limit = limits?.limitFor(mediaType) ?: (200L * 1024 * 1024)
+                    listOf(
+                        withContext(Dispatchers.IO) {
+                            SessionMedia(getApplication(), session.gateway, sessionId).upload(path, mediaType, mimeType, limit)
+                        },
+                    )
+                } else {
+                    val known = session.gateway.listMedia(sessionId).getOrThrow().associateBy { it.mediaId }
+                    mediaIds.map { id ->
+                        // Workspace snapshots are not listed by /media; they stay
+                        // renderable by id alone.
+                        known[id] ?: if (id.startsWith("wm_")) null else error("media_ids 必须属于当前会话")
                     }
                 }
-                val imported = path?.let {
-                    val id = session.sessionInfo.value?.sessionId ?: error("会话未连接")
-                    withContext(Dispatchers.IO) { SessionMedia(getApplication(), session.gateway, id).snapshot(it, mediaType, mimeType) }
-                }
-                val blocks = buildJsonArray {
-                    if (imported != null) {
+                require(mimeType == null || refs.all { it == null || it.mime == mimeType }) { "mime_type 与当前会话媒体不匹配" }
+                val kind = refs.firstNotNullOfOrNull { it?.kind } ?: mediaType
+                require(refs.all { it == null || it.kind == kind }) { "一次只能展示同一类媒体" }
+                val items = buildJsonArray {
+                    refs.forEachIndexed { index, ref ->
                         add(buildJsonObject {
-                            put("type", mediaType)
-                            put("media", buildJsonObject {
-                                put("asset_id", imported.first)
-                                put("mime_type", imported.second)
-                            })
-                            if (mediaType == "image") {
-                                args["alt"]?.jsonPrimitive?.contentOrNull?.let { put("alt", it) }
-                            } else {
-                                args["title"]?.jsonPrimitive?.contentOrNull?.let { put("title", it) }
+                            put("media_id", ref?.mediaId ?: mediaIds[index])
+                            ref?.let {
+                                put("mime", it.mime)
+                                put("bytes", it.bytes)
+                                it.width?.let { w -> put("width", w) }
+                                it.height?.let { h -> put("height", h) }
+                                it.durationMs?.let { d -> put("duration_ms", d) }
+                                put("name", it.name)
                             }
                         })
-                    } else {
-                        attachmentIds.forEach { id ->
-                            add(buildJsonObject {
-                                put("type", "image")
-                                put("media", buildJsonObject {
-                                    put("asset_id", id)
-                                    mimeType?.let { put("mime_type", it) }
-                                })
-                                args["alt"]?.jsonPrimitive?.contentOrNull?.let { put("alt", it) }
-                            })
-                        }
                     }
                 }
+                val isFile = kind == dev.clawseed.sdk.core.model.MediaKinds.DOCUMENT
+                val block = buildJsonObject {
+                    put("type", if (isFile) "file" else "media")
+                    if (!isFile) {
+                        put("kind", kind)
+                        put("status", "done")
+                    }
+                    put("items", items)
+                }
                 val presentation = buildJsonObject {
-                    put("version", 1)
-                    put("blocks", blocks)
+                    put("version", 2)
+                    put("blocks", buildJsonArray { add(block) })
                 }
                 ToolResult.Success("已请求 Android 客户端显示媒体。", presentation)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 ToolResult.Failure(error.message ?: "媒体展示失败")
-            }
-        }
-        session.tools.register(
-            name = "attachment_read",
-            description = "读取当前会话已发送的文件。start 从 0 开始；文本/DOCX 按 Unicode 字符，CSV 按完整记录（第 0 条是表头），PDF 按页。返回 next/eof；继续读取使用 next。原始 Android 客户端必须在线。",
-            parameters = """{"type":"object","properties":{"attachment_id":{"type":"string"},"start":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":16000}},"required":["attachment_id","start","count"],"additionalProperties":false}""",
-        ) { args ->
-            try {
-                val sessionId = session.sessionInfo.value?.sessionId ?: error("会话未连接")
-                val key = ChatImageDrafts.key(session.gateway, sessionId)
-                val id = args["attachment_id"]?.jsonPrimitive?.content ?: error("缺少 attachment_id")
-                val start = args["start"]?.jsonPrimitive?.content?.toIntOrNull() ?: error("start 必须是整数")
-                val count = args["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: error("count 必须是整数")
-                val result = fileStore.read(key, id, start, count)
-                ToolResult.Success(kotlinx.serialization.json.Json.encodeToString(dev.clawseed.sdk.core.model.AttachmentReadResult.serializer(), result))
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                ToolResult.Failure(error.message ?: "附件读取失败")
             }
         }
         session.tools.register(
@@ -1512,7 +1485,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         return withContext(Dispatchers.Default) {
             session.gateway.sessionMessages(sessionId).map { msgs ->
                 fileStore.load()
-                fileStore.reconcile(ChatImageDrafts.key(session.gateway, sessionId), msgs.flatMap { it.files }.map { it.id }.toSet())
+                fileStore.reconcile(ChatImageDrafts.key(session.gateway, sessionId), msgs.flatMap { it.media }.map { it.mediaId }.toSet())
 
                 mapPersistedSessionMessages(msgs)
             }.getOrThrow()
@@ -1619,9 +1592,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         currentWorkspaceCwd = info?.cwd,
                         currentProvider = info?.sessionId?.let { sessionModelRoutes[it]?.first },
                         currentModel = info?.sessionId?.let { sessionModelRoutes[it]?.second },
-                        imageAttachmentsSupported = info?.imageAttachmentsSupported == true,
+                        imageModelSupport = info?.imageModelSupport ?: "unknown",
+                        mediaV2 = info?.mediaV2 == true,
                         modelRoutingSupported = info?.modelRoutingSupported == true,
-                        fileAttachmentsSupported = info?.fileAttachmentsSupported == true,
                     )
                     // Update pool slot sessionId if the gateway assigned a new one
                     val sid = info?.sessionId

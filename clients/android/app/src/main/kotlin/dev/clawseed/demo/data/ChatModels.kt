@@ -20,8 +20,6 @@ sealed class ChatEntry {
         override val id: String,
         override val timestamp: Long,
         val content: String,
-        val attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(),
-        val files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(),
         val media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(),
     ) : ChatEntry()
 

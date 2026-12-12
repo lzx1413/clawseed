@@ -8,11 +8,11 @@ import android.system.Os
 import android.net.Uri
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.clawseed.sdk.core.client.GatewayClient
+import dev.clawseed.sdk.core.model.MediaRef
 import dev.clawseed.sdk.core.model.MediaReference
 import dev.clawseed.sdk.embedded.EmbeddedGatewayConfig
 import dev.clawseed.sdk.embedded.GatewayConfigManager
 import java.io.File
-import java.util.UUID
 
 internal val LocalSessionMedia = staticCompositionLocalOf<SessionMedia?> { null }
 internal class MediaLocation(val uri: Uri, val headers: Map<String, String> = emptyMap())
@@ -23,24 +23,15 @@ internal class SessionMedia(context: Context, private val gateway: GatewayClient
 
     fun resolve(media: MediaReference): MediaLocation? {
         // Media v2 objects are immutable and fetched over authenticated HTTP; the
-        // player's data source adds Range headers itself when seeking.
-        media.mediaId?.let { id ->
-            if (!id.startsWith("med_") && !id.startsWith("wm_")) return null
+        // player's data source adds Range headers itself when seeking. Remote-tool
+        // v1 blocks may carry the opaque id in assetId after the host rewrite.
+        val id = media.mediaId ?: media.assetId
+        if (id != null && (id.startsWith("med_") || id.startsWith("wm_"))) {
             val auth = gateway.authTokenProvider()?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
             val url = if (id.startsWith("wm_")) gateway.workspaceMediaUrl(sessionId, id) else gateway.mediaUrl(sessionId, id)
             return MediaLocation(Uri.parse(url), auth)
         }
         media.url?.takeIf { it.startsWith("https://") }?.let { return MediaLocation(Uri.parse(it)) }
-        media.assetId?.let { id ->
-            if (id.matches(Regex("gateway_asset_[a-f0-9]{32}"))) {
-                val auth = gateway.authTokenProvider()?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
-                return MediaLocation(Uri.parse(gateway.assetUrl(sessionId, id)), auth)
-            }
-            if (id.matches(Regex("app_asset_[a-f0-9]{32}"))) {
-                return File(directory, id).takeIf { it.isFile }?.let { MediaLocation(Uri.fromFile(it)) }
-            }
-            return null
-        }
         return media.path?.let { path -> runCatching { MediaLocation(Uri.fromFile(workspaceFile(path))) }.getOrNull() }
     }
 
@@ -56,10 +47,15 @@ internal class SessionMedia(context: Context, private val gateway: GatewayClient
         return file
     }
 
-    fun snapshot(path: String, kind: String, declared: String?): Pair<String, String> {
+    /**
+     * Admit a workspace file into the session media store and return its opaque
+     * reference. The safe copy guards against the file changing mid-read; the
+     * gateway re-detects the kind and enforces its own per-kind ceiling.
+     */
+    suspend fun upload(path: String, kind: String, declared: String?, maxBytes: Long): MediaRef {
         val source = workspaceFile(path)
         val size = source.length()
-        require(size in 1..512L * 1024 * 1024) { "媒体文件大小无效" }
+        require(size in 1..maxBytes) { "媒体文件大小无效" }
         directory.mkdirs()
         val temp = File.createTempFile("import-", ".tmp", directory)
         try {
@@ -94,9 +90,9 @@ internal class SessionMedia(context: Context, private val gateway: GatewayClient
                 }
             }
             require(mime != null && mime.startsWith("$kind/") && (declared == null || declared == mime)) { "媒体类型不匹配" }
-            val id = "app_asset_" + UUID.randomUUID().toString().replace("-", "")
-            check(temp.renameTo(File(directory, id))) { "媒体保存失败" }
-            return id to mime
+            return temp.inputStream().use { input ->
+                gateway.uploadMediaStream(sessionId, input, source.name, mime, maxBytes).getOrThrow()
+            }
         } finally {
             temp.delete()
         }

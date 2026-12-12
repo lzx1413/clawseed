@@ -9,12 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +39,6 @@ internal fun MediaReference.safeHttpsUrl(): String? = url?.takeIf { it.startsWit
 internal fun ImageContentCard(
     media: MediaReference,
     alt: String?,
-    readAsset: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     val url = media.safeHttpsUrl()
@@ -59,18 +55,10 @@ internal fun ImageContentCard(
         }
     }
     val imageLoader = rememberRichMediaImageLoader()
-    var assetResult by remember(localPath, assetId) { mutableStateOf<Result<ByteArray>?>(null) }
     var showPreview by remember(url, localPath, assetId) { mutableStateOf(false) }
     val colorScheme = MaterialTheme.colorScheme
 
-    LaunchedEffect(assetId, localPath, url) {
-        if (url == null && localPath == null && assetId != null && !assetId.startsWith("app_asset_") && !assetId.startsWith("gateway_asset_")) {
-            assetResult = readAsset?.invoke(assetId)
-                ?: Result.failure(IllegalStateException("Image attachment reader unavailable"))
-        }
-    }
-
-    val imageModel: Any? = resolvedImage ?: url ?: assetResult?.getOrNull()
+    val imageModel: Any? = resolvedImage ?: url
     var loadFailed by remember(imageModel) { mutableStateOf(false) }
 
     Column(
@@ -81,9 +69,7 @@ internal fun ImageContentCard(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (imageModel == null && assetId?.startsWith("att_") == true && assetResult == null) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-        } else if (imageModel == null) {
+        if (imageModel == null) {
             Text(
                 text = stringResource(R.string.msg_image_unavailable),
                 style = MaterialTheme.typography.bodySmall,

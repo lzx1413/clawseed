@@ -896,9 +896,9 @@
     <string name="chat_remove_image">移除图片</string>
     <string name="chat_image_retry">图片不可用，重试</string>
     <string name="chat_file_importing">正在导入…</string>
-    <string name="chat_file_parsing">正在解析…</string>
+    <string name="chat_file_uploading">正在上传…</string>
     <string name="chat_file_ready">可发送</string>
-    <string name="chat_file_parse_failed">解析失败</string>
+    <string name="chat_file_upload_failed">上传失败</string>
     <string name="chat_remove_file">移除文件</string>
     <string name="chat_file_pages">%1$d 页</string>
     <string name="chat_file_records">%1$d 条记录（含表头）</string>

@@ -47,24 +47,10 @@ interface ClawSeedSession : Closeable {
     fun sendMessageWithRunId(content: String, runId: String, debug: Boolean = false) {
         sendMessage(content, debug)
     }
-    fun sendMessage(content: String, debug: Boolean, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>) {
-        check(attachments.isEmpty()) { "This session implementation does not support images" }
-        sendMessage(content, debug)
-    }
-    fun sendMessage(content: String, debug: Boolean, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>, files: List<dev.clawseed.sdk.core.model.FileAttachment>) {
-        check(files.isEmpty()) { "This session implementation does not support files" }
-        sendMessage(content, debug, attachments)
-    }
-    /** Sends a message carrying media v2 references (documents, audio, video). */
-    fun sendMessage(
-        content: String,
-        debug: Boolean,
-        attachments: List<dev.clawseed.sdk.core.model.ImageAttachment>,
-        files: List<dev.clawseed.sdk.core.model.FileAttachment>,
-        mediaIds: List<String>,
-    ) {
+    /** Sends a message carrying media v2 references (images, documents, audio, video). */
+    fun sendMessage(content: String, debug: Boolean, mediaIds: List<String>) {
         check(mediaIds.isEmpty()) { "This session implementation does not support media" }
-        sendMessage(content, debug, attachments, files)
+        sendMessage(content, debug)
     }
     /** Requests the agent to regenerate its last response. */
     fun regenerate(debug: Boolean = false)

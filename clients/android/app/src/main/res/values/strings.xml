@@ -896,9 +896,9 @@
     <string name="chat_remove_image">Remove image</string>
     <string name="chat_image_retry">Image unavailable. Retry</string>
     <string name="chat_file_importing">Importing…</string>
-    <string name="chat_file_parsing">Parsing…</string>
+    <string name="chat_file_uploading">Uploading…</string>
     <string name="chat_file_ready">Ready to send</string>
-    <string name="chat_file_parse_failed">Parsing failed</string>
+    <string name="chat_file_upload_failed">Upload failed</string>
     <string name="chat_remove_file">Remove file</string>
     <string name="chat_file_pages">%1$d pages</string>
     <string name="chat_file_records">%1$d records (including header)</string>

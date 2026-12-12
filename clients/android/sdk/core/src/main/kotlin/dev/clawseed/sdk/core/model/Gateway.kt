@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonElement
 /** Snapshot of gateway runtime status and provider configuration. */
 @Serializable
 data class GatewayStatus(
-    @SerialName("file_attachments_supported") val fileAttachmentsSupported: Boolean = false,
     @SerialName("plugin_media_supported") val pluginMediaSupported: Boolean = false,
     val provider: String? = null,
     val model: String = "",
@@ -17,7 +16,7 @@ data class GatewayStatus(
     val paired: Boolean = false,
     @SerialName("gateway_port") val gatewayPort: Int = 0,
     val memory: MemoryStatus? = null,
-    @SerialName("image_attachments") val imageAttachments: ImageAttachmentCapability = ImageAttachmentCapability(),
+    @SerialName("image_model_support") val imageModelSupport: String = "unknown",
 )
 
 /** Memory subsystem status from the gateway. */

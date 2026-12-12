@@ -172,10 +172,10 @@ fun ChatScreen(
     }
     // A camera activity can recreate this screen. Wait for the original session and
     // its image capability to reconnect before importing the saved capture.
-    LaunchedEffect(cameraResultReady, imageTarget?.key, uiState.imageAttachmentsSupported, imageDraftsReady) {
+    LaunchedEffect(cameraResultReady, imageTarget?.key, uiState.mediaV2, imageDraftsReady) {
         val target = imageTarget
         if (cameraResultReady && target != null && target.key == cameraTargetKey &&
-            uiState.imageAttachmentsSupported && imageDraftsReady) {
+            uiState.mediaV2 && imageDraftsReady) {
             val file = cameraFileName?.let { File(activity.cacheDir, "chat-camera/$it") }
             cameraResultReady = false
             cameraFileName = null
@@ -511,7 +511,6 @@ fun ChatScreen(
                         androidx.compose.runtime.CompositionLocalProvider(LocalSessionMedia provides sessionMedia) {
                             MessageBubble(
                                 modifier = Modifier.padding(bottom = spacing),
-                                onReadImage = { id -> viewModel.readImage(uiState.currentSessionId.orEmpty(), id) },
                                 entry = if (entry is ChatEntry.AssistantMessage && !uiState.showDebugInfo)
                                     entry.copy(
                                         metrics = null,
@@ -719,9 +718,10 @@ fun ChatScreen(
             if (showAttachmentSheet) {
                 dev.clawseed.demo.ui.chat.components.ChatAttachmentSheet(
                     onDismiss = { showAttachmentSheet = false },
-                canPickFiles = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.fileAttachmentsSupported,
+                canPickFiles = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.mediaV2,
                 onPickFiles = imageTarget?.let { target -> { filePickerTarget = target; filePicker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream")) } },
-                canPickImages = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.imageAttachmentsSupported,
+                canPickImages = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading &&
+                    uiState.mediaV2 && uiState.imageModelSupport == "supported",
                 imageSlots = (4 - selectedImages.size).coerceAtLeast(0),
                 onSelectRecent = imageTarget?.let { target -> { uris -> viewModel.addImages(target, uris) } },
                 onTakePhoto = imageTarget?.let { target -> {

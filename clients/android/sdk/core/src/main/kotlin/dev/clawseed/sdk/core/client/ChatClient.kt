@@ -150,11 +150,9 @@ internal class ChatClient(
 
     @Volatile var modelRoute: Pair<String, String>? = null
 
-    fun sendMessage(content: String, debug: Boolean = false, attachments: List<dev.clawseed.sdk.core.model.ImageAttachment> = emptyList(), files: List<dev.clawseed.sdk.core.model.FileAttachment> = emptyList(), runId: String? = null, mediaIds: List<String> = emptyList()) {
-        require(attachments.size <= 4) { "At most 4 images may be attached" }
-        require(files.size <= dev.clawseed.sdk.core.model.FileAttachmentLimits.MAX_FILES) { "At most 4 files may be attached" }
+    fun sendMessage(content: String, debug: Boolean = false, runId: String? = null, mediaIds: List<String> = emptyList()) {
         require(mediaIds.size <= dev.clawseed.sdk.core.model.MediaLimits.MAX_MESSAGE_MEDIA) { "At most 8 media items may be attached" }
-        require(content.isNotBlank() || attachments.isNotEmpty() || files.isNotEmpty() || mediaIds.isNotEmpty()) { "Message cannot be empty" }
+        require(content.isNotBlank() || mediaIds.isNotEmpty()) { "Message cannot be empty" }
         val state = _connectionState.value
         check(state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING) {
             "Cannot send message in state $state"
@@ -163,10 +161,6 @@ internal class ChatClient(
             put("type", "message")
             modelRoute?.let { (provider, model) -> put("model_route", buildJsonObject { put("provider", provider); put("model", model) }) }
             put("content", content)
-            if (files.isNotEmpty()) put("files", json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(dev.clawseed.sdk.core.model.FileAttachment.serializer()), files))
-            if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.buildJsonArray {
-                attachments.forEach { image -> add(buildJsonObject { put("type", "image"); put("id", image.id) }) }
-            })
             if (mediaIds.isNotEmpty()) put("media_ids", kotlinx.serialization.json.buildJsonArray {
                 mediaIds.forEach { id -> add(JsonPrimitive(id)) }
             })

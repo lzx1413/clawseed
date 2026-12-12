@@ -17,7 +17,6 @@ import androidx.compose.ui.res.stringResource
 import coil3.compose.AsyncImage
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.chat.ChatImageDraft
-import dev.clawseed.sdk.core.model.ImageAttachment
 import java.io.File
 
 @Composable
@@ -29,30 +28,11 @@ internal fun DraftImageStrip(images: List<ChatImageDraft>, file: (String) -> Fil
                     ZoomableChatImage(file(image.id))
                     if (image.preparing) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.chat_image_processing)) }
                     else if (image.uploading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.chat_image_uploading)) }
-                    else if (image.error != null || (image.attachment == null && image.mediaRef == null)) {
+                    else if (image.error != null || image.mediaRef == null) {
                         image.error?.let { Text(it, maxLines = 2, style = MaterialTheme.typography.labelSmall) }
                         ClawSeedTextButton(onClick = { onRetry(image.id) }) { Text(stringResource(R.string.common_retry)) }
                     }
                     ClawSeedTextButton(onClick = { onRemove(image.id) }) { Text(stringResource(R.string.chat_remove_image)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun MessageImageStrip(images: List<ImageAttachment>, read: (suspend (String) -> Result<ByteArray>)?) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        images.forEach { image ->
-            key(image.id) {
-                var result by remember { mutableStateOf<Result<ByteArray>?>(null) }
-                var retry by remember { mutableIntStateOf(0) }
-                LaunchedEffect(image.id, retry) { result = read?.invoke(image.id) ?: Result.failure(IllegalStateException("Not connected")) }
-                Column(Modifier.width(110.dp)) {
-                    val bytes = result?.getOrNull()
-                    if (bytes != null) ZoomableChatImage(bytes)
-                    else if (result == null) CircularProgressIndicator(Modifier.size(28.dp))
-                    else ClawSeedTextButton(onClick = { result = null; retry++ }) { Text(stringResource(R.string.chat_image_retry)) }
                 }
             }
         }

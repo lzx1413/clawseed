@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.chat.ChatFileDraft
-import dev.clawseed.sdk.core.model.FileAttachment
 
 @Composable
 internal fun DraftFileList(files: List<ChatFileDraft>, remove: (String) -> Unit, retry: (String) -> Unit) {
@@ -23,27 +22,14 @@ internal fun DraftFileList(files: List<ChatFileDraft>, remove: (String) -> Unit,
         FileCard(file.name, file.format, file.size) {
             Text(when (file.status) {
                 "importing" -> stringResource(R.string.chat_file_importing)
-                "parsing" -> stringResource(R.string.chat_file_parsing)
+                "uploading" -> stringResource(R.string.chat_file_uploading)
                 "ready" -> stringResource(R.string.chat_file_ready)
-                else -> file.error ?: stringResource(R.string.chat_file_parse_failed)
+                else -> file.error ?: stringResource(R.string.chat_file_upload_failed)
             }, style = MaterialTheme.typography.bodySmall)
             Row {
                 if (file.status == "failed") ClawSeedTextButton(onClick = { retry(file.id) }) { Text(stringResource(R.string.common_retry)) }
-                ClawSeedTextButton(onClick = { remove(file.id) }, enabled = file.status !in setOf("importing", "parsing")) { Text(stringResource(R.string.chat_remove_file)) }
+                ClawSeedTextButton(onClick = { remove(file.id) }, enabled = file.status !in setOf("importing", "uploading")) { Text(stringResource(R.string.chat_remove_file)) }
             }
-        }
-    }
-}
-
-@Composable
-internal fun MessageFileList(files: List<FileAttachment>) {
-    files.forEach { file ->
-        FileCard(file.name, file.format, file.sizeBytes) {
-            Text(when (file.unit) {
-                "page" -> stringResource(R.string.chat_file_pages, file.total)
-                "record" -> stringResource(R.string.chat_file_records, file.total)
-                else -> stringResource(R.string.chat_file_characters, file.total)
-            }, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

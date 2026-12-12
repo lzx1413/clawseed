@@ -54,8 +54,15 @@ data class MediaMaxBytes(
     }
 }
 
-/** Client-side mirrors of the gateway message limits. */
+/**
+ * Client-side mirrors of the gateway media ceilings (`clawseed-config` media
+ * defaults). The gateway enforces the advertised per-kind limit at upload time;
+ * these only let the composer fail fast before staging bytes locally.
+ */
 object MediaLimits {
     const val MAX_MESSAGE_MEDIA = 8
     const val MAX_MESSAGE_IMAGES = 4
+    const val MAX_MESSAGE_FILES = 4
+    const val MAX_FILE_BYTES = 200L * 1024 * 1024
+    const val MAX_MESSAGE_BYTES = 400L * 1024 * 1024
 }

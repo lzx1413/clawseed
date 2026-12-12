@@ -90,7 +90,6 @@ internal fun formatMediaBytes(bytes: Long?): String? {
 @Composable
 internal fun MediaV2Card(
     block: ContentBlock.Media,
-    onReadImage: (suspend (String) -> Result<ByteArray>)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -132,7 +131,7 @@ internal fun MediaV2Card(
                 )
             } else {
                 when (block.kind) {
-                    "image" -> ImageContentCard(item.asMediaReference(), item.name, onReadImage)
+                    "image" -> ImageContentCard(item.asMediaReference(), item.name)
                     "audio" -> AudioContentCard(item.asMediaReference(), item.name)
                     "video" -> VideoWithPoster(item)
                     else -> FileV2Row(item)
@@ -218,7 +217,7 @@ internal fun MessageMediaV2Strip(media: List<MediaRef>, modifier: Modifier = Mod
         media.forEach { ref ->
             key(ref.mediaId) {
                 if (ref.isImage) {
-                    ImageContentCard(ref.asMediaReference(), ref.name, null, Modifier.width(140.dp))
+                    ImageContentCard(ref.asMediaReference(), ref.name, Modifier.width(140.dp))
                 } else {
                     Box(Modifier.width(180.dp)) { FileV2Row(ref.asPresentationItem()) }
                 }
