@@ -5,7 +5,7 @@ Use this workflow when the user asks to create or modify a local ClawSeed plugin
 ## Workflow
 
 1. Ask for or infer a stable lowercase `plugin_id`, the language (`python` or `node`), the plugin description, and the tools it should expose.
-2. Call `plugin_create` to generate the plugin directory, `manifest.json`, entrypoint, and README. Keep the default permissions at `workspace=none` and `network=deny` unless the user explicitly needs broader access.
+2. Call `plugin_create` to generate the plugin directory, `manifest.json`, entrypoint, and README. Keep the default permissions at `workspace=none`, `media=none` and `network=deny` unless the user explicitly needs broader access. A plugin that receives or returns media needs `permissions.media` set to `read` or `write` plus `"media_contract": 2`; `plugin_create` adds both when media access is requested.
 3. Ensure the active Linux runtime is installed and healthy. Plugin validation and execution always run inside that runtime.
 4. Read the generated entrypoint and edit it with `file_edit` or `file_write`. Keep stdout reserved for one JSON response per request. Write diagnostics to stderr.
 5. Implement CETP v2 methods `negotiate`, `get_provider_info`, `list_tools`, and `execute_tool`. Keep tool names lowercase with digits and underscores.
@@ -21,8 +21,9 @@ Use this workflow when the user asks to create or modify a local ClawSeed plugin
 - The response envelope is `{"id":"...","status":"success","data":...}`. This is the CETP stdio binding, not generic JSON-RPC.
 - `list_tools` returns `tools` with `name`, `description`, and `parameters`. Use `parameters`, not `inputSchema`.
 - `execute_tool` receives `tool_name` and `args` inside `params`.
-- The host validates current-turn `attachment_id` values against the active session and user, then puts the resulting images in both `params.attachments` and `params.context.attachments`. Each item has a runtime-visible temporary `path`, `id`, `mime_type`, `size_bytes`, `width`, and `height`. Read or copy the path during the call and do not retain it after the response. Do not accept model-supplied host paths or use an attachment ID to access another session.
-- `execute_tool` may return `data.output` for LLM-facing text and an optional `data.presentation` object with versioned `blocks` such as `image`, `audio`, `video`, or `link`. The Android client renders these blocks.
+- `params.context.output_dir` (`/out/<call_id>`) is the writable output directory for this call, independent of the workspace permission.
+- The host resolves only media ids the bound session owns and materializes them into `params.context.media`. Each item carries `media_id`, `kind`, `name`, `mime_type`, `size_bytes`, `width`, `height`, a temporary guest `path`, and `excerpt` for documents. Read or copy `path` during the call and do not retain it after the response. Oversized or offloaded references arrive with `path: null` and `unavailable_reason: "too_large"`; handle that instead of assuming bytes are present. Never accept model-supplied host paths or use a media id to reach another session.
+- `execute_tool` may return `data.output` for LLM-facing text, `data.media` for output declarations, and an optional `data.presentation`. Media must be declared in `media[]` and referenced from presentation v2 `media`/`file` blocks by `media_key`, or by an existing session `media_id`. Legacy v1 `image`/`audio`/`video` presentation blocks are rejected with `PLUGIN_MEDIA_DECLARATION_REQUIRED`. Non-media blocks such as `link`, `markdown`, `search_results` and `profile` remain available.
 - `negotiate` returns `selected_version: 2` and `session_token`.
 - Do not print logs, progress text, or stack traces to stdout.
 - Keep `list_tools` schemas accurate because the Agent uses them for model tool selection.
@@ -30,24 +31,23 @@ Use this workflow when the user asks to create or modify a local ClawSeed plugin
 Media presentation example:
 
 ~~~json
-{"id":"req-1","status":"success","data":{"output":"天气图","presentation":{"version":1,"blocks":[{"type":"image","media":{"url":"https://cdn.example.com/weather.png","mime_type":"image/png"},"alt":"天气图"}]}}}
+{"id":"req-1","status":"success","data":{"output":"generated cat.png","media":[{"key":"cat","kind":"image","root":"out","path":"cat.png","mime_type":"image/png","name":"cat.png"}],"presentation":{"version":2,"blocks":[{"type":"media","kind":"image","items":[{"media_key":"cat"}]}]}}}
 ~~~
 
-Media URLs must use HTTPS. The host validates presentation blocks before they reach the client.
+The host validates each declaration (root, path, MIME, size, magic), admits it as session media, and rewrites `media_key` to an opaque `media_id` before the presentation reaches the client. Each declaration carries exactly one of `path`, `data_base64` (max 8 MiB) or `url` (HTTPS, requires `network=allow`). The host validates presentation blocks before they reach the client; `url` declarations and `link` block URLs must use HTTPS.
 
-For plugin-generated local media, return a workspace-relative `media.path` with the MIME type.
-Leave asset ID assignment to the host. Return only workspace-relative paths for local output. The client-provided `media_present` tool is for explicit
-display requests and is not needed when the plugin result already contains a `presentation` block.
+Write generated files into `params.context.output_dir` and declare them with `root: "out"`. Use `root: "workspace"` only for artifacts that must persist in the project; it requires `permissions.media = "write"` and `permissions.workspace = "write"`. The plugin directory is read-only and can never be an output root. Leave media ID assignment to the host; never return host absolute paths or invent `media_id` values. The client-provided `media_present` tool is for explicit display requests and is not needed when the plugin result already contains a `presentation`.
 
 ## Permission rules
 
 Use the smallest permissions that satisfy the request. The generated default is
-`workspace=none` and `network=deny`.
+`workspace=none`, `media=none` and `network=deny`.
 
 - `workspace=none` does not mount `/workspace`. The plugin cannot access the workspace.
 - `workspace=read` exposes a temporary snapshot at `/workspace`. The plugin can read it, but changes are discarded when the process exits and the real workspace is not modified.
 - `workspace=write` mounts the real workspace at `/workspace`. The plugin can create, modify, and delete workspace files.
-- The plugin process starts in `/plugin`. Relative paths such as `data/output.png` point into the plugin code mount. App-visible media must be written below `/workspace`, then returned as a path relative to the workspace root, for example `.clawseed/plugins/weather/media/output.png`.
+- `media=none` (default) is text-only: no input media, no media output. `media=read` receives input media and may generate media into `/out`. `media=write` additionally admits workspace files as session media (also requires `workspace=write`). Any media access requires `"media_contract": 2` in the manifest; without it the host rejects media at runtime.
+- The plugin process starts in `/plugin`. Relative paths such as `data/output.png` point into the plugin code mount. Generated media belongs in `params.context.output_dir` (`/out/<call_id>`), declared with `root: "out"`; only persistent project artifacts go below `/workspace`, declared with `root: "workspace"`.
 - `network=deny` and `network=allow` describe the plugin's network requirement. They do not provide kernel-level network isolation.
 - `environment` is a whitelist of host environment variable names passed to the plugin.
 
