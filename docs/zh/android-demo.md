@@ -564,4 +564,4 @@ LLM 设置提供“自动 / 开启 / 关闭”。旧配置默认自动，继续�
 Gateway 在 `session_start`（包括恢复会话）返回这一判断，并在处理图片时再次校验。
 分身修改在新建连接后生效。
 
-文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
+媒体协议、限额与客户端渲染见 [Android 媒体](android-file-attachments.md)。

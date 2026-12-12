@@ -397,29 +397,39 @@ descriptor. The file belongs to one response; its path is not stable. Without `l
 returns `RESULT_TOO_LARGE`.
 
 Inline JSON and large-result file contents may use the ClawSeed tool-result envelope to return
-`output`, `presentation`, and optional `assets` together:
+`output`, `media` declarations, and `presentation` together:
 
 ```json
 {
   "output": "Completed",
+  "media": [{
+    "key": "result",
+    "kind": "image",
+    "root": "out",
+    "path": "result.png",
+    "mime_type": "image/png"
+  }],
   "presentation": {
-    "version": 1,
+    "version": 2,
     "blocks": [{
-      "type": "image",
-      "media": {"path": "outputs/result.png", "mime_type": "image/png"}
+      "type": "media",
+      "kind": "image",
+      "items": [{"media_key": "result"}]
     }]
-  },
-  "assets": [{
-    "path": "outputs/result.png",
-    "mime_type": "image/png",
-    "content_base64": "..."
-  }]
+  }
 }
 ```
 
 The Android Consumer converts this envelope into the same-named fields in the WebSocket
-`tool_result`. The Gateway stores `assets` and replaces relative paths in the presentation with
-session `asset_id` values. Asset paths must match the paths referenced by the presentation.
+`tool_result`. The Gateway admits the bytes declared in `media[]` first, then rewrites
+`media_key` in the presentation to an opaque `media_id` and backfills metadata from the store
+record. Every key referenced by the presentation must be declared in `media[]`.
+
+Media plugins must explicitly declare `media_contract: 2` in the manifest. `root` defaults to
+`out` (this call's `/out/<call_id>` output directory), and exactly one of `path` /
+`data_base64` / `url` is required. The former `assets` array, `content_base64` payloads and v1
+inline media blocks are retired; their presence raises `PLUGIN_MEDIA_DECLARATION_REQUIRED`
+with no compatibility branch. The full contract is in [Media (media v2)](modules/media.md).
 
 ## 5. Error Model
 

@@ -314,7 +314,7 @@ stdin 和 stdout 均使用 UTF-8，每行一个完整 JSON 对象。插件不得
 
 插件生成本地媒体时，在展示块中返回相对 workspace 根目录的 `media.path` 和 MIME。
 首版计划由持有文件的宿主保存会话副本并生成稳定引用。读取方式和验收用例见
-[插件媒体资源与 asset_id 开发计划](plugin-media-assets-plan.md)。
+[插件媒体资源与 asset_id 开发计划](plugin-media-assets-plan.md)（已被 media v2 取代，现行契约见[媒体（media v2）](modules/media.md)）。
 
 ## 6. 生命周期
 

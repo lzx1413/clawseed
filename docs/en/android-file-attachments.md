@@ -1,29 +1,114 @@
-# Android chat file attachments
+# Android media (media v2)
 
-The composer attachment button opens a two-level panel: a horizontal strip of recent images, newest first, above Camera, Gallery and Files icon buttons. Select recent images and tap Add to attach them. Recent images require photo access and support Android 14 partial access; the system gallery picker works without library permission. Gallery and Files support multiple selections; camera captures join the current conversation draft. Draft cards show import, parsing, ready and failure states with retry/removal. Send files alone or together with a question and images. Image protocol and vision requirements remain compatible.
+> This page replaces the former "Android chat file attachments". The file lane, `attachment_read` and the legacy image-attachment protocol are fully retired; images and documents now share media v2. The filename keeps its historical path so external links stay valid. The authoritative protocol and limit reference is [Media (media v2)](modules/media.md).
 
-Supported formats: Markdown/plain text (UTF-8, optionally BOM; UTF-16 LE/BE with BOM), CSV with quoted multiline records, text PDF (page locations), and DOCX paragraphs, headings, lists and tab-separated tables. Unsupported encodings, binary content, damaged/encrypted PDFs and unsupported formats report explicit errors. Scanned PDF OCR and legacy DOC are outside the confirmed first release.
+## Composer and drafts
 
-Limits: 4 files, 20 MiB each, 50 MiB combined per message; 2 million parsed UTF-16 units; 300 PDF pages; 65536 UTF-16 units per CSV record/PDF page. DOCX allows 2000 ZIP entries and 8 MiB of main XML, rejecting DTD/entity declarations. Precise Word layout and embedded pictures are not reconstructed.
+The composer attachment button opens a panel: a horizontal strip of recent images, newest first, above the Camera, Gallery and Files entries. Select recent images and tap Add to attach them. Recent images require photo access and support Android 14 partial access; the system gallery picker works without library permission. Gallery and Files support multiple selections; camera captures join the current conversation draft. Sessions with media v2 also expose an Album entry that browses the media admitted to this session.
 
-Automatic excerpts have an 8000-character per-file and 16000-character per-message budget, conservatively measured in UTF-16 on Android. Large documents provide up to 1000 preview characters. CSV records and PDF pages remain whole; if the first unit exceeds the preview budget, metadata provides the starting position instead. Every excerpt explicitly reports `next` and `eof`.
+Both images and documents are **staged locally first, then streamed up**:
 
-The App keeps original copies and parsed caches under private `filesDir/chat-file-attachments`. An atomic manifest scopes drafts and access by gateway address plus the actual session ID. Interrupted imports are retryable after restart; send failures retain drafts. Referenced files survive draft removal. Currently unused copies are retained conservatively rather than garbage-collected.
+- An image saves its local original and shows a preview plus "processing" immediately, then encodes and uploads in the background — drafts do not wait for a gateway status request. JPEG photos use JPEG encoding; PNG screenshots stay lossless. Raw originals total at most 50 MiB. An interrupted prepare keeps the local original for retry.
+- A document copies its original bytes into App-private storage and moves through `importing` → `uploading` → `ready`, or `failed`, with removal and retry. The client **no longer parses documents**; excerpts and pagination come from the server's `media_read`.
 
-Both `/api/status` and WebSocket `session_start` advertise `file_attachments_supported`; absence means unsupported. The SDK rejects file sends to older gateways. Existing image `attachments` remain unchanged. A separate `files` array carries ID, original name, MIME type, byte size, format, parse status, unit count and bounded excerpt. SQLite adds `messages.files_json` without deleting existing data; history responses restore file cards. The Agent expands file excerpts in user-role model inputs, keeping original question text and metadata in durable history. Regeneration preserves file metadata.
+Send media alone or together with a question; empty content is allowed.
 
-`attachment_read` takes `attachment_id`, `start`, and `count`, with no path or session argument. The handler authorizes against the session bound to its connection. Offsets are zero-based and end-exclusive: Unicode code points for text/DOCX, records for CSV (header at index 0), pages for PDF. Returns `attachment_id`, `unit`, `start`, `next`, `total`, `eof`, `content`; continue from `next`. Count is 1..16000; responses normally contain up to 16000 characters. A single intact record/page may contain up to 65536 characters plus source labels. Missing files, unauthorized IDs, failed parsing and invalid ranges return tool errors.
+## Formats and limits
 
-Additional reading requires the originating Android App and session connection online; gateways do not access phone paths. Reconnection registers the tool again. Cross-device and unattended reads need future gateway storage.
+Supported document formats: MD, TXT, CSV, PDF, DOCX. Legacy DOC must be saved as DOCX first; unsupported extensions report an explicit error.
 
-PDF extraction uses [PdfBox-Android 2.0.27.0](https://github.com/TomRoush/PdfBox-Android), Apache-2.0, without new native ABI libraries or optional JPX image decoding. DOCX uses platform ZIP/SAX. Release retains the project's disabled minification setting; R8-enabled builds are not claimed as verified.
+| Item | Ceiling | Source |
+|------|---------|--------|
+| Media references per message | 8 | Server `MAX_MESSAGE_MEDIA` |
+| Images per message | 4 | Server `MAX_MESSAGE_IMAGES` |
+| Files per message | 4 | Client staging gate |
+| One document | 200 MiB (default) | Server `media.max_file_bytes`, advertised as `media_max_bytes.file` |
+| One image | 20 MiB (default) | Server `media.max_image_bytes` |
+| One audio/video | 300 MiB (default) | Server `media.max_video_bytes` |
+| Total media bytes per message | 400 MiB (default) | Server `media.max_message_bytes` |
+| Raw draft images combined | 50 MiB | Client |
 
-Tests: `cargo test -p clawseed-api -p clawseed-agent -p clawseed-gateway --lib`; from `clients/android`, `./gradlew -PattachmentTestBuildType=release :app:testReleaseUnitTest :app:assembleReleaseAndroidTest :sdk:core:test :sdk:android:testDebugUnitTest`. Release instrumentation uses an isolated cache directory. Verify compatible APK signatures, install both APKs with `adb install -r`, then run `adb shell am instrument -w dev.clawseed.demo.test/androidx.test.runner.AndroidJUnitRunner`. Never uninstall or clear the existing App to run tests. Device acceptance and artifact details are recorded separately in the working directory.
+Client ceilings are mirrored in the SDK's `MediaLimits` and only fail fast locally; enforcement happens server-side at upload and send. Uploads use the per-kind ceiling advertised in the handshake, so a gateway config change is picked up automatically.
 
-Image imports first persist the original and display a preview with a processing state, then encode and upload in the background. Preview publication does not wait for a gateway status request. JPEG photos use JPEG encoding while PNG screenshots retain lossless encoding. Interrupted preparation keeps the original for retry; failed uploads can be retried.
+The image picker requires both `media_v2` and `image_model_support == "supported"`, matching the server's `validate_image_model`: a text-only persona cannot pick images to send.
 
-## Receive Android shares
+## Persistence and crash recovery
 
-Choose ClawSeed in the system gallery or file manager share sheet to open a new conversation with attachment drafts and optional shared text. Single, multiple and mixed image/document shares are supported. The user sends the message explicitly; existing conversation drafts are preserved.
+Original copies and the manifest live in App-private `filesDir/chat-file-attachments`. Filenames are display-only; copy paths are built solely from random draft ids. The atomically written manifest scopes drafts by gateway address plus the real session id. After a process restart, interrupted imports show a retryable error and send failures retain drafts and text.
 
-The receiver merges and deduplicates EXTRA_STREAM and ClipData URIs, copies temporary content grants into private storage, and uses stable receipt/item IDs for restoration without duplicate imports. A share supports up to four images and four documents: 50 MiB per original image, 20 MiB per document, 50 MiB total documents and 100 MiB overall. The processed-image upload limit remains 5 MiB. Source apps must grant URI read access; library-wide photo permission is not required. Unsupported or unreadable items report errors, and durable copies wait for the gateway connection before draft import.
+References are persisted before sending; a referenced file keeps its copy after draft removal so history that depends on it stays intact. Unreferenced copies are also retained conservatively rather than garbage-collected.
+
+Once uploaded, a draft holds a `MediaRef` (`media_id`, `kind`, `mime`, `bytes`, `name`, `sha256`). Sending submits only `media_ids`; history rebuilds cards from the server's `media` array and never depends on phone-local paths.
+
+## Protocol
+
+Capability bits are advertised by the WebSocket `session_start`; absence means an older Gateway and the App prompts an upgrade:
+
+```json
+{
+  "type": "session_start",
+  "media_v2": true,
+  "media_upload_stream": true,
+  "media_range": true,
+  "media_video": true,
+  "media_max_bytes": {"image": 20971520, "file": 209715200, "video": 314572800},
+  "image_model_support": "supported"
+}
+```
+
+Upload is a raw byte stream; the display name travels in `X-Media-Name` and the declared MIME in `Content-Type`:
+
+```
+POST /api/sessions/{id}/media
+X-Media-Name: notes.md
+Content-Type: text/markdown
+
+<raw bytes>
+```
+
+`201` returns a `MediaRef`. Sending a message:
+
+```json
+{"type":"message","content":"summarize this","media_ids":["med_91d28a02c9464d14adbabfc53a0f0bb4"]}
+```
+
+History returns a `media` array of `MediaRef`, never byte content, and no longer a `files` array. `attachments` survives only as the server's internal vision carrier and is not part of the client protocol surface.
+
+Document content is read by the model through `media_read`: parameters `media_id` (required), `start` (default 0), `count` (default 8000, max 200000); offsets count Unicode code points and are zero-based, end-exclusive. It returns `content`, `start`, `next`, `eof`, `total_chars`; continue with `start=next` until `eof=true`. The tool is implemented server-side, so the phone need not be online holding the original.
+
+## Rendering and playback
+
+- Bytes are always fetched by opaque id over authenticated HTTP; server-local paths are never handed out.
+- Image previews use the App-owned disk cache `cacheDir/rich-media/images`, capped at 100 MiB, whose size can be inspected and cleared in the Data settings. It stores media previews only, never chat transcripts.
+- Audio and video stream by default; the player adds `Range` headers itself when seeking, and the server supports `206` and `ETag`.
+- A video may carry a `poster_media_id`; the poster shows until the user taps play.
+- An `offloaded` workspace snapshot (`wm_*`, source above the 32 MiB threshold) has no retained bytes; once the source is deleted, reads return `410` and the UI shows "media unavailable".
+- The session Album lists this session's media and supports saving to the system gallery.
+
+## Sharing from other Apps
+
+Select images or files in the system gallery or a file manager, tap Share and choose ClawSeed. Single items, multiple items and mixed image/file shares are supported. Each share opens a separate new session, attachments join the draft, accompanying text fills the composer, and the user taps send; existing session drafts are never overwritten.
+
+The share entry reads `EXTRA_STREAM` and `ClipData`, deduplicates identical URIs, and copies temporarily granted content into private storage first. Page restoration reuses the same share identity and stable ids to avoid duplicate imports. Photo access permission is not a prerequisite for receiving a single share; the sender must grant read access to that content.
+
+Share-side limits (client gates, more conservative than direct picking):
+
+| Item | Ceiling |
+|------|---------|
+| Images / files count | 4 each |
+| One raw image | 50 MiB |
+| One file | 20 MiB |
+| Files combined per share | 50 MiB |
+| Total per share | 100 MiB |
+
+Unreadable, damaged or unsupported files report a per-item error without affecting the rest. If the connection is not ready, share copies are retained and imported into the draft once it succeeds; the model is never invoked automatically. After import, the server's per-kind ceilings still apply.
+
+## Verification
+
+```bash
+cargo test -p clawseed-api -p clawseed-agent -p clawseed-gateway -p clawseed-tools --lib
+cd clients/android
+./gradlew :sdk:core:test :sdk:android:test :sdk:embedded:test :app:testDebugUnitTest
+```
+
+On-device acceptance covers streaming upload with sha256 equality, `Range` resumes, cross-session access returning `404`, idempotent delete, history without a `files` key, `media_present` emitting v2 presentation blocks, and correct `media_read` pagination.

@@ -110,6 +110,15 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 {"backend":"linux","command":"node process.js","timeout_secs":1800}
 ```
 
+### 媒体
+
+| 工具 | 名称 | 描述 |
+|------|------|------|
+| `MediaReadTool` | `media_read` | 按 `media_id` 分页读取已准入的文本文档，偏移按 Unicode 码点、零基右开 |
+| `ReadImageTool` | `read_image` | 把 workspace 图片（png/jpeg/webp/gif）准入会话媒体并返回 `media_id` |
+
+两者都通过 `ToolContext::media_admitter()` 取得会话绑定的准入器；未启用媒体持久化时返回明确错误，不读取服务端本地路径。`media_read` 参数为 `media_id`（必填）、`start`（默认 0）、`count`（默认 8000，上限 200000），返回 `content`、`start`、`next`、`eof`、`total_chars`。客户端远程工具 `media_present` 用 `media_ids` 产出展示协议 v2 的 `media` / `file` 块。协议与限额见[媒体（media v2）](media.md)。
+
 ### 工具
 
 | 工具 | 名称 | 描述 |

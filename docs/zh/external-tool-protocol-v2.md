@@ -372,30 +372,39 @@ result_fd = <只读 ParcelFileDescriptor>
 Consumer 必须校验声明的大小、摘要和 `output_schema`，设置本地读取上限，并关闭文件描述符。
 文件内容属于一次响应，不得假设路径稳定。未协商 `large_results` 时返回 `RESULT_TOO_LARGE`。
 
-文件或内联 JSON 的值可以使用 ClawSeed 工具结果封装，将 `output`、`presentation` 和可选的
-`assets` 一起返回：
+文件或内联 JSON 的值可以使用 ClawSeed 工具结果封装，将 `output`、`media` 声明和
+`presentation` 一起返回：
 
 ```json
 {
   "output": "处理完成",
+  "media": [{
+    "key": "result",
+    "kind": "image",
+    "root": "out",
+    "path": "result.png",
+    "mime_type": "image/png"
+  }],
   "presentation": {
-    "version": 1,
+    "version": 2,
     "blocks": [{
-      "type": "image",
-      "media": {"path": "outputs/result.png", "mime_type": "image/png"}
+      "type": "media",
+      "kind": "image",
+      "items": [{"media_key": "result"}]
     }]
-  },
-  "assets": [{
-    "path": "outputs/result.png",
-    "mime_type": "image/png",
-    "content_base64": "..."
-  }]
+  }
 }
 ```
 
-Android Consumer 会把这个封装转换为 WebSocket `tool_result` 的同名字段。Gateway 随后保存
-`assets` 并将展示块中的相对路径替换为会话 `asset_id`。`assets` 中的路径必须与
-`presentation` 引用一致。
+Android Consumer 会把这个封装转换为 WebSocket `tool_result` 的同名字段。Gateway 先按
+`media[]` 声明准入字节，再把展示块中的 `media_key` 改写为不透明 `media_id`，并从存储
+记录回填元数据。`presentation` 引用的 key 必须在 `media[]` 中声明。
+
+媒体插件必须在 manifest 显式声明 `media_contract: 2`；`root` 默认 `out`（本次调用的
+`/out/<call_id>` 产出目录），`path` / `data_base64` / `url` 恰选其一。旧的 `assets`
+数组、`content_base64` 载荷与 v1 内嵌媒体块已退役，出现即报
+`PLUGIN_MEDIA_DECLARATION_REQUIRED`，没有兼容分支。完整契约见
+[媒体（media v2）](modules/media.md)。
 
 ## 5. 错误模型
 

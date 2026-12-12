@@ -74,7 +74,8 @@ impl Tool for RemoteTool {
         match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await {
             Ok(Ok(result)) => {
                 let mut result = result;
-                // 将 presentation 引用的媒体资产落库，并把相对路径替换为 asset_id
+                // 校验并重写 presentation 引用的媒体：v2 块按 media_id 直通，
+                // 旧 v1 块的 path 按已上传资产映射重写为不透明 id
                 materialize_remote_media(&self.handle, ctx, &mut result).await?;
                 Ok(ToolResult {
                     success: result.success,
@@ -106,7 +107,7 @@ impl Tool for RemoteTool {
 - 使用 `mpsc::Sender` 发送请求到 WebSocket handler
 - 使用 `oneshot::channel` 等待单次响应
 - 30 秒超时防止无限等待；超时、响应通道关闭、handler 不可用均返回 `Ok(ToolResult { success: false, .. })` 而非 `Err`，Agent 拿到的是结构化失败结果
-- 使用 `ToolContext`：`execute` 通过 `ctx.user_context()` 获取 `user_id`/`session_id`，将 `presentation` 引用的 assets 落库到会话资产存储，并把相对路径替换为 `asset_id`
+- 使用 `ToolContext`：`execute` 通过 `ctx.user_context()` 获取 `user_id`/`session_id`，校验 `presentation` 引用的媒体归属本会话。客户端产物先经 `POST /api/sessions/{id}/media` 上传取得 `media_id`，再用 v2 `media` / `file` 块引用；内联 base64 载荷已退役。`materialize_remote_media` 对 v2 块直接校验通过，对残留的 v1 块把 `media.path` 按已上传资产映射重写为不透明 id，以保持远程旧工具的渲染能力。详见[媒体（media v2）](modules/media.md)
 
 ### RemoteToolRegistryHandle — 工具注册管理
 
@@ -376,4 +377,4 @@ ToolSpec("sensors", "读取传感器数据",
 - `before_tool_call` Hook 可以取消远程工具调用
 - 建议：在 `SecurityPolicy` 中限制可注册的工具名称范围
 
-文件附件协议、限额与客户端读取工具见 [Android 文件附件](android-file-attachments.md)。
+媒体协议、限额与客户端渲染见 [Android 媒体](android-file-attachments.md)。

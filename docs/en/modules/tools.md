@@ -118,6 +118,15 @@ Call `background_run` for a longer task, then query or cancel its `job_id`:
 {"backend":"linux","command":"node process.js","timeout_secs":1800}
 ```
 
+### Media
+
+| Tool | Name | Description |
+|------|------|-------------|
+| `MediaReadTool` | `media_read` | Paginate an admitted text document by `media_id`; Unicode code-point offsets, zero-based and end-exclusive |
+| `ReadImageTool` | `read_image` | Admit a workspace image (png/jpeg/webp/gif) into session media and return its `media_id` |
+
+Both obtain the session-bound admitter through `ToolContext::media_admitter()`; without media persistence they return a clear error and never read server-local paths. `media_read` takes `media_id` (required), `start` (default 0) and `count` (default 8000, max 200000), returning `content`, `start`, `next`, `eof`, `total_chars`. The client remote tool `media_present` emits presentation v2 `media` / `file` blocks from `media_ids`. Protocol and limits are in [Media (media v2)](media.md).
+
 ### Utilities
 
 | Tool | Name | Description |

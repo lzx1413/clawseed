@@ -235,6 +235,9 @@ profile. The default is `auto`. Overrides are scoped to that profile's model;
 they do not authorize fallback models. `[agents.NAME].vision` accepts the same
 values; omission inherits only when the persona uses the same model. Explicit
 settings cannot enable unsupported request formats (for example system merging).
-`/api/status.image_attachments.model_support` distinguishes `supported`,
-`unsupported`, and `unknown`; the session handshake reports the effective persona
-capability. `image_attachments.supported` on status still denotes storage support.
+`/api/status.image_model_support` distinguishes `supported`, `unsupported`, and
+`unknown`; `session_start.image_model_support` reports the effective persona
+capability. Media storage support is advertised separately by `session_start.media_v2`
+and `/api/status.plugin_media_supported`. The client image picker requires `media_v2`
+and `image_model_support == "supported"`, matching the server's `validate_image_model`
+gate. See [Media (media v2)](media.md).

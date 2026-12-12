@@ -54,7 +54,8 @@ Tool Protocol（CETP）暴露自身能力；ClawSeed 发现这些工具后，将
 - [Android 示例](android-demo.md) — 在设备上运行完整的 Agent 栈
 - [Android PRoot Linux 执行环境方案](android-proot-runtime-plan.md) — 下载并管理受控的 Linux 用户态运行时
 - [CETP Linux 插件开发方案](plugin-development-plan.md) — 使用 CETP 为 Linux runtime 增加本地可执行插件
-- [插件媒体资源与 asset_id 开发计划](plugin-media-assets-plan.md) — 将插件文件路径转换为可鉴权、可流式读取的媒体资源
+- [媒体（media v2）](modules/media.md) — 内容寻址存储、不透明身份、媒体 API、展示协议 v2 与插件媒体契约
+- [插件媒体资源与 asset_id 开发计划](plugin-media-assets-plan.md) — 已被 media v2 取代的历史设计记录
 - [CETP 插件开发复盘](plugin-development-lessons.md) — 插件创建、验证和启用流程中的问题记录
 - [Android WebDAV 备份计划](android-webdav-backup-plan.md) — WebDAV 备份、恢复和自动化路线
 - [多 Workspace 会话开发计划](../plan/multi-workspace-development-plan.md) — 每会话工作目录、workspace 注册表、外部存储与会话删除事务

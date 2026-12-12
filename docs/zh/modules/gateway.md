@@ -223,17 +223,21 @@ impl Tool for RemoteTool {
 | `REQUEST_TIMEOUT_SECS` | 30 | 请求超时常量（`gateway_request_timeout_secs()` 的兜底值）。路由超时层按 `CLAWSEED_GATEWAY_TIMEOUT_SECS` 环境变量 > `[gateway] timeout_secs` 配置解析；配置默认 300s，全平台生效 |
 | `REMOTE_TOOL_TIMEOUT_SECS` | 30s | 远程工具执行超时 |
 
-## 图片附件协议
+## 媒体协议（media v2）
 
-启用会话持久化后，`/api/status.image_attachments` 声明附件能力和限制；`session_start.image_attachments_supported` 同样声明协议支持，缺少字段表示旧 Gateway。上传前先建立 WebSocket 会话。
+启用会话持久化后，`session_start` 声明 `media_v2`、`media_upload_stream`、`media_range`、`media_video` 与 `media_max_bytes`；`/api/status` 提供 `plugin_media_supported` 与扁平的 `image_model_support`。缺少字段表示旧 Gateway。上传前先建立 WebSocket 会话。
 
-- `POST /api/sessions/{id}/attachments`：请求体为图片原始字节，不使用 JSON 或 multipart；HTTP 201 返回持久附件元数据。
-- `GET /api/sessions/{id}/attachments/{attachment_id}`：认证读取图片及校验后的 MIME。
-- WebSocket：`{"type":"message","content":"","attachments":[{"type":"image","id":"att_..."}]}`；有图片时正文允许为空。
-- 历史消息包含 `attachments`，不包含图片编码内容。
+- `POST /api/sessions/{id}/media`：请求体为原始字节流，不使用 JSON 或 multipart；显示名走 `X-Media-Name`，声明 MIME 走 `Content-Type`，两者都对照实际内容复检。HTTP 201 返回 `MediaRef`。
+- `GET /api/sessions/{id}/media`：列出本会话媒体，返回 `{"media": [...]}`。
+- `GET /api/sessions/{id}/media/{media_id}`：鉴权读取字节，`ETag` 为 `sha256`，支持 `Range`（`206` / `304` / `416`）。
+- `DELETE /api/sessions/{id}/media/{media_id}`：解除本会话引用，`204`。
+- `GET /api/sessions/{id}/media/{media_id}/thumb`：缩略图。
+- `GET /api/sessions/{id}/workspace-media/{wm_id}`：读取 workspace 快照字节。
+- WebSocket：`{"type":"message","content":"","media_ids":["med_..."]}`；有媒体时正文允许为空。
+- 历史消息包含 `media`（`MediaRef`），不包含字节内容。
 
-上传、引用和读取均复用 Gateway 认证并校验会话归属。当前 Gateway 将认证客户端映射到本地 owner，并非多用户身份服务。服务端生成附件 ID，客户端不能通过路径读取任意文件。独立解码校验 JPEG、PNG、GIF、WebP，单图最多 5 MiB、单边最多 8192 像素，解码内存有上限；每条消息最多 4 张。
+上传、引用和读取均复用 Gateway 认证并校验会话归属。当前 Gateway 将认证客户端映射到本地 owner，并非多用户身份服务。身份是服务端生成的不透明 id，客户端不能通过路径读取任意文件；A 会话的 id 不能通过 B 会话读取。内容按实际探测出的类型校验，声明 MIME 无法绕过 per-kind 上限。
 
-元数据位于 `gateway/sessions.db`，持久图片位于 `gateway/images`。未发送附件 24 小时后可回收，后台每 5 分钟及上传、删除会话时触发清理；仍被消息引用的文件不会被清理。附件失效明确报错。`image_context` WebSocket 事件通过 `omitted_ids` 通知本轮预算排除的历史图片，历史预览仍可读取。数据库与资产的完整落盘路径见[多 Workspace 与路径策略](workspaces.md)的「运行时文件系统布局」。
+字节存于内容寻址 blob store（`<sha256[0:2]>/<sha256>`），身份与引用存于 `gateway/sessions.db`。无引用对象在宽限期后按 LRU 回收；仍被消息引用的对象不会被清理。删除会话是事务操作，共享 blob 保留。数据库与 blob 的完整落盘路径见[多 Workspace 与路径策略](workspaces.md)的「运行时文件系统布局」。
 
-文件附件协议、限额与客户端读取工具见 [Android 文件附件](../android-file-attachments.md)。
+存储、限额、错误映射、展示协议 v2 与插件媒体契约见[媒体（media v2）](media.md)；客户端行为见 [Android 媒体](../android-file-attachments.md)。

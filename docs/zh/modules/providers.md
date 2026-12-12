@@ -230,6 +230,8 @@ provider_backoff_ms = 500
 `[agents.NAME].vision` 接受相同值；省略时仅在分身使用同一模型的情况下继承。
 手动开启也不能绕过不支持图片的请求格式，例如合并系统消息的模式。
 
-`/api/status.image_attachments.model_support` 区分 `supported`、`unsupported` 和
-`unknown`。会话握手返回当前分身的实际能力；状态接口的
-`image_attachments.supported` 仍表示图片存储能力。
+`/api/status.image_model_support` 区分 `supported`、`unsupported` 和 `unknown`。
+会话握手的 `session_start.image_model_support` 返回当前分身的实际能力；媒体存储
+能力另由 `session_start.media_v2` 与 `/api/status.plugin_media_supported` 表示。
+客户端图片选择器要求 `media_v2` 且 `image_model_support == "supported"`，与服务端
+`validate_image_model` 门禁一致。详见[媒体（media v2）](media.md)。

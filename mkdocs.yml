@@ -134,13 +134,14 @@ nav:
       - Skill System: skills.md
       - Android Demo: android-demo.md
       - Linux Runtime: android-linux-runtime.md
-      - File Attachments: android-file-attachments.md
+      - Media (Android): android-file-attachments.md
   - Modules:
       - modules/index.md
       - API: modules/api.md
       - Agent: modules/agent.md
       - Config: modules/config.md
       - Gateway: modules/gateway.md
+      - Media: modules/media.md
       - Memory: modules/memory.md
       - Providers: modules/providers.md
       - Tools: modules/tools.md

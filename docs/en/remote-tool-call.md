@@ -75,7 +75,8 @@ impl Tool for RemoteTool {
         match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await {
             Ok(Ok(result)) => {
                 let mut result = result;
-                // Materialize media assets referenced by presentation, replacing paths with asset_id
+                // Validate and rewrite media referenced by presentation: v2 blocks pass
+                // through by media_id; legacy v1 paths are rewritten to opaque ids
                 materialize_remote_media(&self.handle, ctx, &mut result).await?;
                 Ok(ToolResult {
                     success: result.success,
@@ -107,7 +108,7 @@ impl Tool for RemoteTool {
 - Uses `mpsc::Sender` to send requests to the WebSocket handler
 - Uses `oneshot::channel` to await a single response
 - 30-second timeout prevents indefinite waiting; timeout, closed response channel, and unavailable handler all return `Ok(ToolResult { success: false, .. })` rather than `Err`, so the agent receives a structured failure result
-- Uses `ToolContext`: `execute` reads `user_id`/`session_id` via `ctx.user_context()` to persist assets referenced by `presentation` into session asset storage, replacing relative paths with `asset_id`
+- Uses `ToolContext`: `execute` reads `user_id`/`session_id` via `ctx.user_context()` and verifies that media referenced by `presentation` belongs to this session. Client artifacts are uploaded first via `POST /api/sessions/{id}/media` to obtain a `media_id`, then referenced by v2 `media` / `file` blocks; inline base64 payloads are retired. `materialize_remote_media` validates v2 blocks directly and, for residual v1 blocks, rewrites `media.path` through the uploaded-asset map to an opaque id so older remote tools still render. See [Media (media v2)](modules/media.md)
 
 ### RemoteToolRegistryHandle — Tool Registration Manager
 
@@ -377,4 +378,4 @@ ToolSpec("sensors", "Read sensor data",
 - `before_tool_call` hooks can cancel remote tool calls
 - Recommendation: Restrict registerable tool name ranges in `SecurityPolicy`
 
-See [Android file attachments](android-file-attachments.md) for document metadata, budgets and client-side reading.
+See [Android media](android-file-attachments.md) for the media protocol, limits and client-side rendering.

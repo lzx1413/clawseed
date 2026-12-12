@@ -120,6 +120,7 @@ pub struct AgentToolContext {
     linux_mounts: Vec<LinuxMount>,
     knowledge_namespace: String,
     image_attachments: Vec<ImageAttachment>,
+    media_admitter: Option<Arc<dyn MediaAdmitter>>,
     user_context: Option<UserContext>,
     turn_id: Option<String>,
     tool_call_id: Option<String>,
@@ -136,10 +137,13 @@ impl ToolContext for AgentToolContext {
     fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
     fn tool_call_id(&self) -> Option<&str> { self.tool_call_id.as_deref() }
     fn image_attachments(&self) -> &[ImageAttachment] { &self.image_attachments }
+    fn media_admitter(&self) -> Option<Arc<dyn MediaAdmitter>> { self.media_admitter.clone() }
 }
 ```
 
-`AgentToolContext` 以显式字段持有工具执行上下文，没有 `capabilities` 映射。[ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) 也没有泛型 `get<T>()` 能力查找：除 `workspace_dir()` 为必需方法外，`home_dir()`、`allowed_roots()`、`writable_roots()`、`linux_mounts()`、`user_context()`、`knowledge_namespace()`、`turn_id()`、`tool_call_id()` 和 `image_attachments()` 均带默认实现，由 `AgentToolContext` 逐一覆写。
+`AgentToolContext` 以显式字段持有工具执行上下文，没有 `capabilities` 映射。[ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) 也没有泛型 `get<T>()` 能力查找：除 `workspace_dir()` 为必需方法外，`home_dir()`、`allowed_roots()`、`writable_roots()`、`linux_mounts()`、`user_context()`、`knowledge_namespace()`、`turn_id()`、`tool_call_id()`、`image_attachments()` 和 `media_admitter()` 均带默认实现，由 `AgentToolContext` 逐一覆写。
+
+`media_admitter()` 返回本会话绑定的 `MediaAdmitter`，供 `media_read`、`read_image` 与插件宿主准入字节、快照 workspace 文件、分页读取文档。Gateway 在回合开始前通过 `Agent::set_media_admitter()` 注入，工具执行时经 `with_media_admitter()` 绑定到上下文；未启用媒体持久化的运行时保持 `None`，相关工具返回明确错误而不是去碰服务端本地路径。`image_attachments()` 仍是视觉内部载体。详见[媒体（media v2）](media.md)。
 
 `new()` 保持五参签名不变；锚点与路径策略通过 `with_home_dir()` / `with_path_policy()` 注入。`home_dir()` 未设置时回落 `workspace_dir()`，供 `skill_create` / `plugin_create` 写入内部锚点；`allowed_roots` / `writable_roots` / `linux_mounts` 来自 `clawseed_config::workspace::filesystem_policy()`。
 

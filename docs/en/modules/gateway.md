@@ -227,17 +227,21 @@ Persisted to `<anchor>/gateway/workspaces.json` (atomic writes: tmp + fsync + re
 | `REQUEST_TIMEOUT_SECS` | 30 | Request timeout constant (fallback for `gateway_request_timeout_secs()`). The router timeout layer resolves `CLAWSEED_GATEWAY_TIMEOUT_SECS` env var > `[gateway] timeout_secs` config; the config default is 300s on all platforms |
 | `REMOTE_TOOL_TIMEOUT_SECS` | 30s | Remote tool execution timeout |
 
-## Image attachment protocol
+## Media protocol (media v2)
 
-With session persistence enabled, `/api/status.image_attachments` declares protocol support and limits. `session_start.image_attachments_supported` also advertises support; absence means an older gateway. Establish a WebSocket session before uploading.
+With session persistence enabled, `session_start` advertises `media_v2`, `media_upload_stream`, `media_range`, `media_video` and `media_max_bytes`; `/api/status` exposes `plugin_media_supported` and a flat `image_model_support`. Absence means an older gateway. Establish a WebSocket session before uploading.
 
-- `POST /api/sessions/{id}/attachments`: raw image bytes (not JSON or multipart); returns durable image metadata with HTTP 201.
-- `GET /api/sessions/{id}/attachments/{attachment_id}`: authenticated image bytes with their verified MIME type.
-- WebSocket message: `{"type":"message","content":"","attachments":[{"type":"image","id":"att_..."}]}`. Images allow an empty text body.
-- History entries include `attachments`; they never contain encoded image bytes.
+- `POST /api/sessions/{id}/media`: raw byte stream (not JSON or multipart); the display name travels in `X-Media-Name` and the declared MIME in `Content-Type`, both re-validated against the content. HTTP 201 returns a `MediaRef`.
+- `GET /api/sessions/{id}/media`: list this session's media, returning `{"media": [...]}`.
+- `GET /api/sessions/{id}/media/{media_id}`: authenticated byte read; `ETag` is the `sha256`, with `Range` support (`206` / `304` / `416`).
+- `DELETE /api/sessions/{id}/media/{media_id}`: drop this session's reference, `204`.
+- `GET /api/sessions/{id}/media/{media_id}/thumb`: thumbnail.
+- `GET /api/sessions/{id}/workspace-media/{wm_id}`: read workspace snapshot bytes.
+- WebSocket message: `{"type":"message","content":"","media_ids":["med_..."]}`. Media allows an empty text body.
+- History entries include `media` (`MediaRef`); they never contain byte content.
 
-All image operations use gateway authentication and check session ownership. The current gateway identifies authenticated clients as the local owner; it is not a multi-user identity service. IDs are server-generated and cannot address arbitrary paths. JPEG, PNG, GIF and WebP are decoded and independently checked; maximum input is 5 MiB and 8192 pixels per side, with a bounded decoder allocation. At most 4 images are accepted per message.
+All media operations use gateway authentication and check session ownership. The current gateway identifies authenticated clients as the local owner; it is not a multi-user identity service. Identity is a server-generated opaque id, so clients cannot address arbitrary paths, and an id from session A cannot be read through session B. Content is validated by its detected type; a declared MIME cannot bypass the per-kind ceiling.
 
-Metadata lives in `gateway/sessions.db`; durable files live in `gateway/images`. Unsent uploads expire after 24 hours, with collection every five minutes, on upload, and after session deletion. Collection retains any image still referenced by a message. Unavailable images produce explicit errors. The `image_context` WebSocket event lists `omitted_ids` outside the current model image budget; their history previews remain available. Full on-disk paths for the databases and assets are in the "Runtime filesystem layout" section of [Workspaces and path policy](workspaces.md).
+Bytes live in a content-addressed blob store (`<sha256[0:2]>/<sha256>`); identity and references live in `gateway/sessions.db`. Unreferenced objects are collected LRU after a grace period; objects still referenced by a message are never collected. Session deletion is transactional and retains shared blobs. Full on-disk paths for the databases and blobs are in the "Runtime filesystem layout" section of [Workspaces and path policy](workspaces.md).
 
-See [Android file attachments](../android-file-attachments.md) for document metadata, budgets and client-side reading.
+Storage, limits, error mapping, presentation v2 and the plugin media contract are in [Media (media v2)](media.md); client behavior is in [Android media](../android-file-attachments.md).
