@@ -27,7 +27,6 @@ pub struct PersistedMessage {
     pub role: String,
     pub content: String,
     pub attachments: Vec<ImageAttachment>,
-    pub files: Vec<clawseed_api::file_attachment::FileAttachment>,
     /// Media v2 references carried by the message. Restored verbatim for
     /// clients and re-expanded into model context only at request time.
     pub media: Vec<clawseed_api::media::MediaRef>,
@@ -76,35 +75,6 @@ pub struct SessionState {
 pub trait SessionBackend: Send + Sync + 'static {
     /// Store a media payload in the session-owned asset store and return its
     /// client-facing asset ID and detected MIME type.
-    fn store_media_bytes(
-        &self,
-        _session_key: &str,
-        _user_id: &str,
-        _kind: &str,
-        _declared_mime: Option<&str>,
-        _bytes: &[u8],
-    ) -> anyhow::Result<(String, String)> {
-        anyhow::bail!("Media storage unavailable")
-    }
-
-    fn open_asset(
-        &self,
-        _session_key: &str,
-        _user: &str,
-        _id: &str,
-    ) -> anyhow::Result<(std::fs::File, String)> {
-        anyhow::bail!("Media storage unavailable")
-    }
-
-    fn upload_image(
-        &self,
-        _session_key: &str,
-        _user_id: &str,
-        _bytes: &[u8],
-    ) -> anyhow::Result<ImageAttachment> {
-        anyhow::bail!("Image attachments are not supported by this session backend")
-    }
-
     fn resolve_images(
         &self,
         _session_key: &str,
@@ -116,10 +86,6 @@ pub trait SessionBackend: Send + Sync + 'static {
             "Image attachments are not supported by this session backend"
         );
         Ok(Vec::new())
-    }
-
-    fn cleanup_images(&self) -> anyhow::Result<usize> {
-        Ok(0)
     }
 
     // ── media v2 ────────────────────────────────────────────────────
@@ -314,7 +280,6 @@ pub trait SessionBackend: Send + Sync + 'static {
                 role: message.role,
                 content: message.content,
                 attachments: message.attachments,
-                files: message.files,
                 media: message.media,
                 presentation: None,
                 metrics: None,

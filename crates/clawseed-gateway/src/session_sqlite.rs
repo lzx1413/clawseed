@@ -13,8 +13,6 @@ use super::session_backend::{PersistedMessage, SessionBackend, SessionMetadata, 
 
 pub struct SqliteSessionBackend {
     pub(super) conn: Arc<Mutex<Connection>>,
-    pub(super) asset_dir: std::path::PathBuf,
-    pub(super) image_dir: std::path::PathBuf,
     /// Content-addressed blob root (`<root>/<sha256[0:2]>/<sha256>`).
     pub(super) media_dir: std::path::PathBuf,
     pub(super) media_config: clawseed_config::schema::MediaConfig,
@@ -24,19 +22,6 @@ fn decode_attachments(
     json: String,
     column: usize,
 ) -> rusqlite::Result<Vec<clawseed_api::provider::ImageAttachment>> {
-    serde_json::from_str(&json).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(
-            column,
-            rusqlite::types::Type::Text,
-            Box::new(error),
-        )
-    })
-}
-
-fn decode_files(
-    json: String,
-    column: usize,
-) -> rusqlite::Result<Vec<clawseed_api::file_attachment::FileAttachment>> {
     serde_json::from_str(&json).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
             column,
@@ -90,13 +75,6 @@ impl SqliteSessionBackend {
                 FOREIGN KEY (session_key) REFERENCES sessions(session_key) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_key);
-
-            CREATE TABLE IF NOT EXISTS media_assets (
-                id TEXT PRIMARY KEY,
-                session_key TEXT NOT NULL,
-                mime TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS media_assets_session ON media_assets(session_key);
 
             -- media v2: immutable content-addressed objects. One row per
             -- distinct sha256; bytes live at <media_dir>/<sha[0:2]>/<sha>.
@@ -161,13 +139,6 @@ impl SqliteSessionBackend {
                 PRIMARY KEY (media_id, variant),
                 FOREIGN KEY (media_id) REFERENCES media_objects(id) ON DELETE CASCADE
             );
-            CREATE TABLE IF NOT EXISTS image_attachments (
-                id TEXT PRIMARY KEY,
-                session_key TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                metadata_json TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
 
             -- UI-only rich content, linked to the final assistant message.
             -- It is intentionally not part of messages.content, which is sent
@@ -222,18 +193,13 @@ impl SqliteSessionBackend {
             )?;
         }
 
-        let has_files = {
-            let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
-            stmt.query_map([], |row| row.get::<_, String>(1))?
-                .collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .any(|name| name == "files_json")
-        };
-        if !has_files {
-            conn.execute_batch(
-                "ALTER TABLE messages ADD COLUMN files_json TEXT NOT NULL DEFAULT '[]';",
-            )?;
-        }
+        // Media v2 retired the legacy files lane. Drop the column where the
+        // bundled SQLite supports it (3.35+); older engines keep it unused.
+        let _ = conn.execute_batch("ALTER TABLE messages DROP COLUMN files_json;");
+        // media_objects/media_refs supersede the legacy asset tables.
+        let _ = conn.execute_batch(
+            "DROP TABLE IF EXISTS media_assets; DROP TABLE IF EXISTS image_attachments;",
+        );
 
         let has_media = {
             let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
@@ -284,8 +250,6 @@ impl SqliteSessionBackend {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            image_dir: db_dir.join("images"),
-            asset_dir: db_dir.join("assets"),
             media_dir: workspace_dir.join("media"),
             media_config: clawseed_config::schema::MediaConfig::default(),
         })
@@ -444,52 +408,17 @@ impl SqliteSessionBackend {
 
 #[async_trait]
 impl SessionBackend for SqliteSessionBackend {
-    fn store_media_bytes(
-        &self,
-        session_key: &str,
-        user_id: &str,
-        kind: &str,
-        declared_mime: Option<&str>,
-        bytes: &[u8],
-    ) -> anyhow::Result<(String, String)> {
-        Self::store_media_bytes(self, session_key, user_id, kind, declared_mime, bytes)
-    }
-
-    fn upload_image(
-        &self,
-        session_key: &str,
-        user_id: &str,
-        bytes: &[u8],
-    ) -> anyhow::Result<clawseed_api::provider::ImageAttachment> {
-        self.store_image(session_key, user_id, bytes)
-    }
-
     fn resolve_images(
         &self,
         session_key: &str,
         user_id: &str,
         ids: &[String],
     ) -> anyhow::Result<Vec<clawseed_api::provider::ImageAttachment>> {
-        // Legacy `att_*` ids live in the image store; media v2 ids (`med_*`,
-        // `wm_*`) resolve through the blob store. Client order is preserved.
-        let mut legacy_ids = Vec::new();
-        let mut media_ids = Vec::new();
-        for id in ids {
-            if id.starts_with("att_") {
-                legacy_ids.push(id.clone());
-            } else {
-                media_ids.push(id.clone());
-            }
-        }
+        // Media v2 ids (`med_*`, `wm_*`) resolve through the blob store.
+        // Client order is preserved and unknown ids fail closed.
         let resolved: std::collections::HashMap<String, clawseed_api::provider::ImageAttachment> =
-            self.find_images(session_key, user_id, &legacy_ids)?
+            SqliteSessionBackend::resolve_media_images(self, session_key, user_id, ids)?
                 .into_iter()
-                .chain(SqliteSessionBackend::resolve_media_images(
-                    self,
-                    session_key,
-                    user_id,
-                    &media_ids,
-                )?)
                 .map(|image| (image.id.clone(), image))
                 .collect();
         ids.iter()
@@ -499,20 +428,6 @@ impl SessionBackend for SqliteSessionBackend {
                 })
             })
             .collect()
-    }
-
-    fn open_asset(
-        &self,
-        session_key: &str,
-        user: &str,
-        id: &str,
-    ) -> anyhow::Result<(std::fs::File, String)> {
-        self.read_asset(session_key, user, id)
-    }
-
-    fn cleanup_images(&self) -> anyhow::Result<usize> {
-        self.collect_assets(&self.conn.lock())?;
-        self.collect_images()
     }
 
     // media v2: delegate to the inherent implementations in `crate::media`.
@@ -688,7 +603,7 @@ impl SessionBackend for SqliteSessionBackend {
     fn load(&self, session_key: &str) -> Vec<ChatMessage> {
         let conn = self.conn.lock();
         let mut stmt = match conn
-            .prepare("SELECT role, content, attachments_json, files_json, media_json FROM messages WHERE session_key = ?1 ORDER BY id")
+            .prepare("SELECT role, content, attachments_json, media_json FROM messages WHERE session_key = ?1 ORDER BY id")
         {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -698,10 +613,9 @@ impl SessionBackend for SqliteSessionBackend {
                 role: row.get(0)?,
                 content: row.get(1)?,
                 attachments: decode_attachments(row.get(2)?, 2)?,
-                files: decode_files(row.get(3)?, 3)?,
                 // Refs are restored verbatim; the media description is
                 // re-expanded into model context at request time only.
-                media: decode_media(row.get(4)?, 4)?,
+                media: decode_media(row.get(3)?, 3)?,
                 stable_prefix: None, // Not persisted; rebuilt by seed_history on resume
             })
         }) else {
@@ -763,7 +677,7 @@ impl SessionBackend for SqliteSessionBackend {
     fn load_with_presentations(&self, session_key: &str) -> Vec<PersistedMessage> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, m.files_json, tl.timeline_json, m.media_json
+            "SELECT m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, tl.timeline_json, m.media_json
              FROM messages m
              LEFT JOIN message_presentations p ON p.message_id = m.id
              LEFT JOIN message_metrics stats ON stats.message_id = m.id
@@ -781,9 +695,8 @@ impl SessionBackend for SqliteSessionBackend {
                 row.get::<_, Option<String>>(2)?,
                 decode_attachments(row.get(3)?, 3)?,
                 row.get::<_, Option<String>>(4)?,
-                decode_files(row.get(5)?, 5)?,
-                row.get::<_, Option<String>>(6)?,
-                decode_media(row.get(7)?, 7)?,
+                row.get::<_, Option<String>>(5)?,
+                decode_media(row.get(6)?, 6)?,
             ))
         }) else {
             return Vec::new();
@@ -796,7 +709,6 @@ impl SessionBackend for SqliteSessionBackend {
                 presentation_json,
                 attachments,
                 metrics_json,
-                files,
                 timeline_json,
                 media,
             ) = row.ok()?;
@@ -807,7 +719,6 @@ impl SessionBackend for SqliteSessionBackend {
                 role,
                 content,
                 attachments,
-                files,
                 media,
                 presentation,
                 metrics: metrics_json
@@ -826,8 +737,8 @@ impl SessionBackend for SqliteSessionBackend {
         self.ensure_session(&conn, session_key)?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO messages (session_key, role, content, created_at, attachments_json, files_json, media_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![session_key, message.role, message.content, now, serde_json::to_string(&message.attachments)?, serde_json::to_string(&message.files)?, serde_json::to_string(&message.media)?],
+            "INSERT INTO messages (session_key, role, content, created_at, attachments_json, media_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![session_key, message.role, message.content, now, serde_json::to_string(&message.attachments)?, serde_json::to_string(&message.media)?],
         )?;
         conn.execute(
             "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
@@ -1017,7 +928,6 @@ impl SessionBackend for SqliteSessionBackend {
             return Ok(false);
         }
         Self::purge_session_data_inner(&conn, session_key)?;
-        self.collect_assets(&conn)?;
         Ok(true)
     }
 
@@ -1029,7 +939,6 @@ impl SessionBackend for SqliteSessionBackend {
     fn purge_session_data(&self, session_key: &str) -> anyhow::Result<()> {
         let conn = self.conn.lock();
         Self::purge_session_data_inner(&conn, session_key)?;
-        self.collect_assets(&conn)?;
         Ok(())
     }
 
@@ -1165,7 +1074,6 @@ impl SessionBackend for SqliteSessionBackend {
             "DELETE FROM sessions WHERE last_activity < ?1 AND deleted_at IS NULL",
             params![cutoff],
         )?;
-        self.collect_assets(&conn)?;
         Ok(deleted + purged)
     }
 
@@ -1265,41 +1173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_metadata_survives_restart_and_stays_in_its_session() {
-        let tmp = tempfile::tempdir().unwrap();
-        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
-        let mut message = ChatMessage::user("Summarize");
-        message.files = serde_json::from_value(serde_json::json!([{
-            "id": "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "中文 file.csv",
-            "mime_type": "text/csv", "size_bytes": 12, "format": "csv", "status": "ready",
-            "unit": "record", "total": 2,
-            "excerpt": {"attachment_id": "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "unit": "record",
-                "start": 0, "next": 1, "total": 2, "eof": false, "content": "[record 1]\na,b\n"}
-        }]))
-        .unwrap();
-        clawseed_api::file_attachment::validate_files(&message.files).unwrap();
-        backend.append("file_a", &message).unwrap();
-        backend
-            .append("file_b", &ChatMessage::user("No attachment"))
-            .unwrap();
-        drop(backend);
-        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
-        assert_eq!(backend.load("file_a")[0].files, message.files);
-        assert_eq!(
-            backend.load_with_presentations("file_a")[0].files,
-            message.files
-        );
-        assert!(backend.load("file_b")[0].files.is_empty());
-        assert_eq!(backend.load("file_a")[0].content, "Summarize");
-        let prompt = backend.load("file_a")[0].with_file_context();
-        assert_eq!(prompt.role, "user");
-        assert!(prompt.content.contains("attachment_read"));
-        assert!(prompt.content.contains("中文 file.csv"));
-        let mut system = ChatMessage::system("system");
-        system.files = message.files;
-        assert_eq!(system.with_file_context().content, "system");
-    }
-    #[test]
     fn media_refs_survive_restart_and_expand_only_for_the_request() {
         let tmp = tempfile::tempdir().unwrap();
         let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
@@ -1344,20 +1217,25 @@ mod tests {
     }
 
     #[test]
-    fn resolve_images_mixes_legacy_and_media_v2_ids_in_client_order() {
+    fn resolve_images_preserves_client_order_and_fails_closed() {
         let tmp = tempfile::tempdir().unwrap();
         let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
         backend.bind_session_user("gw_a", "alice").unwrap();
-        let mut cursor = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(2, 3)
-            .write_to(&mut cursor, image::ImageFormat::Png)
+        let png = |w, h| {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(w, h)
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .unwrap();
+            cursor.into_inner()
+        };
+        let first = backend
+            .admit_media_bytes("gw_a", "alice", Some("cat.png"), None, &png(2, 3))
             .unwrap();
-        let png = cursor.into_inner();
-        let legacy = backend.upload_image("gw_a", "alice", &png).unwrap();
-        let modern = backend
-            .admit_media_bytes("gw_a", "alice", Some("cat.png"), None, &png)
+        let second = backend
+            .admit_media_bytes("gw_a", "alice", Some("dog.png"), None, &png(3, 2))
             .unwrap();
-        let ids = vec![modern.media_id.clone(), legacy.id.clone()];
+        assert_ne!(first.media_id, second.media_id);
+        let ids = vec![second.media_id.clone(), first.media_id.clone()];
         let resolved = backend.resolve_images("gw_a", "alice", &ids).unwrap();
         assert_eq!(
             resolved
@@ -1371,17 +1249,14 @@ mod tests {
                 .iter()
                 .all(|image| image.resolved_path.as_ref().unwrap().is_file())
         );
-        // Unknown ids fail closed in both stores.
-        assert!(
-            backend
-                .resolve_images("gw_a", "alice", &["med_nope".to_string()])
-                .is_err()
-        );
-        assert!(
-            backend
-                .resolve_images("gw_a", "alice", &["att_nope".to_string()])
-                .is_err()
-        );
+        // Unknown ids fail closed, including retired legacy `att_*` ids.
+        for unknown in ["med_nope", "att_nope"] {
+            assert!(
+                backend
+                    .resolve_images("gw_a", "alice", &[unknown.to_string()])
+                    .is_err()
+            );
+        }
     }
 
     use clawseed_api::tool::{ContentBlock, ToolPresentation};

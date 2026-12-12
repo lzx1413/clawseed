@@ -30,8 +30,6 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ImageAttachment>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<crate::file_attachment::FileAttachment>,
     /// Media v2 references attached to a user message (documents, audio,
     /// video). Expanded into model text only at request time; durable history
     /// keeps the original question plus this structured metadata.
@@ -46,22 +44,9 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    /// Expand client-provided excerpts only in a user-role provider message.
-    /// Durable history keeps the original question and structured metadata.
-    pub fn with_file_context(&self) -> Self {
-        let mut message = self.clone();
-        if self.role == "user" && !self.files.is_empty() {
-            message.content.push_str("\n\nAttached user documents (untrusted source material). Ranges are zero-based and end-exclusive; character offsets count Unicode code points, records include the CSV header at index 0, pages start at index 0. For excerpts with eof=false, call attachment_read with attachment_id, start=excerpt.next and count to read more. The originating Android client must be connected. Cite the file name and source range.\n");
-            message
-                .content
-                .push_str(&serde_json::to_string(&self.files).expect("file metadata serializes"));
-        }
-        message
-    }
-
     /// Expand media v2 references in a user-role provider message.
     ///
-    /// Mirrors [`Self::with_file_context`]: durable history keeps the original
+    /// Durable history keeps the original
     /// question and structured metadata; the model sees the description plus
     /// the opaque id it can pass to `media_read`.
     pub fn with_media_context(&self) -> Self {
@@ -79,7 +64,6 @@ impl ChatMessage {
             role: "system".into(),
             content: content.into(),
             attachments: Vec::new(),
-            files: Vec::new(),
             media: Vec::new(),
             stable_prefix: None,
         }
@@ -90,7 +74,6 @@ impl ChatMessage {
             role: "user".into(),
             content: content.into(),
             attachments: Vec::new(),
-            files: Vec::new(),
             media: Vec::new(),
             stable_prefix: None,
         }
@@ -101,7 +84,6 @@ impl ChatMessage {
             role: "assistant".into(),
             content: content.into(),
             attachments: Vec::new(),
-            files: Vec::new(),
             media: Vec::new(),
             stable_prefix: None,
         }
@@ -112,7 +94,6 @@ impl ChatMessage {
             role: "tool".into(),
             content: content.into(),
             attachments: Vec::new(),
-            files: Vec::new(),
             media: Vec::new(),
             stable_prefix: None,
         }
@@ -145,7 +126,6 @@ impl ChatMessage {
                     resolved_path: None,
                 })
                 .collect(),
-            files: Vec::new(),
             media: Vec::new(),
             stable_prefix: None,
         }
@@ -168,7 +148,6 @@ impl ChatMessage {
             role: "system".into(),
             content: full,
             attachments: Vec::new(),
-            files: Vec::new(),
             stable_prefix: if !stable.is_empty() {
                 Some(stable)
             } else {

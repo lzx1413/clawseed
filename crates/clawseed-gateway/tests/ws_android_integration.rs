@@ -1226,7 +1226,7 @@ async fn ws_shared_provider_init_succeeds() {
 /// Exercise actual HTTP upload, WS turns, provider wire blocks and persisted
 /// history together, including a tool continuation and a reconnected session.
 #[tokio::test]
-async fn ws_image_upload_followup_regenerate_and_resume() {
+async fn ws_media_upload_followup_regenerate_and_resume() {
     use clawseed_gateway::session_backend::SessionBackend;
     let tmp = tempfile::tempdir().unwrap();
     let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
@@ -1286,12 +1286,12 @@ async fn ws_image_upload_followup_regenerate_and_resume() {
     let app = Router::new()
         .route("/ws/chat", get(handle_ws_chat))
         .route(
-            "/api/sessions/{id}/attachments",
-            post(clawseed_gateway::api::handle_api_image_upload),
+            "/api/sessions/{id}/media",
+            post(clawseed_gateway::api::handle_api_media_upload),
         )
         .route(
-            "/api/sessions/{id}/attachments/{attachment}",
-            get(clawseed_gateway::api::handle_api_image_read),
+            "/api/sessions/{id}/media/{media_id}",
+            get(clawseed_gateway::api::handle_api_media_read),
         )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1312,19 +1312,20 @@ async fn ws_image_upload_followup_regenerate_and_resume() {
         .unwrap();
     let http = reqwest::Client::new();
     let upload = http
-        .post(format!(
-            "http://{addr}/api/sessions/{session_id}/attachments"
-        ))
+        .post(format!("http://{addr}/api/sessions/{session_id}/media"))
+        .header("x-media-name", "tiny.png")
+        .header("content-type", "image/png")
         .body(png.into_inner())
         .send()
         .await
         .unwrap();
     assert_eq!(upload.status(), reqwest::StatusCode::CREATED);
     let image: serde_json::Value = upload.json().await.unwrap();
+    assert!(image["media_id"].as_str().unwrap().starts_with("med_"));
     let read = http
         .get(format!(
-            "http://{addr}/api/sessions/{session_id}/attachments/{}",
-            image["id"].as_str().unwrap()
+            "http://{addr}/api/sessions/{session_id}/media/{}",
+            image["media_id"].as_str().unwrap()
         ))
         .send()
         .await
@@ -1332,15 +1333,15 @@ async fn ws_image_upload_followup_regenerate_and_resume() {
     assert_eq!(read.status(), reqwest::StatusCode::OK);
     let denied = http
         .get(format!(
-            "http://{addr}/api/sessions/another/attachments/{}",
-            image["id"].as_str().unwrap()
+            "http://{addr}/api/sessions/another/media/{}",
+            image["media_id"].as_str().unwrap()
         ))
         .send()
         .await
         .unwrap();
     assert_eq!(denied.status(), reqwest::StatusCode::NOT_FOUND);
     for request in [
-        serde_json::json!({"type":"message", "content":"", "attachments":[{"type":"image", "id":image["id"]}]}),
+        serde_json::json!({"type":"message", "content":"", "media_ids":[image["media_id"]]}),
         serde_json::json!({"type":"message", "content":"What was in the image?"}),
         serde_json::json!({"type":"regenerate"}),
     ] {
@@ -1377,6 +1378,9 @@ async fn ws_image_upload_followup_regenerate_and_resume() {
             .count(),
         3
     );
+    // Durable history keeps the opaque ref; the vision carrier is
+    // expanded per request and never stores bytes.
+    assert_eq!(history[0].media.len(), 1);
     assert_eq!(history[0].attachments.len(), 1);
     assert!(!serde_json::to_string(&history).unwrap().contains("base64"));
     let requests = captured.lock();
@@ -1458,11 +1462,11 @@ async fn ws_persona_image_capability_uses_effective_model_and_saved_binding() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for (persona, expected, support) in [
-        ("inherited", true, "supported"),
-        ("text", false, "unsupported"),
-        ("unknown", false, "unknown"),
-        ("vision", true, "supported"),
+    for (persona, support) in [
+        ("inherited", "supported"),
+        ("text", "unsupported"),
+        ("unknown", "unknown"),
+        ("vision", "supported"),
     ] {
         let (socket, _) = connect_async(format!(
             "ws://{addr}/ws/chat?session_id={persona}-test&persona={persona}"
@@ -1471,11 +1475,7 @@ async fn ws_persona_image_capability_uses_effective_model_and_saved_binding() {
         .unwrap();
         let (mut tx, mut rx) = socket.split();
         let started = expect_msg_type(&mut rx, "session_start").await;
-        assert_eq!(
-            started["image_attachments_supported"], expected,
-            "{persona}"
-        );
-        assert_eq!(started["image_model_support"], support);
+        assert_eq!(started["image_model_support"], support, "{persona}");
         let id = started["session_id"].as_str().unwrap().to_string();
         tx.close().await.unwrap();
         // Resume cannot replace a text-only persona with a vision persona.
@@ -1487,7 +1487,7 @@ async fn ws_persona_image_capability_uses_effective_model_and_saved_binding() {
         let (mut tx, mut rx) = socket.split();
         let resumed = expect_msg_type(&mut rx, "session_start").await;
         assert_eq!(resumed["persona"], persona);
-        assert_eq!(resumed["image_attachments_supported"], expected);
+        assert_eq!(resumed["image_model_support"], support);
         tx.close().await.unwrap();
     }
     task.abort();

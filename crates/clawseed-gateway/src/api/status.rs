@@ -69,18 +69,11 @@ pub async fn handle_api_status(
     let body = serde_json::json!({
         "provider": config.providers.fallback,
         "model": model,
-        "file_attachments_supported": state.session_backend.is_some(),
         "plugin_media_supported": state.session_backend.is_some(),
-        "image_attachments": {
-            "supported": state.session_backend.is_some(),
-            "model_support": match state.provider.image_attachment_support(&model) {
-                Some(true) => "supported",
-                Some(false) => "unsupported",
-                None => "unknown",
-            },
-            "max_images_per_message": crate::session_attachments::MAX_MESSAGE_IMAGES,
-            "max_image_bytes": crate::session_attachments::MAX_IMAGE_BYTES,
-            "max_dimension": crate::session_attachments::MAX_IMAGE_DIMENSION,
+        "image_model_support": match state.provider.image_attachment_support(&model) {
+            Some(true) => "supported",
+            Some(false) => "unsupported",
+            None => "unknown",
         },
         "temperature": temperature,
         "uptime_seconds": health.get("uptime_seconds").and_then(|v| v.as_f64()).unwrap_or(0.0),

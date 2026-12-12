@@ -233,17 +233,6 @@ impl Agent {
             .unwrap_or_default()
     }
 
-    pub fn last_user_files(&self) -> Vec<clawseed_api::file_attachment::FileAttachment> {
-        self.history
-            .iter()
-            .rev()
-            .find_map(|message| match message {
-                ConversationMessage::Chat(chat) if chat.role == "user" => Some(chat.files.clone()),
-                _ => None,
-            })
-            .unwrap_or_default()
-    }
-
     pub fn last_user_media(&self) -> Vec<clawseed_api::media::MediaRef> {
         self.history
             .iter()
@@ -572,9 +561,7 @@ impl Agent {
         let model = self.memory_model.as_ref().unwrap_or(&self.model_name);
         let reuse = self.learning_provider.is_none()
             && model == &self.model_name
-            && messages
-                .iter()
-                .all(|m| m.attachments.is_empty() && m.files.is_empty())
+            && messages.iter().all(|m| m.attachments.is_empty())
             && messages.iter().map(|m| m.content.len()).sum::<usize>() + assistant.len()
                 <= crate::knowledge_coordinator::MAX_PREFIX_BYTES;
         if reuse {

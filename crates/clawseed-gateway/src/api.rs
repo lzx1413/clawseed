@@ -8,7 +8,6 @@ use axum::{
     response::Json,
 };
 
-mod attachments;
 mod background;
 mod config;
 mod config_secrets;
@@ -29,9 +28,9 @@ mod tts;
 mod workspaces;
 
 pub use self::{
-    attachments::*, background::*, config::*, cron::*, hooks::*, identity::*, integrations::*,
-    knowledge::*, media::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*,
-    system::*, tts::*, workspaces::*,
+    background::*, config::*, cron::*, hooks::*, identity::*, integrations::*, knowledge::*,
+    media::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*, system::*,
+    tts::*, workspaces::*,
 };
 use config_secrets::{hydrate_config_for_save, mask_sensitive_fields};
 

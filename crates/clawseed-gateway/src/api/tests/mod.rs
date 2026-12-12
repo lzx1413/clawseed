@@ -1,4 +1,3 @@
-mod assets;
 use super::*;
 use crate::{AppState, GatewayRateLimiter, IdempotencyStore};
 use async_trait::async_trait;

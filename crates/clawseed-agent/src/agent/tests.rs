@@ -513,10 +513,9 @@ async fn streamed_turn_passes_current_attachments_to_tools() {
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
 
     agent
-        .turn_streamed_with_files(
+        .turn_streamed_with_media(
             "inspect this image",
             vec![attachment],
-            Vec::new(),
             Vec::new(),
             event_tx,
             None,

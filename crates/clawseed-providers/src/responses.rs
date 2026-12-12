@@ -80,7 +80,7 @@ impl ResponsesProvider {
                         msg.attachments.is_empty(),
                         "Image input is unavailable for this Responses channel"
                     );
-                    input.push(json!({"role":"user","content":msg.with_file_context().with_media_context().content}));
+                    input.push(json!({"role":"user","content":msg.with_media_context().content}));
                 }
             }
         }

@@ -15,7 +15,6 @@ pub mod media;
 pub mod memory_maintenance;
 pub mod ratelimit;
 pub mod remote_tool;
-mod session_assets;
 mod session_attachments;
 pub mod session_backend;
 pub mod session_queue;
@@ -736,21 +735,10 @@ pub async fn run_gateway(
                 let Some(backend) = backend.upgrade() else {
                     break;
                 };
-                let result = tokio::task::spawn_blocking(move || {
-                    let images = backend.cleanup_images();
-                    let media = backend.cleanup_media();
-                    (images, media)
-                })
-                .await;
+                let result = tokio::task::spawn_blocking(move || backend.cleanup_media()).await;
                 match result {
-                    Ok((images, media)) => {
-                        if let Err(e) = images {
-                            tracing::warn!(%e, "Image attachment cleanup failed; will retry");
-                        }
-                        if let Err(e) = media {
-                            tracing::warn!(%e, "Media blob cleanup failed; will retry");
-                        }
-                    }
+                    Ok(Err(e)) => tracing::warn!(%e, "Media blob cleanup failed; will retry"),
+                    Ok(Ok(_)) => {}
                     Err(e) => tracing::warn!(%e, "Cleanup task failed; will retry"),
                 }
             }
@@ -773,27 +761,6 @@ pub async fn run_gateway(
             put(api::handle_api_user_profile_import),
         )
         .layer(RequestBodyLimitLayer::new(1_048_576));
-
-    // Build router with middleware
-    let image_router = Router::new()
-        .route(
-            "/api/sessions/{id}/assets/{asset_id}",
-            get(api::handle_api_asset_read),
-        )
-        .route(
-            "/api/sessions/{id}/attachments",
-            post(api::handle_api_image_upload),
-        )
-        .route(
-            "/api/sessions/{id}/attachments/{attachment_id}",
-            get(api::handle_api_image_read),
-        )
-        .layer(axum::extract::DefaultBodyLimit::max(
-            session_attachments::MAX_IMAGE_BYTES,
-        ))
-        .layer(RequestBodyLimitLayer::new(
-            session_attachments::MAX_IMAGE_BYTES,
-        ));
 
     // media v2: opaque ids, streaming upload and immutable byte-range reads.
     // The body ceiling is the largest per-kind limit; the store re-checks the
@@ -1018,7 +985,6 @@ pub async fn run_gateway(
         // ── SPA fallback: non-API GET requests serve index.html ──
         .fallback(get(static_files::handle_spa_fallback))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE))
-        .merge(image_router)
         .merge(media_router)
         .with_state(state)
         .layer(TimeoutLayer::with_status_code(

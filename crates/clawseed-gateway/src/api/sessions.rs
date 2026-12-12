@@ -123,7 +123,6 @@ pub async fn handle_api_session_messages(
                 "presentation": m.presentation,
                 "metrics": m.metrics,
                 "attachments": m.attachments,
-                "files": m.files,
                 "media": m.media,
                 "timeline": m.timeline,
             })
@@ -261,10 +260,7 @@ pub async fn handle_api_session_delete(
         }
     }
 
-    // 4. Reclaim orphaned image files and unreferenced media blobs.
-    if let Err(error) = backend.cleanup_images() {
-        tracing::warn!(%error, "Image cleanup failed");
-    }
+    // 4. Reclaim unreferenced media blobs.
     if let Err(error) = backend.cleanup_media() {
         tracing::warn!(%error, "Media blob cleanup failed");
     }
