@@ -103,7 +103,7 @@ pub struct ModelProviderConfig {
 
 ```rust
 pub struct AgentConfig {
-    pub max_tool_iterations: usize,           // 最大工具循环次数（默认 25）
+    pub max_tool_iterations: usize,           // 最大工具循环次数（默认 25）；可被 agents.<name>.max_tool_iterations 按 persona 覆盖
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub context_compaction_enabled: bool,     // 启用 token-aware 历史压缩（默认 true）
@@ -123,6 +123,8 @@ pub struct AgentConfig {
     pub mcp_tool_filters: HashMap<String, Vec<String>>,  // MCP 服务器级工具过滤
 }
 ```
+
+`max_tool_iterations` 支持按 persona 单独覆盖（`[agents.<name>]` 下的 `max_tool_iterations`）：未设置或 `null` 时继承全局值；`0` 会被配置校验拒绝。覆盖对新建立的连接生效，已建立的连接保持旧上限直到重连（与 persona 的 model/provider 覆盖语义一致）。
 
 ### GatewayConfig — 网关配置
 

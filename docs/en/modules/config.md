@@ -103,7 +103,7 @@ pub struct ModelProviderConfig {
 
 ```rust
 pub struct AgentConfig {
-    pub max_tool_iterations: usize,           // Max tool loop iterations (default 25)
+    pub max_tool_iterations: usize,           // Max tool loop iterations (default 25); overridable per persona via agents.<name>.max_tool_iterations
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub context_compaction_enabled: bool,     // Token-aware history compaction (default true)
@@ -123,6 +123,8 @@ pub struct AgentConfig {
     pub mcp_tool_filters: HashMap<String, Vec<String>>,  // Per-MCP-server tool filtering
 }
 ```
+
+`max_tool_iterations` can be overridden per persona (`max_tool_iterations` under `[agents.<name>]`): unset or `null` inherits the global value, and `0` is rejected by config validation. The override applies to newly established connections; existing connections keep the old limit until they reconnect (same semantics as persona model/provider overrides).
 
 ### GatewayConfig — Gateway Configuration
 

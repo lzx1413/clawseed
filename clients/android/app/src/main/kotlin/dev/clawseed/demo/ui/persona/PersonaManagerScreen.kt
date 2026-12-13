@@ -5,6 +5,7 @@ import dev.clawseed.demo.ui.settings.groupBySource
 import dev.clawseed.demo.ui.components.ClawSeedSectionHeader
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -66,6 +67,7 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
@@ -73,6 +75,7 @@ import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import dev.clawseed.demo.R
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.sdk.core.model.SkillInfo
@@ -422,6 +426,11 @@ private fun PersonaDetailView(
                 SettingLine(
                     label = stringResource(R.string.settings_reasoning_effort),
                     value = effortText,
+                )
+                SettingLine(
+                    label = stringResource(R.string.persona_iterations_label),
+                    value = detail.maxToolIterations?.toString()
+                        ?: stringResource(R.string.persona_iterations_inherited),
                 )
                 SettingLine(
                     label = stringResource(R.string.settings_vision),
@@ -795,6 +804,48 @@ private fun PersonaEditor(
                         Text(stringResource(R.string.persona_reset_model_setting))
                     }
                 }
+                val iterationsTitle = stringResource(R.string.persona_iterations_label)
+                val iterationsOverride = draft.maxToolIterations.toIntOrNull()
+                var iterationsPosition by remember(draft.maxToolIterations) {
+                    mutableIntStateOf(iterationsOverride ?: 25)
+                }
+                val iterationsValueText = iterationsOverride?.let { iterationsPosition.toString() }
+                    ?: stringResource(R.string.persona_iterations_inherited)
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(iterationsTitle)
+                        Text(iterationsValueText, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Slider(
+                        value = iterationsPosition.toFloat(),
+                        onValueChange = { iterationsPosition = it.roundToInt().coerceIn(1, 100) },
+                        onValueChangeFinished = {
+                            val text = iterationsPosition.toString()
+                            if (text != draft.maxToolIterations) {
+                                onDraftChange(draft.copy(maxToolIterations = text))
+                            }
+                        },
+                        valueRange = 1f..100f,
+                        steps = 98,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = iterationsTitle
+                            stateDescription = iterationsValueText
+                        },
+                    )
+                    Text(
+                        stringResource(R.string.persona_iterations_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (iterationsOverride != null) {
+                        androidx.compose.material3.TextButton(onClick = { onDraftChange(draft.copy(maxToolIterations = "")) }) {
+                            Text(stringResource(R.string.persona_iterations_reset))
+                        }
+                    }
+                }
             }
         }
         item {
@@ -1018,6 +1069,7 @@ fun personaSummary(persona: PersonaInfo, tools: List<ToolInfo> = emptyList()): S
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model $it") }
     persona.reasoningEffort?.let { parts.add("reasoning $it") }
+    persona.maxToolIterations?.let { parts.add("iterations $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory")
     val allowed = liveToolNames(persona.allowedTools, tools)
     val denied = liveToolNames(persona.deniedTools, tools)
@@ -1031,6 +1083,7 @@ fun personaSummary(persona: dev.clawseed.sdk.core.model.PersonaDetail, tools: Li
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model: $it") }
     persona.reasoningEffort?.let { parts.add("reasoning: $it") }
+    persona.maxToolIterations?.let { parts.add("iterations: $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory: ${persona.memoryNamespace}")
     val allowed = liveToolNames(persona.allowedTools, tools)
     val denied = liveToolNames(persona.deniedTools, tools)
@@ -1053,6 +1106,7 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
         model = model,
         thinkingEnabled = thinkingEnabled,
         reasoningEffort = reasoningEffort,
+        maxToolIterations = maxToolIterations,
         vision = vision,
         avatar = avatar,
         color = color,

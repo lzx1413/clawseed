@@ -90,6 +90,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
             model: Some("gpt-4.1-mini".to_string()),
             thinking_enabled: Some(true),
             reasoning_effort: Some("high".to_string()),
+            max_tool_iterations: Some(40),
             vision: Some(clawseed_config::schema::VisionMode::Disabled),
             avatar: Some("译".to_string()),
             color: Some("#0F766E".to_string()),
@@ -120,6 +121,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
     assert_eq!(detail["model"], "gpt-4.1-mini");
     assert_eq!(detail["thinking_enabled"], true);
     assert_eq!(detail["reasoning_effort"], "high");
+    assert_eq!(detail["max_tool_iterations"], 40);
     assert_eq!(detail["vision"], "disabled");
     assert_eq!(detail["avatar"], "译");
     assert_eq!(detail["color"], "#0F766E");
@@ -138,9 +140,107 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
     assert_eq!(persona["model"], "gpt-4.1-mini");
     assert_eq!(persona["thinking_enabled"], true);
     assert_eq!(persona["reasoning_effort"], "high");
+    assert_eq!(persona["max_tool_iterations"], 40);
     assert_eq!(persona["vision"], "disabled");
     assert_eq!(persona["avatar"], "译");
     assert_eq!(persona["color"], "#0F766E");
+}
+
+#[tokio::test]
+async fn persona_api_max_tool_iterations_inherits_and_rejects_zero() {
+    let (config, _temp_dir) = config_with_temp_save_path();
+    let state = test_state(config);
+    let headers = axum::http::HeaderMap::new();
+
+    let put_body = |iterations: Option<usize>| PersonaPutBody {
+        provider: None,
+        identity: None,
+        system_prompt: Some("work".to_string()),
+        memory_namespace: None,
+        allowed_tools: Vec::new(),
+        denied_tools: Vec::new(),
+        denied_skills: Vec::new(),
+        model: None,
+        thinking_enabled: None,
+        reasoning_effort: None,
+        max_tool_iterations: iterations,
+        vision: None,
+        avatar: None,
+        color: None,
+    };
+
+    // Explicit override round-trips through GET.
+    let put = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+        axum::Json(put_body(Some(40))),
+    )
+    .await
+    .into_response();
+    assert_eq!(put.status(), axum::http::StatusCode::OK);
+    let get = handle_api_persona_get(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+    )
+    .await
+    .into_response();
+    let detail = response_json(get).await;
+    assert_eq!(detail["max_tool_iterations"], 40);
+    assert_eq!(detail["is_persona"], true);
+
+    // Null clears the override back to inheritance.
+    let put = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+        axum::Json(put_body(None)),
+    )
+    .await
+    .into_response();
+    assert_eq!(put.status(), axum::http::StatusCode::OK);
+    let get = handle_api_persona_get(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+    )
+    .await
+    .into_response();
+    let detail = response_json(get).await;
+    assert!(detail["max_tool_iterations"].is_null());
+
+    // Zero is rejected and leaves the stored entry untouched.
+    let put = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+        axum::Json(put_body(Some(0))),
+    )
+    .await
+    .into_response();
+    assert_eq!(put.status(), axum::http::StatusCode::BAD_REQUEST);
+    let get = handle_api_persona_get(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("worker".to_string()),
+    )
+    .await
+    .into_response();
+    let detail = response_json(get).await;
+    assert!(detail["max_tool_iterations"].is_null());
+
+    // The entry-less default persona reports inheritance (null), so a
+    // full-field PUT round-trip never pins the global value as an override.
+    let get = handle_api_persona_get(
+        axum::extract::State(state),
+        headers,
+        axum::extract::Path("default".to_string()),
+    )
+    .await
+    .into_response();
+    let detail = response_json(get).await;
+    assert!(detail["max_tool_iterations"].is_null());
 }
 
 #[tokio::test]

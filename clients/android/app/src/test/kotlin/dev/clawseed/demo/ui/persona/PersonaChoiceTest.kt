@@ -64,4 +64,23 @@ class PersonaChoiceTest {
         val before = PersonaDraft(name = stored.name, allowedTools = setOf("read"))
         assertEquals(emptyList<String>(), stored.withChanges(before, before.copy(allowedTools = emptySet())).allowedTools)
     }
+
+    @Test fun toolIterationsOverrideRoundTripsAndUnrelatedEditsPreserveIt() {
+        val stored = PersonaDetail(name = "worker", maxToolIterations = 40)
+        val before = PersonaDraft(name = stored.name, maxToolIterations = "40")
+
+        // Unrelated edits keep the stored cap; explicit edits and clearing win.
+        assertEquals(40, stored.withChanges(before, before.copy(avatar = "x")).maxToolIterations)
+        assertEquals(60, stored.withChanges(before, before.copy(maxToolIterations = "60")).maxToolIterations)
+        assertNull(stored.withChanges(before, before.copy(maxToolIterations = "")).maxToolIterations)
+
+        // Draft text maps to the upsert payload; blank inherits (null).
+        assertEquals(40, before.toUpsert().maxToolIterations)
+        assertNull(PersonaDraft(name = "n").toUpsert().maxToolIterations)
+
+        // The provider-defaults view never pins a value on unrelated edits.
+        val defaults = PersonaDetail(name = "default", usesProviderDefaults = true)
+        val blank = PersonaDraft(name = "default")
+        assertNull(defaults.withChanges(blank, blank.copy(avatar = "y")).maxToolIterations)
+    }
 }

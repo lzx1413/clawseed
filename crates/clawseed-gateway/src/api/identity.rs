@@ -187,6 +187,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         "model": provider.and_then(|entry| entry.model.clone()),
         "reasoning_effort": provider.and_then(|entry| entry.reasoning_effort.clone()),
         "thinking_enabled": thinking_enabled,
+        "max_tool_iterations": serde_json::Value::Null,
         "vision": provider.map(|entry| entry.vision),
         "avatar": serde_json::Value::Null,
         "color": serde_json::Value::Null,
@@ -213,6 +214,7 @@ fn persona_entry_json(
         "model": entry.model,
         "reasoning_effort": entry.reasoning_effort,
         "thinking_enabled": entry.thinking_enabled,
+        "max_tool_iterations": entry.max_tool_iterations,
         "vision": entry.vision,
         "avatar": entry.avatar,
         "color": entry.color,
@@ -246,6 +248,10 @@ pub struct PersonaPutBody {
     pub thinking_enabled: Option<bool>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Per-persona tool-loop cap; null/omitted inherits the global
+    /// `[agent].max_tool_iterations` (default 25). Must be > 0 when set.
+    #[serde(default)]
+    pub max_tool_iterations: Option<usize>,
     #[serde(default)]
     pub vision: Option<clawseed_config::schema::VisionMode>,
     #[serde(default)]
@@ -264,6 +270,14 @@ pub async fn handle_api_persona_put(
         return e.into_response();
     }
 
+    if body.max_tool_iterations == Some(0) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "max_tool_iterations must be greater than 0"})),
+        )
+            .into_response();
+    }
+
     let mut config = state.config.lock().clone();
 
     // Upsert, preserving any existing api_key.
@@ -280,6 +294,7 @@ pub async fn handle_api_persona_put(
         model: body.model,
         thinking_enabled: body.thinking_enabled,
         reasoning_effort: body.reasoning_effort,
+        max_tool_iterations: body.max_tool_iterations,
         vision: body.vision,
         avatar: body.avatar,
         color: body.color,

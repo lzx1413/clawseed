@@ -162,7 +162,7 @@
 - `GET /api/provider/models` — 通过网关代理获取可用模型列表
 - `GET /api/personas` — 列出分身（命名 Agent 克隆）
 - `GET /api/personas/{name}` — 读取单个分身
-- `PUT /api/personas/{name}` — 创建或更新分身（保留已有 API 密钥）
+- `PUT /api/personas/{name}` — 创建或更新分身（保留已有 API 密钥；可选 `max_tool_iterations` 覆盖全局工具循环上限，`null`/缺省继承全局默认 25，`0` 返回 400，对新连接生效）
 - `DELETE /api/personas/{name}` — 删除分身
 
 #### Webhook

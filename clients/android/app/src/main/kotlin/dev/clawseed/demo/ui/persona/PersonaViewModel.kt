@@ -30,6 +30,7 @@ data class PersonaDraft(
     val provider: String = "",
     val thinkingEnabled: Boolean? = null,
     val reasoningEffort: String? = null,
+    val maxToolIterations: String = "",
     val vision: String? = null,
     val avatar: String = "",
     val color: String = "",
@@ -226,6 +227,11 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value = _uiState.value.copy(error = getApplication<Application>().getString(R.string.persona_llm_required))
             return
         }
+        val iterationsText = draft.maxToolIterations.trim()
+        if (iterationsText.isNotEmpty() && (iterationsText.toIntOrNull() ?: 0) <= 0) {
+            _uiState.value = _uiState.value.copy(error = getApplication<Application>().getString(R.string.persona_iterations_invalid))
+            return
+        }
         if (!draft.hasPersonaOverrides()) {
             _uiState.value = _uiState.value.copy(error = getApplication<Application>().getString(R.string.persona_override_required))
             return
@@ -309,6 +315,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             provider = provider?.takeIf(String::isNotBlank) ?: selectedProvider?.id.orEmpty(),
             thinkingEnabled = thinkingEnabled.takeUnless { usesProviderDefaults },
             reasoningEffort = reasoningEffort.takeUnless { usesProviderDefaults },
+            maxToolIterations = maxToolIterations?.toString().orEmpty(),
             vision = vision.takeUnless { usesProviderDefaults },
             avatar = avatar.orEmpty(),
             color = color.orEmpty(),
@@ -330,6 +337,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             || provider.isNotBlank()
             || model.isNotBlank()
             || reasoningEffort != null
+            || maxToolIterations.isNotBlank()
             || avatar.isNotBlank()
             || color.isNotBlank()
 
@@ -354,6 +362,7 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
         model = model.trim(),
         thinkingEnabled = thinkingEnabled,
         reasoningEffort = reasoningEffort,
+        maxToolIterations = maxToolIterations.trim().toIntOrNull(),
         vision = vision,
         avatar = avatar.trim().ifEmpty { null },
         color = color.trim().ifEmpty { null },
@@ -374,6 +383,7 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
             else -> thinkingEnabled.takeUnless { usesProviderDefaults }
         },
         reasoningEffort = if (before.reasoningEffort != after.reasoningEffort) changed.reasoningEffort else reasoningEffort.takeUnless { usesProviderDefaults },
+        maxToolIterations = if (before.maxToolIterations != after.maxToolIterations) changed.maxToolIterations else maxToolIterations.takeUnless { usesProviderDefaults },
         avatar = if (before.avatar != after.avatar) changed.avatar else avatar,
         color = if (before.color != after.color) changed.color else color,
         memoryNamespace = if (before.memoryMode != after.memoryMode || (before.name != after.name && memoryNamespace == before.name)) changed.memoryNamespace else memoryNamespace,

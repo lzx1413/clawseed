@@ -64,6 +64,9 @@ pub fn resolve_persona(
     apply_tool_overrides(&mut cfg, entry);
     apply_skill_overrides(&mut cfg, entry);
     apply_provider_overrides(&mut cfg, entry);
+    if let Some(max) = entry.max_tool_iterations {
+        cfg.agent.max_tool_iterations = max;
+    }
     cfg.agent.memory_namespace = entry.memory_namespace.clone();
 
     let memory = entry
@@ -288,6 +291,33 @@ mod tests {
             config.providers.fallback_provider().unwrap().vision,
             VisionMode::Enabled
         );
+    }
+
+    #[test]
+    fn persona_max_tool_iterations_overrides_global_and_inherits_when_unset() {
+        let mut config = base_config();
+        config.agent.max_tool_iterations = 10;
+        config.agents.insert(
+            "worker".into(),
+            AgentEntryConfig {
+                max_tool_iterations: Some(40),
+                ..Default::default()
+            },
+        );
+        config.agents.insert(
+            "plain".into(),
+            AgentEntryConfig {
+                system_prompt: Some("hello".into()),
+                ..Default::default()
+            },
+        );
+
+        let worker =
+            resolve_persona(&config, Some("worker"), none_mem()).expect("worker overrides");
+        assert_eq!(worker.config.agent.max_tool_iterations, 40);
+        let plain = resolve_persona(&config, Some("plain"), none_mem()).expect("plain overrides");
+        assert_eq!(plain.config.agent.max_tool_iterations, 10);
+        assert_eq!(config.agent.max_tool_iterations, 10);
     }
 
     #[test]

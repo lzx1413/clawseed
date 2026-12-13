@@ -166,7 +166,7 @@ evidence session, and expiration metadata.
 - `GET /api/provider/models` — Proxy fetch available models using configured API key
 - `GET /api/personas` — List personas (named agent clones)
 - `GET /api/personas/{name}` — Read one persona
-- `PUT /api/personas/{name}` — Create or update a persona (preserves the existing API key)
+- `PUT /api/personas/{name}` — Create or update a persona (preserves the existing API key; optional `max_tool_iterations` overrides the global tool loop limit, `null`/omitted inherits the global default 25, `0` returns 400, applies to new connections)
 - `DELETE /api/personas/{name}` — Delete a persona
 
 #### Webhook

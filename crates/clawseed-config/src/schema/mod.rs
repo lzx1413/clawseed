@@ -1090,6 +1090,13 @@ encrypt = true
         if self.agent.max_tool_iterations == 0 {
             problems.push("agent.max_tool_iterations must be greater than 0".into());
         }
+        for (name, entry) in &self.agents {
+            if entry.max_tool_iterations == Some(0) {
+                problems.push(format!(
+                    "agents.{name}.max_tool_iterations must be greater than 0"
+                ));
+            }
+        }
         match self.memory.backend.as_str() {
             "sqlite" | "none" | "" => {}
             other => problems.push(format!(
@@ -1890,6 +1897,12 @@ pub struct AgentEntryConfig {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
 
+    /// Per-persona cap on tool-loop iterations. `None` inherits the global
+    /// `[agent].max_tool_iterations` (default 25); `Some(n)` overrides it for
+    /// this persona only. Must be greater than 0 when set.
+    #[serde(default)]
+    pub max_tool_iterations: Option<usize>,
+
     /// Optional short avatar label for UI clients, typically an emoji or one
     /// to two display characters. Runtime resolution ignores this field.
     #[serde(default)]
@@ -1921,6 +1934,7 @@ impl AgentEntryConfig {
             || self.model.is_some()
             || self.thinking_enabled.is_some()
             || self.reasoning_effort.is_some()
+            || self.max_tool_iterations.is_some()
             || self.vision.is_some()
             || self.avatar.is_some()
             || self.color.is_some()
@@ -2088,6 +2102,22 @@ mod validate_and_proxy_tests {
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("max_tool_iterations"), "{err}");
         assert!(err.contains("vector_weight"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_zero_persona_iterations_and_entry_defaults_to_inherit() {
+        let entry: AgentEntryConfig = toml::from_str("").expect("empty entry");
+        assert_eq!(entry.max_tool_iterations, None);
+        let mut config = Config::default();
+        config.agents.insert(
+            "worker".into(),
+            AgentEntryConfig {
+                max_tool_iterations: Some(0),
+                ..Default::default()
+            },
+        );
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("agents.worker.max_tool_iterations"), "{err}");
     }
 
     #[test]
