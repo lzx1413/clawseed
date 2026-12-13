@@ -71,7 +71,7 @@ HTML 提取会移除脚本、样式、导航、页脚、侧栏、表单和隐藏
 | `BackgroundRunTool` | `background_run` | 选择 host/Linux 后端启动命令，立即返回作业 ID |
 | `LinuxExecTool` | `linux_exec` | `shell` 的 Linux 兼容入口，新调用使用 `shell` + `backend=linux` |
 | `RuntimeStatusTool` | `runtime_status` | 检查 Linux 运行时是否就绪，及其活动 manifest 列出的内置工具与版本（如 Python、Node.js、Git） |
-| `PluginCreateTool` | `plugin_create` | 生成 Python 或 Node.js CETP 插件脚手架 |
+| `PluginCreateTool` | `plugin_create` | 生成 Python 或 Node.js CETP 插件脚手架，热重载并准入当前分身 |
 | `PluginListTool` | `plugin_list` | 列出插件 manifest、校验状态和加载策略 |
 | `PluginValidateTool` | `plugin_validate` | 校验插件 manifest、入口和 CETP 握手 |
 | `BackgroundStatusTool` | `background_status` | 查询作业状态、退出码和有界 stdout/stderr |

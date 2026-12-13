@@ -227,6 +227,12 @@ pub(crate) async fn run_gateway_chat_with_tools(
             None => (config, _state.mem.clone()),
         };
 
+        // Bind the bundle before the await: temporary lock guards in the call
+        // arguments would otherwise live across the await and break Send.
+        let shared_tools = clawseed_agent::agent::SharedToolBundle {
+            tools: _state.shared_builtin_tools.read().clone(),
+            sources: _state.shared_tool_sources.read().clone(),
+        };
         let mut agent =
             clawseed_agent::agent::Agent::from_config_with_shared_components_and_sources(
                 &config,
@@ -235,10 +241,7 @@ pub(crate) async fn run_gateway_chat_with_tools(
                 _state.observer.clone(),
                 _state.model.clone(),
                 _state.temperature,
-                clawseed_agent::agent::SharedToolBundle {
-                    tools: _state.shared_builtin_tools.clone(),
-                    sources: (*_state.shared_tool_sources).clone(),
-                },
+                shared_tools,
             )
             .await?;
         if let Some(sid) = session_id {
@@ -798,8 +801,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -864,8 +871,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer,
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -1117,8 +1128,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -1199,8 +1214,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -1289,8 +1308,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -1354,8 +1377,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,
@@ -1424,8 +1451,12 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
-            shared_builtin_tools: Arc::new([]),
-            shared_tool_sources: Arc::new(std::collections::HashMap::new()),
+            shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+            shared_tool_sources: Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
             skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
             cost_tracker: None,

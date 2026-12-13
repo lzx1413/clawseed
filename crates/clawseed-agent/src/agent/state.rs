@@ -9,7 +9,7 @@ use crate::prompt::{PartitionedSystemPrompt, PromptContext, SystemPromptBuilder}
 use anyhow::Result;
 use clawseed_api::provider::{ChatMessage, ChatRequest, ConversationMessage};
 use clawseed_api::tool::Tool;
-use clawseed_api::tool_registry::ToolSource;
+use clawseed_api::tool_registry::{ToolRegistry, ToolSource};
 use clawseed_api::user_profile::{
     ProfileCategory, ProfileItem, ProfileSource, ProfileStatus, UserContext, UserProfileStore,
 };
@@ -787,6 +787,47 @@ impl Agent {
                 },
             );
         }
+    }
+
+    /// Replace plugin-sourced tools with the current shared bundle and refresh
+    /// admission filters. Built-in, MCP and Remote entries are untouched.
+    ///
+    /// The gateway calls this at turn boundaries after a plugin reload or a
+    /// persona admission change, so a live conversation picks up new tools
+    /// without reconnecting. Registries that are not `DefaultToolRegistry`
+    /// are left unchanged (same downcast contract as config hot-update).
+    pub fn refresh_plugin_tools(
+        &mut self,
+        tools: &[Arc<dyn Tool>],
+        sources: &HashMap<String, ToolSource>,
+        allowed_tools: Vec<String>,
+        denied_tools: Vec<String>,
+    ) {
+        let Some(reg) = self
+            .tool_registry
+            .as_any()
+            .downcast_ref::<crate::tool_registry::DefaultToolRegistry>()
+        else {
+            return;
+        };
+        let mut plugin_ids: Vec<String> = Vec::new();
+        for name in reg.all_tool_names() {
+            if let Some(entry) = reg.get_entry(&name)
+                && let ToolSource::Plugin { plugin_id } = entry.source
+                && !plugin_ids.contains(&plugin_id)
+            {
+                plugin_ids.push(plugin_id);
+            }
+        }
+        for plugin_id in plugin_ids {
+            reg.unregister_by_source(&ToolSource::Plugin { plugin_id });
+        }
+        for tool in tools {
+            if let Some(source @ ToolSource::Plugin { .. }) = sources.get(tool.name()) {
+                reg.register_arc(Arc::clone(tool), source.clone());
+            }
+        }
+        reg.update_filters(allowed_tools, denied_tools);
     }
 
     /// Return the final enriched content of the last user message in history.

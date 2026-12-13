@@ -61,6 +61,26 @@ const MAX_MAX_OUTPUT_BYTES: usize = 4 * 1_024 * 1_024;
 pub struct PluginToolRegistration {
     pub tool: Box<dyn Tool>,
     pub source: ToolSource,
+    /// Shared control handle for the plugin's resident session. All tools of
+    /// one plugin carry clones of the same handle.
+    pub session: PluginSessionHandle,
+}
+
+/// Opaque control handle for one plugin's resident session.
+///
+/// The host stops the session before swapping in reloaded code. Stopping
+/// waits for any in-flight call: the session lock serializes calls and
+/// shutdown, so a reload never kills a process mid-request.
+#[derive(Clone)]
+pub struct PluginSessionHandle(Arc<PluginClient>);
+
+impl PluginSessionHandle {
+    /// Stop the resident process, if running. The next tool call respawns it
+    /// from the current on-disk entrypoint.
+    pub async fn stop(&self) {
+        let mut guard = self.0.session.lock().await;
+        self.0.stop_session(&mut guard).await;
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1659,6 +1679,7 @@ pub async fn load_plugin_tools_with_mounts(
                     source: ToolSource::Plugin {
                         plugin_id: plugin_id.clone(),
                     },
+                    session: PluginSessionHandle(Arc::clone(&client)),
                 });
             }
         }
@@ -1717,6 +1738,14 @@ mod tests {
 
     fn runtime_configured() -> bool {
         std::env::var_os("CLAWSEED_PROOT_RUNTIME_DIR").is_some()
+    }
+
+    /// The host stores handles in shared state and stops sessions from async
+    /// tasks; the handle must be cheap to clone and safe to share.
+    #[test]
+    fn plugin_session_handle_is_clone_send_sync() {
+        fn assert_clone_send_sync<T: Clone + Send + Sync>() {}
+        assert_clone_send_sync::<PluginSessionHandle>();
     }
 
     const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";

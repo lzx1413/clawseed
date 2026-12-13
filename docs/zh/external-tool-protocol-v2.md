@@ -424,10 +424,16 @@ Android Consumer 会把这个封装转换为 WebSocket `tool_result` 的同名�
 与 `key`，action 必填 `id`、`label`、`command`、`destructive`。块数与条目限额见
 [媒体（media v2）](modules/media.md)。
 
-插件进程常驻：网关启动时创建一次，文件变更不会触发重载。编辑入口文件或修改
-`[plugins]` 后必须重启网关/应用；`plugin_validate` 只重读文件，不重载运行中的进程。
-启用还需要 `[plugins].enabled = true`（使用 `allowed` 列表时须列入该 id）与当前分身的
-工具准入。模型看到的工具名是 `<plugin_id>__<tool_name>`。
+插件进程常驻，但网关支持热重载：`plugin_create` 成功后自动重载，并把新插件的工具
+准入调用方分身；手工编辑入口文件后调用 `POST /api/plugins/reload` 重新发现并重载。
+重载会停止常驻会话、以新代码重启，已打开的对话在下一回合开始时刷新插件工具，无需
+重启网关/应用。该端点可选携带 `{"admit_to": ["分身名"]}`，把加载到的插件工具批量
+准入指定分身（未知分身返回 400）；缺省只重载、不改准入。`plugin_validate` 只重读
+文件，不重载运行中的进程，校验通过不代表新代码已在运行。加载受
+`[plugins].allowed`/`denied` 与 `max_loaded` 约束；分身工具准入仍然必需（空白名单
+视为显式选择加入，准入后恰好包含新工具名）。修改 `[plugins]` 配置
+（`PATCH /api/plugins/config`）与删除插件仍返回 `reload_required: true`，需再执行
+一次重载。模型看到的工具名是 `<plugin_id>__<tool_name>`。
 
 媒体插件必须在 manifest 显式声明 `media_contract: 2`；`root` 默认 `out`（本次调用的
 `/out/<call_id>` 产出目录），`path` / `data_base64` / `url` 恰选其一。旧的 `assets`

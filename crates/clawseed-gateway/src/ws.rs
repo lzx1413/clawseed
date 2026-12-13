@@ -39,6 +39,7 @@
 
 use super::AppState;
 use super::session_backend::SessionBackend;
+use async_trait::async_trait;
 use axum::{
     extract::{
         Query, State, WebSocketUpgrade,
@@ -246,6 +247,85 @@ pub async fn handle_ws_chat(
 /// Gateway session key prefix to avoid collisions with channel sessions.
 const GW_SESSION_PREFIX: &str = "gw_";
 
+/// In-conversation plugin hot reload bound to one connection's persona.
+///
+/// `plugin_create` calls this after scaffolding a plugin: the gateway reloads
+/// all plugins and admits only the new plugin's tools to this persona, so the
+/// next turn can use them without a restart or a client-side action.
+struct PersonaPluginReloadHook {
+    state: AppState,
+    persona: String,
+}
+
+#[async_trait]
+impl clawseed_api::plugin_reload::PluginReloadHook for PersonaPluginReloadHook {
+    async fn reload_and_admit(
+        &self,
+        plugin_id: &str,
+    ) -> anyhow::Result<clawseed_api::plugin_reload::PluginReloadOutcome> {
+        let report = crate::api::reload_plugins(
+            &self.state,
+            std::slice::from_ref(&self.persona),
+            Some(plugin_id),
+            true,
+        )
+        .await
+        .map_err(|(_, body)| {
+            anyhow::anyhow!(
+                "{}",
+                body.0["error"].as_str().unwrap_or("plugin reload failed")
+            )
+        })?;
+        let admitted_tools = report
+            .admitted
+            .get(&self.persona)
+            .cloned()
+            .unwrap_or_default();
+        let persona = if admitted_tools.is_empty() {
+            None
+        } else {
+            Some(self.persona.clone())
+        };
+        Ok(clawseed_api::plugin_reload::PluginReloadOutcome {
+            registered_tools: report.registered_tools,
+            admitted_tools,
+            persona,
+        })
+    }
+}
+
+/// Refresh a live connection's plugin tools and admission filters when the
+/// gateway signals a reload or persona admission change (epoch bump).
+///
+/// Runs at turn boundaries only, so an in-flight turn keeps a stable tool
+/// list. The epoch is read before the bundle: the bundle is then at least as
+/// new as the recorded epoch, and a concurrent reload bumps again.
+fn refresh_tools_if_stale(
+    state: &AppState,
+    agent: &mut clawseed_agent::agent::Agent,
+    persona: Option<&str>,
+    seen_epoch: &mut u64,
+) {
+    let current = state.tools_epoch.load(std::sync::atomic::Ordering::Acquire);
+    if current == *seen_epoch {
+        return;
+    }
+    let config = state.config.lock().clone();
+    let agent_config =
+        clawseed_agent::persona::resolve_persona(&config, persona, state.mem.clone())
+            .map(|overrides| overrides.config)
+            .unwrap_or(config);
+    let tools = state.shared_builtin_tools.read().clone();
+    let sources = state.shared_tool_sources.read().clone();
+    agent.refresh_plugin_tools(
+        &tools,
+        &sources,
+        agent_config.agent.allowed_tools.clone(),
+        agent_config.agent.denied_tools.clone(),
+    );
+    *seen_epoch = current;
+}
+
 async fn handle_socket(
     socket: WebSocket,
     state: AppState,
@@ -403,6 +483,12 @@ async fn handle_socket(
     };
     let image_support = agent_provider.image_attachment_support(&agent_model);
 
+    // Bind the bundle before the await: temporary lock guards in the call
+    // arguments would otherwise live across the await and break Send.
+    let shared_tools = clawseed_agent::agent::SharedToolBundle {
+        tools: state.shared_builtin_tools.read().clone(),
+        sources: state.shared_tool_sources.read().clone(),
+    };
     let mut agent =
         match clawseed_agent::agent::Agent::from_config_with_shared_components_and_sources(
             &agent_config,
@@ -411,10 +497,7 @@ async fn handle_socket(
             state.observer.clone(),
             agent_model,
             agent_temperature,
-            clawseed_agent::agent::SharedToolBundle {
-                tools: state.shared_builtin_tools.clone(),
-                sources: (*state.shared_tool_sources).clone(),
-            },
+            shared_tools,
         )
         .await
         {
@@ -462,6 +545,15 @@ async fn handle_socket(
             ),
         ));
     }
+    // Plugin hot reload: plugin_create loads and admits new plugins for this
+    // connection's persona without a gateway restart.
+    agent.set_plugin_reload_hook(std::sync::Arc::new(PersonaPluginReloadHook {
+        state: state.clone(),
+        persona: effective_persona
+            .clone()
+            .unwrap_or_else(|| "default".to_string()),
+    }));
+    let mut tools_epoch = state.tools_epoch.load(std::sync::atomic::Ordering::Acquire);
 
     // ── Remote tool registry for Android integration PoC (Phase 2) ────────────────
     // Creates an mpsc channel for RemoteTool to send execution requests.
@@ -914,6 +1006,14 @@ async fn handle_socket(
                         backend.remove_last_assistant_turn(&session_key);
                     }
 
+                    // Pick up plugin reloads / persona admission changes
+                    refresh_tools_if_stale(
+                        &state,
+                        &mut agent,
+                        effective_persona.as_deref(),
+                        &mut tools_epoch,
+                    );
+
                     // Inject remote tools
                     {
                         let handle = remote_registry_handle.read().await;
@@ -994,6 +1094,14 @@ async fn handle_socket(
                     let _ = sender.send(Message::Text(err.to_string().into())).await;
                     continue;
                 }
+
+                // Pick up plugin reloads / persona admission changes
+                refresh_tools_if_stale(
+                    &state,
+                    &mut agent,
+                    effective_persona.as_deref(),
+                    &mut tools_epoch,
+                );
 
                 // Inject remote tools into agent before processing (Phase 2)
                 {

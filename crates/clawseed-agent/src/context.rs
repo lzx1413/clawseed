@@ -15,6 +15,7 @@ pub struct AgentToolContext {
     turn_id: Option<String>,
     tool_call_id: Option<String>,
     media_admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
+    plugin_reload_hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
 }
 
 impl AgentToolContext {
@@ -32,6 +33,15 @@ impl AgentToolContext {
         admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
     ) -> Self {
         self.media_admitter = admitter;
+        self
+    }
+
+    /// Bind the session's plugin hot reload for this tool run.
+    pub fn with_plugin_reload_hook(
+        mut self,
+        hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
+    ) -> Self {
+        self.plugin_reload_hook = hook;
         self
     }
 
@@ -71,6 +81,7 @@ impl AgentToolContext {
             turn_id,
             tool_call_id,
             media_admitter: None,
+            plugin_reload_hook: None,
         }
     }
 }
@@ -118,6 +129,12 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
 
     fn media_admitter(&self) -> Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>> {
         self.media_admitter.clone()
+    }
+
+    fn plugin_reload_hook(
+        &self,
+    ) -> Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>> {
+        self.plugin_reload_hook.clone()
     }
 }
 

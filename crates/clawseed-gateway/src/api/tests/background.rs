@@ -14,7 +14,7 @@ async fn background_summary_requires_auth_and_reports_the_dispatch_manager() {
     let job = manager
         .start("sleep 30".into(), workspace.path().into())
         .unwrap();
-    state.shared_builtin_tools =
+    *state.shared_builtin_tools.write() =
         vec![
             Arc::new(clawseed_tools::background::BackgroundStatusTool::new(
                 manager.clone(),

@@ -40,7 +40,7 @@
 
 The primary communication channel, supporting the following message types:
 
-Each WebSocket connection creates its own Agent via `Agent::from_config_with_shared_components_and_sources()`, reusing the shared provider, memory, observer, model, temperature, and BuiltIn tool instances from `AppState` while preserving each tool's source metadata (`SharedToolBundle`). Per-connection components (hooks, dispatcher, skill index) are still created fresh; BuiltIn tools reuse shared `Arc<dyn Tool>` instances registered via `register_all_arc()`. See [Architecture Overview](../architecture.md) for the runtime init chain.
+Each WebSocket connection creates its own Agent via `Agent::from_config_with_shared_components_and_sources()`, reusing the shared provider, memory, observer, model, temperature, and BuiltIn tool instances from `AppState` while preserving each tool's source metadata (`SharedToolBundle`). Per-connection components (hooks, dispatcher, skill index) are still created fresh; BuiltIn tools reuse shared `Arc<dyn Tool>` instances registered via `register_all_arc()`. Plugin hot reload (`POST /api/plugins/reload` or the `plugin_create` hook) rebuilds the shared bundle and bumps `tools_epoch`; established connections refresh plugin tools at their next turn boundary (`refresh_plugin_tools`), leaving BuiltIn/MCP/Remote tools untouched. See [Architecture Overview](../architecture.md) for the runtime init chain.
 
 **Client → Server**:
 - `{"type": "message", "content": "..."}` — Send a chat message
@@ -85,6 +85,7 @@ request/response shapes, or authentication behavior.
 - `GET /api/tools` — List registered tools (via `tool_registry.tool_specs()`)
 - `GET /api/cli-tools` — List available CLI tools
 - `POST /api/skills/reload` — Re-read skill index from disk without restarting (returns `{ ok, skills_count }`)
+- `POST /api/plugins/reload` — Hot-reload plugins: stop resident sessions, rebuild the plugin tool registry; live conversations refresh at their next turn. Optional body `{"admit_to":["persona"]}` admits loaded tools (unknown persona returns 400). Returns `{ status, loaded_plugins, registered_tools, admitted, stopped_sessions }`
 
 #### Sessions
 - `GET /api/sessions` — List all sessions

@@ -22,6 +22,7 @@ pub mod knowledge;
 pub mod media;
 pub mod memory_traits;
 pub mod message;
+pub mod plugin_reload;
 pub mod provider;
 pub mod schema;
 pub mod tool;

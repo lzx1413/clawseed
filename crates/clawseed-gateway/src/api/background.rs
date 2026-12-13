@@ -14,11 +14,14 @@ pub async fn handle_api_background_jobs(
     if let Err(error) = require_auth(&state, &headers) {
         return error.into_response();
     }
-    let Some(tool) = state
+    // Clone the Arc out so no lock guard is held across the await below.
+    let tool = state
         .shared_builtin_tools
+        .read()
         .iter()
         .find(|tool| tool.name() == "background_status")
-    else {
+        .cloned();
+    let Some(tool) = tool else {
         return Json(serde_json::json!({"active_count":0,"jobs":[]})).into_response();
     };
     struct Context(std::path::PathBuf);

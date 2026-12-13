@@ -117,6 +117,10 @@ pub fn resolve_gateway_timeout_secs(config: &Config) -> u64 {
 pub use ratelimit::GatewayRateLimiter;
 pub use ratelimit::IdempotencyStore;
 
+/// Lock-protected shared tool slice. A plugin reload swaps the inner `Arc`
+/// wholesale so new connections see the fresh bundle.
+pub type SharedTools = Arc<parking_lot::RwLock<Arc<[Arc<dyn clawseed_api::tool::Tool>]>>>;
+
 /// Shared state for all axum handlers
 #[derive(Clone)]
 pub struct AppState {
@@ -140,10 +144,23 @@ pub struct AppState {
     /// Registered tool registry (for web dashboard tools page)
     pub tool_registry: Arc<dyn clawseed_api::tool_registry::ToolRegistry>,
     /// Shared built-in and plugin tool instances reused across connections.
-    pub shared_builtin_tools: Arc<[Arc<dyn clawseed_api::tool::Tool>]>,
+    /// RwLock so a plugin reload can swap the bundle for new connections.
+    pub shared_builtin_tools: SharedTools,
     /// Source metadata for shared tools, keyed by tool name.
-    pub shared_tool_sources:
-        std::sync::Arc<std::collections::HashMap<String, clawseed_api::tool_registry::ToolSource>>,
+    pub shared_tool_sources: Arc<
+        parking_lot::RwLock<
+            std::collections::HashMap<String, clawseed_api::tool_registry::ToolSource>,
+        >,
+    >,
+    /// Resident plugin session handles keyed by plugin id (hot reload).
+    pub plugin_sessions: Arc<
+        parking_lot::RwLock<
+            std::collections::HashMap<String, clawseed_tools::plugins::PluginSessionHandle>,
+        >,
+    >,
+    /// Bumped whenever plugin tools or persona admission change, so live
+    /// connections refresh their per-agent registries at the next turn.
+    pub tools_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// Skill index entries for the /api/skills endpoint (all entries, including excluded)
     pub skill_index: Arc<parking_lot::RwLock<Vec<clawseed_agent::skills::SkillIndexEntry>>>,
     /// Skill names excluded by config (mutable for hot-update)
@@ -507,10 +524,7 @@ pub async fn run_gateway(
         Arc::new(parking_lot::Mutex::new(registry))
     };
 
-    let plugin_tools: Vec<(
-        Arc<dyn clawseed_api::tool::Tool>,
-        clawseed_api::tool_registry::ToolSource,
-    )> = {
+    let plugin_registrations = {
         let (_, _, plugin_mounts) = clawseed_config::workspace::filesystem_policy(&config);
         clawseed_tools::plugins::load_plugin_tools_with_mounts(
             &config.workspace_dir,
@@ -518,15 +532,21 @@ pub async fn run_gateway(
             &plugin_mounts,
         )
         .await
-        .into_iter()
-        .map(|registration| {
-            (
-                Arc::from(registration.tool) as Arc<dyn clawseed_api::tool::Tool>,
-                registration.source,
-            )
-        })
-        .collect()
     };
+    let mut plugin_sessions = std::collections::HashMap::new();
+    let mut plugin_tools: Vec<(
+        Arc<dyn clawseed_api::tool::Tool>,
+        clawseed_api::tool_registry::ToolSource,
+    )> = Vec::new();
+    for registration in plugin_registrations {
+        if let clawseed_api::tool_registry::ToolSource::Plugin { plugin_id } = &registration.source
+        {
+            plugin_sessions
+                .entry(plugin_id.clone())
+                .or_insert_with(|| registration.session.clone());
+        }
+        plugin_tools.push((Arc::from(registration.tool), registration.source));
+    }
     let mut registered_plugin_tools = Vec::new();
     let shared_tool_registry: Arc<dyn clawseed_api::tool_registry::ToolRegistry> = {
         let reg = clawseed_agent::tool_registry::DefaultToolRegistry::with_filters(
@@ -551,14 +571,15 @@ pub async fn run_gateway(
         Arc::new(reg)
     };
     let mut agent_tools = builtin_tools.to_vec();
-    let shared_tool_sources = std::sync::Arc::new(
-        registered_plugin_tools
-            .iter()
-            .map(|(tool, source)| (tool.name().to_string(), source.clone()))
-            .collect::<std::collections::HashMap<_, _>>(),
-    );
+    let shared_tool_sources = registered_plugin_tools
+        .iter()
+        .map(|(tool, source)| (tool.name().to_string(), source.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
     agent_tools.extend(registered_plugin_tools.into_iter().map(|(tool, _)| tool));
     let shared_builtin_tools: Arc<[Arc<dyn clawseed_api::tool::Tool>]> = agent_tools.into();
+    let shared_builtin_tools = Arc::new(parking_lot::RwLock::new(shared_builtin_tools));
+    let shared_tool_sources = Arc::new(parking_lot::RwLock::new(shared_tool_sources));
+    let plugin_sessions = Arc::new(parking_lot::RwLock::new(plugin_sessions));
 
     // Cost tracker — process-global singleton so channels share the same instance
     let cost_tracker = Some(CostTracker::get_or_init_global(
@@ -753,6 +774,8 @@ pub async fn run_gateway(
         tool_registry: shared_tool_registry,
         shared_builtin_tools,
         shared_tool_sources,
+        plugin_sessions,
+        tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         skill_index,
         skills_excluded,
         cost_tracker,
@@ -861,6 +884,7 @@ pub async fn run_gateway(
         .route("/api/tools", get(api::handle_api_tools))
         .route("/api/plugins", get(api::handle_api_plugins))
         .route("/api/plugins/config", patch(api::handle_api_plugins_config))
+        .route("/api/plugins/reload", post(api::handle_api_plugins_reload))
         .route(
             "/api/plugins/{plugin_id}",
             delete(api::handle_api_plugin_delete),

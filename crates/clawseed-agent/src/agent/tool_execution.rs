@@ -54,6 +54,7 @@ impl Agent {
                 .unwrap_or_else(|| "default".into()),
         )
         .with_media_admitter(self.media_admitter.clone())
+        .with_plugin_reload_hook(self.plugin_reload_hook.clone())
     }
 
     async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {

@@ -670,6 +670,112 @@ fn add_remote_tools_no_duplicates_on_repeated_calls() {
     assert_eq!(agent.tool_registry.len(), 2);
 }
 
+#[test]
+fn refresh_plugin_tools_swaps_plugin_entries_and_refreshes_filters() {
+    use clawseed_api::tool_registry::ToolSource;
+
+    struct NamedMockTool {
+        name: String,
+    }
+    #[async_trait]
+    impl Tool for NamedMockTool {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn description(&self) -> &str {
+            "mock"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &dyn clawseed_api::tool_context::ToolContext,
+        ) -> Result<ToolResult> {
+            Ok(ToolResult {
+                media: Vec::new(),
+                success: true,
+                output: "ok".into(),
+                error: None,
+                presentation: None,
+            })
+        }
+    }
+
+    let observer: Arc<dyn Observer> = Arc::new(crate::observer::NoopObserver);
+    let mut agent = Agent::builder()
+        .provider(Box::new(MockProvider {
+            responses: Mutex::new(vec![]),
+        }))
+        .tools(vec![])
+        .memory(make_memory())
+        .observer(observer)
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .build()
+        .expect("agent builder should succeed");
+
+    let make_named = |n: &str| -> Box<dyn Tool> {
+        Box::new(NamedMockTool {
+            name: n.to_string(),
+        })
+    };
+    agent
+        .tool_registry
+        .register(make_named("builtin_x"), ToolSource::BuiltIn);
+    agent.tool_registry.register(
+        make_named("p__one"),
+        ToolSource::Plugin {
+            plugin_id: "p".into(),
+        },
+    );
+    agent.add_remote_tools(vec![make_named("remote_r")], "s1".to_string());
+
+    let new_plugin: Arc<dyn Tool> = Arc::new(NamedMockTool {
+        name: "p__two".into(),
+    });
+    let bundle = vec![Arc::clone(&new_plugin)];
+    let mut sources = std::collections::HashMap::new();
+    sources.insert(
+        "p__two".to_string(),
+        ToolSource::Plugin {
+            plugin_id: "p".into(),
+        },
+    );
+
+    agent.refresh_plugin_tools(
+        &bundle,
+        &sources,
+        vec!["builtin_x".into(), "p__two".into()],
+        vec![],
+    );
+
+    // Old plugin tool is gone; built-in and remote entries are untouched.
+    let mut names = agent.tool_registry.all_tool_names();
+    names.sort();
+    assert_eq!(names, vec!["builtin_x", "p__two", "remote_r"]);
+    assert_eq!(
+        agent.tool_registry.get_entry("remote_r").unwrap().source,
+        ToolSource::Remote {
+            session: "s1".into()
+        }
+    );
+    // Admission filters apply to the specs the model sees.
+    let specs: Vec<String> = agent
+        .tool_registry
+        .tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(specs, vec!["builtin_x", "p__two"]);
+
+    // A second refresh is idempotent; empty filters allow everything again.
+    agent.refresh_plugin_tools(&bundle, &sources, vec![], vec![]);
+    assert_eq!(agent.tool_registry.len(), 3);
+    assert_eq!(agent.tool_registry.tool_specs().len(), 3);
+}
+
 #[tokio::test]
 async fn skill_activation_updates_history_not_sentinel() {
     // Create a skill directory with manifest.toml + SKILL.md

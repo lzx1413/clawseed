@@ -76,4 +76,14 @@ pub trait ToolContext: Send + Sync {
     fn media_admitter(&self) -> Option<std::sync::Arc<dyn crate::media::MediaAdmitter>> {
         None
     }
+
+    /// Host-provided plugin hot reload, when the runtime manages plugins.
+    /// Tools use it after creating a plugin so the new code is loaded and
+    /// admitted without a gateway restart; `None` means reload is unavailable
+    /// and the tool should document the restart path instead.
+    fn plugin_reload_hook(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::plugin_reload::PluginReloadHook>> {
+        None
+    }
 }

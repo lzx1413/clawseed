@@ -450,12 +450,20 @@ string. `profile` items require `id` and `key`; actions require `id`, `label`, `
 and `destructive`. Block and item limits are listed in
 [Media (media v2)](modules/media.md).
 
-The plugin process is resident: the gateway starts it once and file changes do not
-reload it. Restart the gateway/app after editing the entrypoint or changing `[plugins]`;
-`plugin_validate` re-reads the files but does not reload the running process. Enabling
-also needs `[plugins].enabled = true` (with the id in `allowed` when that list is used)
-and tool admission for the active persona. The model sees the tool as
-`<plugin_id>__<tool_name>`.
+The plugin process is resident, but the gateway hot-reloads it: `plugin_create`
+reloads automatically on success and admits the new plugin's tools to the calling
+persona; after manual entrypoint edits, `POST /api/plugins/reload` re-discovers and
+reloads. A reload stops the resident session and starts the new code; live
+conversations refresh plugin tools at their next turn boundary, with no gateway/app
+restart. The endpoint optionally takes `{"admit_to": ["persona"]}` to admit loaded
+plugin tools to named personas (unknown personas return 400); omitted, it only
+reloads. `plugin_validate` re-reads the files but does not reload the running
+process, so a passing validation does not prove the new code is live. Loading
+respects `[plugins].allowed`/`denied` and `max_loaded`; persona tool admission is
+still required (an empty allowlist is an explicit opt-in that admission replaces
+with exactly the new tool names). `PATCH /api/plugins/config` and plugin deletion
+still return `reload_required: true` — run a reload afterwards. The model sees the
+tool as `<plugin_id>__<tool_name>`.
 
 Media plugins must explicitly declare `media_contract: 2` in the manifest. `root` defaults to
 `out` (this call's `/out/<call_id>` output directory), and exactly one of `path` /

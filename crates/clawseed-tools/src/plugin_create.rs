@@ -228,13 +228,42 @@ impl Tool for PluginCreateTool {
             readme(plugin_id, language, media_permission),
         )
         .await?;
+        let mut output = format!(
+            "Created {language} plugin at {}.\nFiles:\n- .clawseed/plugins/{plugin_id}/manifest.json\n- .clawseed/plugins/{plugin_id}/{entry_name}\n- .clawseed/plugins/{plugin_id}/README.md",
+            root.display()
+        );
+        // Hot reload: when the host manages plugins (the gateway), load the
+        // new code now and admit this plugin's tools to the calling persona,
+        // so the next turn can use them without a restart.
+        match ctx.plugin_reload_hook() {
+            Some(hook) => match hook.reload_and_admit(plugin_id).await {
+                Ok(outcome) => {
+                    let admission = match (&outcome.persona, outcome.admitted_tools.is_empty()) {
+                        (Some(persona), false) => format!(
+                            "admitted to persona {persona}: {}",
+                            outcome.admitted_tools.join(", ")
+                        ),
+                        _ => "no new tools admitted (persona entry missing or tools already admitted)".to_string(),
+                    };
+                    output.push_str(&format!(
+                        "\nLive reload: {} plugin tool(s) registered; {admission}. Tools are available from the next turn.",
+                        outcome.registered_tools.len()
+                    ));
+                }
+                Err(error) => {
+                    output.push_str(&format!(
+                        "\nLive reload failed: {error}. Restart the gateway/app to load the plugin."
+                    ));
+                }
+            },
+            None => output.push_str(
+                "\nRestart the gateway/app to load the plugin, then admit its tools to the active persona.",
+            ),
+        }
         Ok(ToolResult {
             media: Vec::new(),
             success: true,
-            output: format!(
-                "Created {language} plugin at {}.\nFiles:\n- .clawseed/plugins/{plugin_id}/manifest.json\n- .clawseed/plugins/{plugin_id}/{entry_name}\n- .clawseed/plugins/{plugin_id}/README.md\nEnable [plugins].enabled after review.",
-                root.display()
-            ),
+            output,
             error: None,
             presentation: None,
         })
@@ -429,13 +458,17 @@ fn readme(plugin_id: &str, language: &str, media: &str) -> String {
     );
     text.push_str(
         r##"
-The plugin process is resident: the gateway starts it once and does not reload it
-when files change. After editing the entrypoint or changing `[plugins]`, restart
-the gateway/app. `plugin_validate` re-reads the files but does not reload the
-running process, so a passing validation does not prove the live plugin already
-runs the new code. Enabling also needs `[plugins].enabled = true` (with the id in
-`[plugins].allowed` when that list is used) and tool admission for the active
-persona. The model sees the tool as `<plugin_id>__<tool_name>`.
+The plugin process is resident. Hosts with plugin management (the gateway)
+hot-reload it: `plugin_create` reloads automatically, and
+`POST /api/plugins/reload` re-discovers plugins after manual edits. A reload
+stops the resident process and starts the new code; live conversations pick up
+changed tools at their next turn. Without hot reload (plain CLI), restart the
+gateway/app after editing the entrypoint. `plugin_validate` re-reads the files
+but does not reload the running process, so a passing validation does not prove
+the live plugin already runs the new code. Loading respects
+`[plugins].allowed`/`denied` and `max_loaded`; tool admission for the active
+persona is still required (the gateway hook admits new tools to the calling
+persona automatically). The model sees the tool as `<plugin_id>__<tool_name>`.
 
 ## Presentation blocks
 
@@ -569,8 +602,10 @@ input.on('line', (line) => {{
 mod tests {
     use super::*;
     use crate::plugins::PluginManifest;
+    use clawseed_api::plugin_reload::{PluginReloadHook, PluginReloadOutcome};
     use clawseed_api::tool_context::ToolContext;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use tempfile::tempdir;
 
     struct TestContext(PathBuf);
@@ -579,6 +614,137 @@ mod tests {
         fn workspace_dir(&self) -> &Path {
             &self.0
         }
+    }
+
+    /// Context carrying a reload hook, mirroring the gateway's injection.
+    struct HookContext(PathBuf, Option<Arc<dyn PluginReloadHook>>);
+
+    impl ToolContext for HookContext {
+        fn workspace_dir(&self) -> &Path {
+            &self.0
+        }
+        fn plugin_reload_hook(&self) -> Option<Arc<dyn PluginReloadHook>> {
+            self.1.clone()
+        }
+    }
+
+    struct StubHook {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl PluginReloadHook for StubHook {
+        async fn reload_and_admit(&self, plugin_id: &str) -> Result<PluginReloadOutcome> {
+            if self.fail {
+                anyhow::bail!("runtime unavailable");
+            }
+            let tool = format!("{plugin_id}__hello");
+            Ok(PluginReloadOutcome {
+                registered_tools: vec![tool.clone()],
+                admitted_tools: vec![tool],
+                persona: Some("default".into()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn create_with_reload_hook_reports_live_admission() {
+        let workspace = tempdir().unwrap();
+        let context = HookContext(
+            workspace.path().to_path_buf(),
+            Some(Arc::new(StubHook { fail: false })),
+        );
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.hook",
+                    "language": "python",
+                    "description": "Hooked scaffold"
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert!(
+            result
+                .output
+                .contains("Live reload: 1 plugin tool(s) registered"),
+            "{}",
+            result.output
+        );
+        assert!(
+            result
+                .output
+                .contains("admitted to persona default: example.hook__hello"),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains("available from the next turn"),
+            "{}",
+            result.output
+        );
+    }
+
+    #[tokio::test]
+    async fn create_with_failing_hook_documents_restart_path() {
+        let workspace = tempdir().unwrap();
+        let context = HookContext(
+            workspace.path().to_path_buf(),
+            Some(Arc::new(StubHook { fail: true })),
+        );
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.hookfail",
+                    "language": "python",
+                    "description": "Hooked scaffold"
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert!(
+            result
+                .output
+                .contains("Live reload failed: runtime unavailable"),
+            "{}",
+            result.output
+        );
+        assert!(
+            result
+                .output
+                .contains("Restart the gateway/app to load the plugin"),
+            "{}",
+            result.output
+        );
+    }
+
+    #[tokio::test]
+    async fn create_without_hook_documents_restart_path() {
+        let workspace = tempdir().unwrap();
+        let result = PluginCreateTool::new()
+            .execute(
+                serde_json::json!({
+                    "plugin_id": "example.nohook",
+                    "language": "python",
+                    "description": "Plain scaffold"
+                }),
+                &TestContext(workspace.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert!(
+            result
+                .output
+                .contains("Restart the gateway/app to load the plugin"),
+            "{}",
+            result.output
+        );
+        assert!(!result.output.contains("Live reload"), "{}", result.output);
     }
 
     #[tokio::test]

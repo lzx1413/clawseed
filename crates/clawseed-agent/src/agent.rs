@@ -134,6 +134,7 @@ pub struct Agent {
     /// Session-bound media admission injected by the gateway, if persistence
     /// is available. Tools reach it through the ToolContext.
     media_admitter: Option<Arc<dyn clawseed_api::media::MediaAdmitter>>,
+    plugin_reload_hook: Option<Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
     user_profile_version: Option<u64>,
     user_profile_items: Vec<ProfileItem>,
     max_profile_prompt_items: usize,
@@ -583,6 +584,7 @@ impl AgentBuilder {
             active_turn_id: None,
             current_turn_attachments: Vec::new(),
             media_admitter: None,
+            plugin_reload_hook: None,
             user_profile_version: None,
             user_profile_items: Vec::new(),
             max_profile_prompt_items: self.max_profile_prompt_items.unwrap_or(20),
@@ -624,6 +626,16 @@ impl Agent {
     /// media admission is unavailable instead of exposing local paths.
     pub fn set_media_admitter(&mut self, admitter: Arc<dyn clawseed_api::media::MediaAdmitter>) {
         self.media_admitter = Some(admitter);
+    }
+
+    /// Bind session-scoped plugin hot reload for tools. The gateway injects it
+    /// so `plugin_create` can load and admit a new plugin without a restart;
+    /// without it tools document the restart path instead.
+    pub fn set_plugin_reload_hook(
+        &mut self,
+        hook: Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>,
+    ) {
+        self.plugin_reload_hook = Some(hook);
     }
 
     /// Effective working directory for file/shell tools.

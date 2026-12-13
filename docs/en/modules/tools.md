@@ -71,7 +71,7 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 | `BackgroundRunTool` | `background_run` | Start a host/Linux command and immediately return a job ID |
 | `LinuxExecTool` | `linux_exec` | Compatibility alias for `shell` with `backend=linux` |
 | `RuntimeStatusTool` | `runtime_status` | Check Linux runtime readiness and the bundled tools and versions listed by its active manifest (e.g. Python, Node.js, Git) |
-| `PluginCreateTool` | `plugin_create` | Scaffold Python or Node.js CETP plugins |
+| `PluginCreateTool` | `plugin_create` | Scaffold Python or Node.js CETP plugins, hot-reload and admit to the calling persona |
 | `PluginListTool` | `plugin_list` | List plugin manifests, validation status, and load policy |
 | `PluginValidateTool` | `plugin_validate` | Validate plugin manifests, entrypoints, and the CETP handshake |
 | `BackgroundStatusTool` | `background_status` | Read job state, exit code, and bounded stdout/stderr |

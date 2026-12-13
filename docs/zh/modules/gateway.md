@@ -40,7 +40,7 @@
 
 主要通信通道，支持以下消息类型：
 
-每个 WebSocket 连接通过 `Agent::from_config_with_shared_components_and_sources()` 创建独立的 Agent 实例，复用 `AppState` 中的共享 provider、memory、observer、model、temperature 和 BuiltIn 工具实例，并保留每个工具的来源元数据（`SharedToolBundle`）。每连接组件（hooks、dispatcher、skill index）仍独立创建；BuiltIn 工具通过 `register_all_arc()` 注册共享的 `Arc<dyn Tool>` 实例。运行时初始化链路详见[架构概览](../architecture.md)。
+每个 WebSocket 连接通过 `Agent::from_config_with_shared_components_and_sources()` 创建独立的 Agent 实例，复用 `AppState` 中的共享 provider、memory、observer、model、temperature 和 BuiltIn 工具实例，并保留每个工具的来源元数据（`SharedToolBundle`）。每连接组件（hooks、dispatcher、skill index）仍独立创建；BuiltIn 工具通过 `register_all_arc()` 注册共享的 `Arc<dyn Tool>` 实例。插件热重载（`POST /api/plugins/reload` 或 `plugin_create` 钩子）会重建共享工具包并递增 `tools_epoch`；已建立的连接在下一回合开始前按 epoch 刷新插件工具（`refresh_plugin_tools`），BuiltIn/MCP/Remote 工具不受影响。运行时初始化链路详见[架构概览](../architecture.md)。
 
 **客户端 → 服务器**：
 - `{"type": "message", "content": "..."}` — 发送聊天消息
@@ -82,6 +82,7 @@
 - `GET /api/tools` — 列出注册的工具（通过 `tool_registry.tool_specs()` 获取）
 - `GET /api/cli-tools` — 列出可用的 CLI 工具
 - `POST /api/skills/reload` — 从磁盘重新读取技能索引，无需重启（返回 `{ ok, skills_count }`）
+- `POST /api/plugins/reload` — 热重载插件：停止常驻会话、重建插件工具注册表，活对话下一回合刷新；可选 body `{"admit_to":["分身"]}` 批量准入（未知分身返回 400），返回 `{ status, loaded_plugins, registered_tools, admitted, stopped_sessions }`
 
 #### 会话
 - `GET /api/sessions` — 列出所有会话
