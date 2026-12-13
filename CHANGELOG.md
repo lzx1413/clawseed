@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.4.3 — 2026-12-13
+
+### Android
+
+- Each persona now owns a generated workspace under `<anchor>/personas/<slug-hash>`. Creating or discovering a persona creates and registers it; deleting the persona unregisters it while keeping its files. New conversations bind to it automatically, resumed conversations keep their stored binding, and the default persona continues to use the anchor.
+- The new-chat screen no longer shows a workspace picker; workspace choice is persona-owned.
+- Data export/import gains a Workspaces category that backs up persona workspace trees and custom workspaces registered inside the app workspace. Restore merges by default (replace optional), rejects paths that escape the workspace, skips symlinks, and re-registers custom workspaces afterwards. Workspaces outside the app workspace are reported and never read.
+- Media v2 replaces the legacy attachment surface with content-addressed storage, projection blocks, streamed uploads, and range reads; the old attachment SDK and UI are retired.
+- Settings now exposes storage-access controls for the multi-workspace runtime.
+- Persona settings own tool, skill, and plugin admission; plugin changes hot-reload into the calling persona, and `workspace=fetch` stages files for a single call. Per-persona tool-loop caps are configurable.
+- Persona avatars fill their touch target, and the drawer no longer shows a collapsed-group preview hint.
+
+### Runtime and tools
+
+- Added a persistent workspace registry with stable ids and session workspace binding; file tools resolve paths against the configured policy, pass external mounts through the tool context, and never follow the session directory for internal state.
+- Session deletion is tombstone-aware, and workspace columns migrate additively for existing databases.
+- Added x86_64 Linux runtime bundles and documented the runtime filesystem layout.
+- Tool and skill access is reported against the live catalog; task directories abandoned by killed processes are reclaimed.
+- Media path ancestors are opened with `O_PATH`, so plugin media admission works on Android.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,808 workspace tests pass.
+- Android app unit tests pass; the signed release APK is produced by the Android APK workflow.
+- Persona workspace binding, resume semantics, and a Workspaces export/import round trip with custom workspace re-registration were exercised on an Android emulator.
+
 ## 2.4.2 — 2026-12-10
 
 ### Android
