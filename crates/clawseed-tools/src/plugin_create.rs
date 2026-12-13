@@ -398,6 +398,46 @@ fn readme(plugin_id: &str, language: &str, media: &str) -> String {
     let mut text = format!(
         "# {plugin_id}\n\nCETP {language} plugin. Run `plugin_validate` after editing the entrypoint.\n"
     );
+    text.push_str(
+        r##"
+The plugin process is resident: the gateway starts it once and does not reload it
+when files change. After editing the entrypoint or changing `[plugins]`, restart
+the gateway/app. `plugin_validate` re-reads the files but does not reload the
+running process, so a passing validation does not prove the live plugin already
+runs the new code. Enabling also needs `[plugins].enabled = true` (with the id in
+`[plugins].allowed` when that list is used) and tool admission for the active
+persona. The model sees the tool as `<plugin_id>__<tool_name>`.
+
+## Presentation blocks
+
+`presentation` is optional and UI-only; only `output` reaches the model. Every
+block carries `type`, and field names are strict: a missing or misspelled field
+makes the host reject the whole result with `invalid plugin tool presentation`
+without naming the field.
+
+| `type` | Required fields | Optional fields |
+| --- | --- | --- |
+| `markdown` | `text` | none |
+| `link` | `title`, `url` (HTTPS) | `description`, `source`, `thumbnail` |
+| `search_results` | `query`, `items` | none |
+| `profile` | `title`, `summary`, `profile_version`, `requires_confirmation`, `items`, `actions` | `plan_id`, `operation_id` |
+| `media` | `kind`, `items` | `status`, `job_id`, `prompt`, `revised_prompt`, `error` |
+| `file` | `items` | none |
+
+`markdown` carries `text`, NOT `content`:
+
+```json
+{"type": "markdown", "text": "Done."}
+```
+
+`search_results` items require `title` and `url`; `id`, `description`, `source`
+and `thumbnail` are optional, and `thumbnail` is a media reference object rather
+than a URL string. `profile` items require `id` and `key`; actions require `id`,
+`label`, `command` and `destructive`. Limits: 20 blocks, 20 media items per
+block, 10 search results, 100 profile items, 16 KiB serialized. Legacy v1
+`image`/`audio`/`video` blocks are rejected.
+"##,
+    );
     if media == "none" {
         text.push_str(
             "\nThis plugin is text-only. To return images, audio, video or documents, set\n\
@@ -605,6 +645,9 @@ mod tests {
             "output_dir",
             "params.context.media",
             "/out/",
+            "resident",
+            "`text`",
+            "invalid plugin tool presentation",
         ] {
             assert!(readme.contains(token), "README missing {token}");
         }
@@ -661,6 +704,15 @@ mod tests {
         assert!(raw.contains("\"media\": \"none\""), "{raw}");
         let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
         assert!(readme.contains("text-only"), "{readme}");
+        // Block shapes and reload semantics apply to text-only plugins too.
+        for token in [
+            "resident",
+            "`text`",
+            "invalid plugin tool presentation",
+            "search_results",
+        ] {
+            assert!(readme.contains(token), "README missing {token}");
+        }
         let manifest: PluginManifest = serde_json::from_str(&raw).unwrap();
         manifest.validate(&root).unwrap();
     }

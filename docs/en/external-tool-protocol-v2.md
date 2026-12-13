@@ -425,6 +425,38 @@ The Android Consumer converts this envelope into the same-named fields in the We
 `media_key` in the presentation to an opaque `media_id` and backfills metadata from the store
 record. Every key referenced by the presentation must be declared in `media[]`.
 
+`presentation.blocks` is a tagged union keyed by `type`, and field names are strict. A
+missing or misspelled field makes the host reject the whole result with
+`invalid plugin tool presentation` without naming the field, so match this table:
+
+| `type` | Required fields | Optional fields |
+|---|---|---|
+| `markdown` | `text` | none |
+| `link` | `title`, `url` (HTTPS) | `description`, `source`, `thumbnail` |
+| `search_results` | `query`, `items` | none |
+| `profile` | `title`, `summary`, `profile_version`, `requires_confirmation`, `items`, `actions` | `plan_id`, `operation_id` |
+| `media` | `kind`, `items` | `status`, `job_id`, `prompt`, `revised_prompt`, `error` |
+| `file` | `items` | none |
+
+`markdown` carries **`text`**, not `content`:
+
+```json
+{"type": "markdown", "text": "Completed"}
+```
+
+`search_results` items require `title` and `url`; `id`, `description`, `source` and
+`thumbnail` are optional, and `thumbnail` is a media reference object rather than a URL
+string. `profile` items require `id` and `key`; actions require `id`, `label`, `command`
+and `destructive`. Block and item limits are listed in
+[Media (media v2)](modules/media.md).
+
+The plugin process is resident: the gateway starts it once and file changes do not
+reload it. Restart the gateway/app after editing the entrypoint or changing `[plugins]`;
+`plugin_validate` re-reads the files but does not reload the running process. Enabling
+also needs `[plugins].enabled = true` (with the id in `allowed` when that list is used)
+and tool admission for the active persona. The model sees the tool as
+`<plugin_id>__<tool_name>`.
+
 Media plugins must explicitly declare `media_contract: 2` in the manifest. `root` defaults to
 `out` (this call's `/out/<call_id>` output directory), and exactly one of `path` /
 `data_base64` / `url` is required. The former `assets` array, `content_base64` payloads and v1

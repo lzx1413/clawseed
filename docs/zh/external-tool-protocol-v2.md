@@ -400,6 +400,35 @@ Android Consumer 会把这个封装转换为 WebSocket `tool_result` 的同名�
 `media[]` 声明准入字节，再把展示块中的 `media_key` 改写为不透明 `media_id`，并从存储
 记录回填元数据。`presentation` 引用的 key 必须在 `media[]` 中声明。
 
+`presentation.blocks` 是按 `type` 区分的联合体，字段名严格。缺字段或拼错字段会让宿主
+拒绝整个结果，报 `invalid plugin tool presentation`，且不会指出是哪个字段，因此必须
+照下表写：
+
+| `type` | 必填字段 | 可选字段 |
+|---|---|---|
+| `markdown` | `text` | 无 |
+| `link` | `title`、`url`（HTTPS） | `description`、`source`、`thumbnail` |
+| `search_results` | `query`、`items` | 无 |
+| `profile` | `title`、`summary`、`profile_version`、`requires_confirmation`、`items`、`actions` | `plan_id`、`operation_id` |
+| `media` | `kind`、`items` | `status`、`job_id`、`prompt`、`revised_prompt`、`error` |
+| `file` | `items` | 无 |
+
+`markdown` 用 **`text`**，不是 `content`：
+
+```json
+{"type": "markdown", "text": "处理完成"}
+```
+
+`search_results` 的 item 必填 `title` 与 `url`，可选 `id`、`description`、`source`、
+`thumbnail`；`thumbnail` 是媒体引用对象而非 URL 字符串。`profile` 的 item 必填 `id`
+与 `key`，action 必填 `id`、`label`、`command`、`destructive`。块数与条目限额见
+[媒体（media v2）](modules/media.md)。
+
+插件进程常驻：网关启动时创建一次，文件变更不会触发重载。编辑入口文件或修改
+`[plugins]` 后必须重启网关/应用；`plugin_validate` 只重读文件，不重载运行中的进程。
+启用还需要 `[plugins].enabled = true`（使用 `allowed` 列表时须列入该 id）与当前分身的
+工具准入。模型看到的工具名是 `<plugin_id>__<tool_name>`。
+
 媒体插件必须在 manifest 显式声明 `media_contract: 2`；`root` 默认 `out`（本次调用的
 `/out/<call_id>` 产出目录），`path` / `data_base64` / `url` 恰选其一。旧的 `assets`
 数组、`content_base64` 载荷与 v1 内嵌媒体块已退役，出现即报
