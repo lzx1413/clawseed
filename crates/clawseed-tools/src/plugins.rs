@@ -1243,6 +1243,10 @@ pub async fn load_plugin_tools_with_mounts(
     config: &PluginsConfig,
     mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> Vec<PluginToolRegistration> {
+    // Sessions that died with the process (app update, force stop, crash) leave
+    // their task directory behind, including a full workspace snapshot. Reclaim
+    // them once per process, even when no plugin is installed any more.
+    crate::linux_exec::sweep_stale_task_dirs_once(None);
     // Installed plugins always load. Which persona may use them is decided
     // by per-persona tool admission, not by a global master switch.
     if config.max_loaded == 0 {

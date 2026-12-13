@@ -40,6 +40,7 @@ fn linux_plugin_limit() -> Arc<Semaphore> {
 pub(crate) struct LinuxPluginGuard {
     _permit: tokio::sync::OwnedSemaphorePermit,
     _lease: Option<usage::Lease>,
+    _session_lock: std::fs::File,
     _task_tmp: tempfile::TempDir,
     out_dir: PathBuf,
     workspace_mount: Option<PathBuf>,
@@ -136,9 +137,11 @@ pub(crate) async fn spawn_linux_plugin(
     let layout = RuntimeLayout::load(runtime_dir).map_err(anyhow::Error::msg)?;
     let task_dir = layout.root.join("tasks");
     std::fs::create_dir_all(&task_dir)?;
+    sweep_stale_task_dirs_once(store.clone());
     let task_tmp = tempfile::Builder::new()
         .prefix("clawseed-plugin-")
         .tempdir_in(&task_dir)?;
+    let session_lock = lock_task_dir(task_tmp.path())?;
     let proot_tmp = task_tmp.path().join("proot-tmp");
     std::fs::create_dir(&proot_tmp)?;
     // `/out` is always writable by the plugin, even with `workspace=none`, so
@@ -377,6 +380,7 @@ pub(crate) async fn spawn_linux_plugin(
         LinuxPluginGuard {
             _permit: permit,
             _lease: lease,
+            _session_lock: session_lock,
             _task_tmp: task_tmp,
             out_dir,
             workspace_mount: (permissions.workspace != "none").then_some(workspace_mount),
@@ -402,6 +406,140 @@ fn copy_workspace_snapshot(source: &Path, destination: &Path) -> anyhow::Result<
         }
     }
     Ok(())
+}
+
+/// Marker held by every live Linux task directory.
+const SESSION_LOCK_FILE: &str = ".session.lock";
+/// Task directories written by builds without a marker are only reclaimed once
+/// they have been untouched for this long, so a session still between
+/// `tempdir_in` and marker creation is never mistaken for an orphan.
+const LEGACY_STALE_GRACE: Duration = Duration::from_secs(300);
+const TASK_DIR_PREFIXES: [&str; 2] = ["clawseed-plugin-", "clawseed-linux-"];
+
+/// Hold an exclusive lock on the task directory marker for the session's whole
+/// lifetime. The kernel drops it when the process dies (app update, force stop,
+/// crash) - exactly when `TempDir::drop` cannot run and the directory, including
+/// a full workspace snapshot, would otherwise be left behind forever.
+///
+/// Uses BSD flock rather than the POSIX record locks in `usage`: record locks
+/// belong to the process, and closing any descriptor for that inode releases all
+/// of them, including other concurrent sessions' locks. flock belongs to the open
+/// file description, so a sweep can probe a directory without disturbing the
+/// session that owns it.
+#[cfg(unix)]
+fn lock_task_dir(task_tmp: &Path) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let path = task_tmp.join(SESSION_LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("could not create task marker {}", path.display()))?;
+    // SAFETY: the descriptor is live and flock only reads the operation flags.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
+        let error = std::io::Error::last_os_error();
+        anyhow::bail!(
+            "could not lock task directory {}: {error}",
+            task_tmp.display()
+        );
+    }
+    Ok(file)
+}
+
+/// Remove task directories whose owning session is gone. A directory is an
+/// orphan when its marker can be locked exclusively; a live session holds that
+/// lock and is skipped. Marker-less directories come from older builds and are
+/// reclaimed after `grace` without writes. Returns the number removed.
+#[cfg(unix)]
+fn sweep_stale_task_dirs_with_grace(task_dir: &Path, grace: Duration) -> usize {
+    use std::os::unix::io::AsRawFd;
+    let Ok(entries) = std::fs::read_dir(task_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !TASK_DIR_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let marker = path.join(SESSION_LOCK_FILE);
+        let marker_is_file = std::fs::symlink_metadata(&marker)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+        if marker_is_file {
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&marker)
+            else {
+                continue;
+            };
+            // SAFETY: the descriptor is live and flock only reads the operation flags.
+            let acquired =
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            drop(file);
+            if !acquired {
+                continue;
+            }
+        } else {
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            if modified.elapsed().map(|age| age < grace).unwrap_or(true) {
+                continue;
+            }
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {
+                removed += 1;
+                tracing::debug!(path = %path.display(), "removed abandoned Linux task directory");
+            }
+            Err(error) => {
+                tracing::debug!(path = %path.display(), "could not remove abandoned Linux task directory: {error}");
+            }
+        }
+    }
+    removed
+}
+
+/// Reclaim abandoned task directories under an explicit `tasks` root.
+#[cfg(unix)]
+pub fn sweep_stale_task_dirs(task_dir: &Path) -> usize {
+    sweep_stale_task_dirs_with_grace(task_dir, LEGACY_STALE_GRACE)
+}
+
+#[cfg(not(unix))]
+pub fn sweep_stale_task_dirs(_task_dir: &Path) -> usize {
+    0
+}
+
+/// Sweep at most once per process, before any new task directory is created.
+/// Covers gateway start-up (even with no plugin installed any more) and
+/// embedders that spawn a session without going through the plugin loader.
+pub(crate) fn sweep_stale_task_dirs_once(runtime_dir: Option<PathBuf>) {
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| {
+        let Ok(layout) = RuntimeLayout::load(runtime_dir) else {
+            return;
+        };
+        let removed = sweep_stale_task_dirs(&layout.root.join("tasks"));
+        if removed > 0 {
+            tracing::info!(removed, "reclaimed abandoned Linux task directories");
+        }
+    });
 }
 
 // FileChannel.lock() on Android uses POSIX record locks. Keep one descriptor
@@ -785,10 +923,12 @@ pub(crate) async fn run_linux_command(
     // The Android global temp directory is not writable by apps.
     let task_dir = layout.root.join("tasks");
     std::fs::create_dir_all(&task_dir)?;
+    sweep_stale_task_dirs_once(store.clone());
     let task_tmp = tempfile::Builder::new()
         .prefix("clawseed-linux-")
         .tempdir_in(&task_dir)
         .map_err(|error| anyhow::anyhow!("could not create task temp directory: {error}"))?;
+    let _session_lock = lock_task_dir(task_tmp.path())?;
     let proot_tmp = task_tmp.path().join("proot-tmp");
     // link2symlink backing files must survive individual commands.
     let proot_l2s = layout.rootfs.join("root/.l2s");
@@ -1179,5 +1319,77 @@ pub(crate) mod tests {
             crate::shell::CommandTermination::TimedOut
         );
         drop(permits);
+    }
+
+    #[test]
+    fn task_marker_lock_is_exclusive_across_descriptors() {
+        use std::os::unix::io::AsRawFd;
+        let task = tempfile::tempdir().unwrap();
+        let held = lock_task_dir(task.path()).unwrap();
+        assert!(task.path().join(SESSION_LOCK_FILE).is_file());
+        let second = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(task.path().join(SESSION_LOCK_FILE))
+            .unwrap();
+        // SAFETY: the descriptor is live and flock only reads the operation flags.
+        assert_eq!(-1, unsafe {
+            libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)
+        });
+        drop(held);
+        // SAFETY: the descriptor is live and flock only reads the operation flags.
+        assert_eq!(0, unsafe {
+            libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)
+        });
+    }
+
+    #[test]
+    fn sweep_reclaims_abandoned_dirs_and_spares_live_sessions() {
+        let tasks = tempfile::tempdir().unwrap();
+        let orphan = tasks.path().join("clawseed-plugin-orphan");
+        std::fs::create_dir_all(orphan.join("workspace/models")).unwrap();
+        std::fs::write(orphan.join("workspace/models/big.bin"), vec![0_u8; 32]).unwrap();
+        drop(lock_task_dir(&orphan).unwrap());
+        let live = tasks.path().join("clawseed-plugin-live");
+        std::fs::create_dir(&live).unwrap();
+        let _session = lock_task_dir(&live).unwrap();
+        assert_eq!(1, sweep_stale_task_dirs(tasks.path()));
+        assert!(!orphan.exists());
+        assert!(live.exists());
+    }
+
+    #[test]
+    fn sweep_keeps_markerless_dirs_until_the_grace_expires() {
+        let tasks = tempfile::tempdir().unwrap();
+        let legacy = tasks.path().join("clawseed-linux-legacy");
+        std::fs::create_dir(&legacy).unwrap();
+        assert_eq!(0, sweep_stale_task_dirs(tasks.path()));
+        assert!(legacy.exists());
+        assert_eq!(
+            1,
+            sweep_stale_task_dirs_with_grace(tasks.path(), Duration::ZERO)
+        );
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn sweep_ignores_unrelated_entries() {
+        let tasks = tempfile::tempdir().unwrap();
+        std::fs::write(tasks.path().join("clawseed-plugin-file"), b"x").unwrap();
+        let unrelated = tasks.path().join("other-task");
+        std::fs::create_dir(&unrelated).unwrap();
+        std::os::unix::fs::symlink(&unrelated, tasks.path().join("clawseed-plugin-link")).unwrap();
+        assert_eq!(
+            0,
+            sweep_stale_task_dirs_with_grace(tasks.path(), Duration::ZERO)
+        );
+        assert!(unrelated.exists());
+        assert!(tasks.path().join("clawseed-plugin-file").exists());
+        assert!(
+            std::fs::symlink_metadata(tasks.path().join("clawseed-plugin-link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }
