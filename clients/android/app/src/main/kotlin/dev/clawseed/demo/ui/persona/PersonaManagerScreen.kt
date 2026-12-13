@@ -190,6 +190,7 @@ fun PersonaManagerScreen(
 
                 else -> PersonaList(
                     personas = uiState.personas,
+                    tools = uiState.tools,
                     listState = personaListState,
                     defaultPersonaName = defaultPersonaName,
                     onStart = onStartChat,
@@ -226,6 +227,7 @@ fun PersonaManagerScreen(
 @Composable
 private fun PersonaList(
     personas: List<PersonaInfo>,
+    tools: List<ToolInfo>,
     listState: LazyListState,
     defaultPersonaName: String?,
     onStart: (String) -> Unit,
@@ -281,7 +283,7 @@ private fun PersonaList(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(personaDisplayName(persona.name), style = MaterialTheme.typography.titleMedium)
-                            Text(personaSummary(persona), style = MaterialTheme.typography.bodySmall,
+                            Text(personaSummary(persona, tools), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3,
                                 overflow = TextOverflow.Ellipsis)
                         }
@@ -379,7 +381,7 @@ private fun PersonaDetailView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            PersonaIdentityHeader(detail, effortText)
+            PersonaIdentityHeader(detail, effortText, tools)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -440,20 +442,22 @@ private fun PersonaDetailView(
                 )
             }
         }
+        val allowedTools = liveToolNames(detail.allowedTools, tools)
+        val deniedTools = liveToolNames(detail.deniedTools, tools)
         item {
             Text(stringResource(R.string.persona_tools_section), style = MaterialTheme.typography.titleMedium)
-            if (detail.allowedTools.isEmpty()) {
+            if (allowedTools.isEmpty()) {
                 Text(stringResource(R.string.persona_tools_none), style = MaterialTheme.typography.bodySmall)
             }
         }
-        groupToolNames(detail.allowedTools).forEach { (group, names) ->
+        groupToolNames(allowedTools).forEach { (group, names) ->
             item(key = "allowed:$group") {
                 ToolPermissionGroup(stringResource(group.labelRes), names, tools)
             }
         }
-        if (detail.deniedTools.isNotEmpty()) {
+        if (deniedTools.isNotEmpty()) {
             item(key = "denied") {
-                ToolPermissionGroup(stringResource(R.string.tools_blocked), detail.deniedTools, tools)
+                ToolPermissionGroup(stringResource(R.string.tools_blocked), deniedTools, tools)
             }
         }
         item {
@@ -491,7 +495,7 @@ private fun ToolPermissionGroup(title: String, names: List<String>, tools: List<
 }
 
 @Composable
-private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String) {
+private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String, tools: List<ToolInfo>) {
     PersonaCard(
         name = detail.name,
         colorOverride = detail.color,
@@ -520,7 +524,7 @@ private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    personaFeatureTags(detail, effortText).forEach { tag ->
+                    personaFeatureTags(detail, effortText, tools).forEach { tag ->
                         ClawSeedChoiceChip(
                             selected = false,
                             onClick = {},
@@ -538,7 +542,7 @@ private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String) {
 }
 
 @Composable
-private fun personaFeatureTags(detail: PersonaDetail, effortText: String): List<String> {
+private fun personaFeatureTags(detail: PersonaDetail, effortText: String, tools: List<ToolInfo>): List<String> {
     return buildList {
         addAll(personaTypeTags(detail))
         add(
@@ -560,8 +564,9 @@ private fun personaFeatureTags(detail: PersonaDetail, effortText: String): List<
                 stringResource(R.string.persona_feature_private_memory)
             }
         )
-        if (detail.allowedTools.isNotEmpty()) {
-            add(stringResource(R.string.persona_feature_tools_count, detail.allowedTools.size))
+        val allowedTools = liveToolNames(detail.allowedTools, tools)
+        if (allowedTools.isNotEmpty()) {
+            add(stringResource(R.string.persona_feature_tools_count, allowedTools.size))
         }
     }.distinct().take(6)
 }
@@ -808,7 +813,7 @@ private fun PersonaEditor(
                 title = stringResource(R.string.persona_tools_section),
                 subtitle = stringResource(
                     R.string.persona_tools_summary,
-                    draft.allowedTools.size,
+                    liveToolNames(draft.allowedTools, tools).size,
                     tools.size,
                 ),
                 expanded = toolsExpanded,
@@ -828,7 +833,7 @@ private fun PersonaEditor(
                 title = stringResource(R.string.persona_skills_section),
                 subtitle = stringResource(
                     R.string.persona_skills_summary,
-                    (skills.size - draft.deniedSkills.size).coerceAtLeast(0),
+                    skills.count { it.name !in draft.deniedSkills },
                     skills.size,
                 ),
                 expanded = skillsExpanded,
@@ -1008,25 +1013,29 @@ private fun PersonaSkillCard(
     }
 }
 
-fun personaSummary(persona: PersonaInfo): String {
+fun personaSummary(persona: PersonaInfo, tools: List<ToolInfo> = emptyList()): String {
     val parts = mutableListOf<String>()
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model $it") }
     persona.reasoningEffort?.let { parts.add("reasoning $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory")
-    if (persona.allowedTools.isNotEmpty()) parts.add("allowed ${persona.allowedTools.size} tools")
-    if (persona.deniedTools.isNotEmpty()) parts.add("blocked ${persona.deniedTools.size} tools")
+    val allowed = liveToolNames(persona.allowedTools, tools)
+    val denied = liveToolNames(persona.deniedTools, tools)
+    if (allowed.isNotEmpty()) parts.add("allowed ${allowed.size} tools")
+    if (denied.isNotEmpty()) parts.add("blocked ${denied.size} tools")
     return parts.ifEmpty { listOf("Persona") }.joinToString(" · ")
 }
 
-fun personaSummary(persona: dev.clawseed.sdk.core.model.PersonaDetail): String {
+fun personaSummary(persona: dev.clawseed.sdk.core.model.PersonaDetail, tools: List<ToolInfo> = emptyList()): String {
     val parts = mutableListOf<String>()
     if (persona.hasIdentity || persona.hasSystemPrompt) parts.add("Soul")
     persona.model?.takeIf { it.isNotBlank() }?.let { parts.add("model: $it") }
     persona.reasoningEffort?.let { parts.add("reasoning: $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory: ${persona.memoryNamespace}")
-    if (persona.allowedTools.isNotEmpty()) parts.add("allowed: ${persona.allowedTools.joinToString(", ")}")
-    if (persona.deniedTools.isNotEmpty()) parts.add("blocked: ${persona.deniedTools.joinToString(", ")}")
+    val allowed = liveToolNames(persona.allowedTools, tools)
+    val denied = liveToolNames(persona.deniedTools, tools)
+    if (allowed.isNotEmpty()) parts.add("allowed: ${allowed.joinToString(", ")}")
+    if (denied.isNotEmpty()) parts.add("blocked: ${denied.joinToString(", ")}")
     return parts.ifEmpty { listOf("Persona") }.joinToString("\n")
 }
 

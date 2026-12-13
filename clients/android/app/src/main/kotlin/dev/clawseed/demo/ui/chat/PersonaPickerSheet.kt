@@ -53,6 +53,7 @@ import dev.clawseed.demo.ui.persona.PersonaCard
 import dev.clawseed.demo.ui.persona.personaSummary
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.model.PersonaInfo
+import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.WorkspaceInfo
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -77,6 +78,10 @@ fun PersonaPickerSheet(
 ) {
     var loading by remember { mutableStateOf(true) }
     var personas by remember { mutableStateOf<List<PersonaInfo>>(emptyList()) }
+    // Personas store tool names; the live catalog is needed to report how many
+    // of them still exist. If the fetch fails the list stays empty and the
+    // summary falls back to the stored selection.
+    var tools by remember { mutableStateOf<List<ToolInfo>>(emptyList()) }
     var loadError by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
 
@@ -99,6 +104,8 @@ fun PersonaPickerSheet(
         ClawSeedAndroid.gatewayClient().personas()
             .onSuccess { personas = it.filter { info -> info.isPersona }; loading = false }
             .onFailure { loadError = true; loading = false }
+        ClawSeedAndroid.gatewayClient().tools()
+            .onSuccess { tools = it }
         ClawSeedAndroid.gatewayClient().workspaces()
             .onSuccess { list ->
                 workspaces = list
@@ -168,7 +175,7 @@ fun PersonaPickerSheet(
                 }
                 add(PickerEntry("default", defaultTarget, stringResource(R.string.persona_default), defaultSubtitle))
                 personas.filterNot { it.name == "default" }
-                    .forEach { add(PickerEntry(it.name, it.name, it.subtitle(), it.subtitle())) }
+                    .forEach { add(PickerEntry(it.name, it.name, it.subtitle(tools), it.subtitle(tools))) }
             }
 
             when {
@@ -275,6 +282,6 @@ fun PersonaPickerSheet(
 }
 
 /** One-line summary of a persona's overrides, for the picker subtitle. */
-private fun PersonaInfo.subtitle(): String {
-    return personaSummary(this)
+private fun PersonaInfo.subtitle(tools: List<ToolInfo>): String {
+    return personaSummary(this, tools)
 }
