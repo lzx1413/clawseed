@@ -98,6 +98,62 @@ manifest 必须显式声明 `"media_contract": 2`，并把 `permissions.media` �
   隐式解析 presentation 里的路径。
 - 插件不要返回宿主绝对路径，也不要自行生成 `media_id`。
 
+## 非媒体块的字段形状
+
+`presentation.blocks` 是按 `type` 区分的联合体，除 `type` 外的字段随块类型而变，
+字段名是严格的。缺字段或拼错字段会让宿主拒绝整个结果，而工具输出只显示
+`invalid plugin tool presentation`，不会指出具体哪个字段错了，因此必须照下面的形状写。
+
+| `type` | 必填字段 | 可选字段 |
+| --- | --- | --- |
+| `markdown` | `text` | 无 |
+| `link` | `title`、`url` | `description`、`source`、`thumbnail` |
+| `search_results` | `query`、`items` | 无 |
+| `profile` | `title`、`summary`、`profile_version`、`requires_confirmation`、`items`、`actions` | `plan_id`、`operation_id` |
+| `media` | `kind`、`items` | `status`、`job_id`、`prompt`、`revised_prompt`、`error` |
+| `file` | `items` | 无 |
+
+`markdown` 用的是 **`text`**，不是 `content`，也不是 `markdown`：
+
+```json
+{ "type": "markdown", "text": "已用 Sobel 算子生成边缘图。" }
+```
+
+`search_results` 的每个 item 必填 `title` 与 `url`，可选 `id`、`description`、
+`source`、`thumbnail`。`link.url` 必须 HTTPS；`thumbnail` 是媒体引用对象而不是
+URL 字符串，插件产出的媒体一律走 `media[]` 声明加 v2 `media` 块。`profile` 的
+item 必填 `id` 与 `key`，可选 `before`、`after`、`source`、`status`；action 必填
+`id`、`label`、`command`、`destructive`。
+
+上限：最多 20 个块、每块最多 20 个媒体 item、10 条搜索结果、100 个 profile item，
+序列化后的 presentation v2 不超过 16 KiB。被直接拒绝的只有旧版 v1
+`image`/`audio`/`video` 块，上表中的块都可用。
+
+文字与媒体同时返回时，放进同一个 presentation：
+
+```json
+{
+  "output": "已生成边缘图。",
+  "media": [
+    {
+      "key": "edges",
+      "kind": "image",
+      "root": "out",
+      "path": "edges.png",
+      "mime_type": "image/png",
+      "name": "edges.png"
+    }
+  ],
+  "presentation": {
+    "version": 2,
+    "blocks": [
+      { "type": "markdown", "text": "Sobel 边缘图，200x150。" },
+      { "type": "media", "kind": "image", "items": [{ "media_key": "edges" }] }
+    ]
+  }
+}
+```
+
 ## 远程工具（Android 桥接）
 
 远程工具先把产物上传到 Gateway：`POST /api/sessions/{id}/media` 得到 `media_id`，
@@ -130,4 +186,6 @@ manifest 必须显式声明 `"media_contract": 2`，并把 `permissions.media` �
 - 媒体块只包含与用户请求相关的内容，避免重复展示候选媒体。
 - 用户只要求一张图片时返回一个 `media` 块、一个 item；用户要求比较时再返回多个。
 - 已经有 `presentation` 时不要再次调用 `media_present`。
+- 块字段名必须严格匹配 schema，`markdown` 用 `text`；一个字段写错会让整个
+  presentation 被拒绝，而不是只丢掉那个块。
 - 图表、指标和多图切换使用 `visualize-dashboard` Skill。

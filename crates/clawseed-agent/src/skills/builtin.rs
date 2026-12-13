@@ -23,7 +23,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     },
     BuiltinSkill {
         name: "plugin-authoring",
-        version: "0.5.0",
+        version: "0.6.0",
         manifest: include_str!("builtin_plugin-authoring_manifest.toml"),
         skill_md: include_str!("builtin_plugin-authoring_SKILL.md"),
         legacy_hashes: &[
@@ -31,17 +31,19 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
             "65f442d23161ba8a1d63169c1f56510e55967cfc293c75adb7a610b06dcf9c5a",
             "79100be99121d0dfdd1484bc907bf1c1b5bf84b485a742c8f299a9bdeaa0c4f4",
             "502856a89a95bde7ccce05b38054a80295768c4857789369400f34fb8df4c883",
+            "3ffd5f7fb011a47a5936e9c65c114c30e592457a0ed22b5fb768a781504c9cc9",
         ],
     },
     BuiltinSkill {
         name: "media-presentation",
-        version: "0.6.0",
+        version: "0.7.0",
         manifest: include_str!("builtin_media-presentation_manifest.toml"),
         skill_md: include_str!("builtin_media-presentation_SKILL.md"),
         legacy_hashes: &[
             "80323bb48a8144f509b99d552c83700bf376a09f39b85301e617ab569c93d7ea",
             "69b38bb3be978cf6c8a82bcd63b9cbae818c2b287450ce860980fcb0c8e59744",
             "8c18128d00d6232d1aae9a5b87c0ccd70c0c9306df997df920ae550cd2ac5508",
+            "1197c2627e33396ae7a51a4610d3e932b12c31b34af913c25508ca4c3612cf59",
         ],
     },
 ];
