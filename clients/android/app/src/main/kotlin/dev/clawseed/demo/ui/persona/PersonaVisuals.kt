@@ -24,10 +24,13 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.clawseed.demo.ui.components.ClawSeedCard
 
@@ -133,6 +136,8 @@ fun PersonaDot(
     showInitial: Boolean = false,
     avatar: String? = null,
     color: String? = null,
+    initialFontSize: TextUnit = 12.sp,
+    backgroundAlpha: Float = 1f,
 ) {
     val accentColor = personaAccentColor(name, color)
     val contentColor = personaInitialColor(accentColor)
@@ -148,7 +153,11 @@ fun PersonaDot(
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(dotHighlight, accentColor, dotShadow))),
+            .background(Brush.linearGradient(listOf(
+                dotHighlight.copy(alpha = backgroundAlpha),
+                accentColor.copy(alpha = backgroundAlpha),
+                dotShadow.copy(alpha = backgroundAlpha),
+            ))),
         contentAlignment = Alignment.Center,
     ) {
         val label = avatar
@@ -159,6 +168,7 @@ fun PersonaDot(
             Text(
                 text = label.take(2),
                 style = MaterialTheme.typography.labelMedium,
+                fontSize = initialFontSize,
                 fontWeight = FontWeight.Bold,
                 color = contentColor,
                 textAlign = TextAlign.Center,
@@ -173,7 +183,7 @@ fun PersonaDot(
                 onError = { avatarLoaded = false },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha },
             )
         }
     }
