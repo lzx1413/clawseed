@@ -97,6 +97,16 @@ fn apply_extra_mounts(
     }
 }
 
+/// Whether a workspace permission exposes `/workspace` to the plugin.
+///
+/// `fetch` deliberately does not: the plugin gets no mount and no snapshot, only
+/// the individual files the host copies into its private input directory for one
+/// call. Copying the whole workspace (341MiB of models on a typical install) to
+/// enforce read-only is unnecessary when the plugin never sees the tree at all.
+fn mounts_workspace(permission: &str) -> bool {
+    matches!(permission, "read" | "write")
+}
+
 /// Spawn a long-lived Python or Node.js process inside the active PRoot runtime.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
@@ -201,7 +211,7 @@ pub(crate) async fn spawn_linux_plugin(
                 "/proc".to_string(),
             ]
         });
-    if permissions.workspace != "none" {
+    if mounts_workspace(permissions.workspace) {
         cmd.args(["-b"])
             .arg(format!("{}:/workspace", workspace_mount.display()));
     }
@@ -266,7 +276,7 @@ pub(crate) async fn spawn_linux_plugin(
         .env("CLAWSEED_PLUGIN_NETWORK", permissions.network)
         .env(
             "CLAWSEED_PLUGIN_WORKSPACE",
-            if permissions.workspace == "none" {
+            if !mounts_workspace(permissions.workspace) {
                 ""
             } else {
                 "/workspace"
@@ -303,7 +313,7 @@ pub(crate) async fn spawn_linux_plugin(
                 .args(["-b"])
                 .arg(format!("{}:/tmp", task_tmp.path().display()))
                 .args(["-b", "/dev", "-b", "/proc"]);
-            if permissions.workspace != "none" {
+            if mounts_workspace(permissions.workspace) {
                 fallback
                     .args(["-b"])
                     .arg(format!("{}:/workspace", workspace_mount.display()));
@@ -344,7 +354,7 @@ pub(crate) async fn spawn_linux_plugin(
                 .env("CLAWSEED_PLUGIN_NETWORK", permissions.network)
                 .env(
                     "CLAWSEED_PLUGIN_WORKSPACE",
-                    if permissions.workspace == "none" {
+                    if !mounts_workspace(permissions.workspace) {
                         ""
                     } else {
                         "/workspace"
@@ -383,7 +393,7 @@ pub(crate) async fn spawn_linux_plugin(
             _session_lock: session_lock,
             _task_tmp: task_tmp,
             out_dir,
-            workspace_mount: (permissions.workspace != "none").then_some(workspace_mount),
+            workspace_mount: (mounts_workspace(permissions.workspace)).then_some(workspace_mount),
         },
     ))
 }
@@ -1391,5 +1401,16 @@ pub(crate) mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn only_read_and_write_mount_the_workspace() {
+        assert!(mounts_workspace("read"));
+        assert!(mounts_workspace("write"));
+        // fetch stages individual files instead, and none gets nothing. Both
+        // must skip the snapshot, the mount and the CLAWSEED_WORKSPACE env.
+        assert!(!mounts_workspace("fetch"));
+        assert!(!mounts_workspace("none"));
+        assert!(!mounts_workspace(""));
     }
 }

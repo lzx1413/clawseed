@@ -10,6 +10,8 @@ ClawSeed 的动态工具也采用 CETP 语义：Linux Runtime 中的 Python/Node
 
 Linux Runtime 插件目录包含 manifest，声明入口、协议版本、运行时、工作区/网络权限和资源限制；Gateway/Agent 只注册通过校验且满足配置白名单的插件。插件以独立子进程运行，通过 CETP over stdio 返回工具规格和执行结果。
 
+`permissions.workspace` 有四种取值：`none` 不映射；`read` 把整棵 workspace 复制为临时快照并以 `/workspace` 提供，写入落在副本上并在进程结束后丢弃；`write` 直接挂载真实 workspace；`fetch` 不挂载 `/workspace` 也不做快照，由宿主在启动插件前，把 `permissions.workspace_paths` 白名单内、且被工具 JSON Schema 中 `x-clawseed-workspace-path: true` 标注的参数所请求的单个文件，复制进 `/plugin/.clawseed-input/<call_id>/workspace/`，并通过 `params.context.workspace_files` 告知插件。`fetch` 只复制常规文件，拒绝目录与任何符号链接分量，默认每次调用 64 MiB、20 个文件，单文件上限 32 MiB；越权或超配额在进程启动前失败。契约细节见[插件开发计划](../plugin-development-plan.md)。
+
 Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工具；这些工具由 SDK 发现后包装为 RemoteTool，和内置工具使用同一个 Agent 调度路径。CETP v1/v2 的 Android 传输规范见[外部工具协议](../external-tool-protocol.md)。
 
 启动失败、超时或进程退出会被记录为扩展故障，不应绕过 Rust 的 Hook、审批和工具策略。Android 默认使用 tawcroot，启动错误回退 PRoot；两者都是 Linux 用户态兼容层，不是强安全沙箱。

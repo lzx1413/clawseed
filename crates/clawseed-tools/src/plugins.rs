@@ -16,8 +16,9 @@ use clawseed_api::tool_registry::ToolSource;
 use clawseed_config::schema::PluginsConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -40,6 +41,17 @@ const MAX_URL_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_INPUT_MEDIA: usize = 32;
 const MAX_MATERIALIZED_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const INPUT_EXCERPT_CHARS: u64 = 2_000;
+/// Per-call ceilings for `workspace = "fetch"`. A single file still obeys
+/// MAX_MATERIALIZED_INPUT_BYTES; these bound the whole call.
+const DEFAULT_MAX_WORKSPACE_FETCH_BYTES: u64 = 64 * 1024 * 1024;
+const DEFAULT_MAX_WORKSPACE_FETCH_FILES: usize = 20;
+const MAX_WORKSPACE_FETCH_BYTES_CAP: u64 = 256 * 1024 * 1024;
+const MAX_WORKSPACE_FETCH_FILES_CAP: usize = 64;
+/// JSON Schema annotation marking a parameter as a workspace-relative path.
+/// Explicit annotation, never fuzzy token scanning: paths are not id-shaped and
+/// guessing would turn every string argument into a file request.
+const WORKSPACE_PATH_ANNOTATION: &str = "x-clawseed-workspace-path";
+const MAX_WORKSPACE_PATH_LEN: usize = 512;
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_048_576;
@@ -87,6 +99,10 @@ pub struct RuntimeConfig {
 pub struct PermissionsConfig {
     #[serde(default = "default_workspace_permission")]
     pub workspace: String,
+    /// Glob allowlist for `workspace = "fetch"`. Empty denies every fetch, so the
+    /// paths a plugin may read are granted at install time, not at call time.
+    #[serde(default)]
+    pub workspace_paths: Vec<String>,
     #[serde(default = "default_media_permission")]
     pub media: String,
     #[serde(default = "default_network_permission")]
@@ -111,6 +127,7 @@ impl Default for PermissionsConfig {
     fn default() -> Self {
         Self {
             workspace: default_workspace_permission(),
+            workspace_paths: Vec::new(),
             media: default_media_permission(),
             network: default_network_permission(),
             environment: Vec::new(),
@@ -128,6 +145,12 @@ pub struct LimitsConfig {
     pub max_concurrent_requests: usize,
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
+    /// Total workspace bytes one call may fetch.
+    #[serde(default = "default_max_workspace_fetch_bytes")]
+    pub max_workspace_fetch_bytes: u64,
+    /// How many workspace files one call may fetch.
+    #[serde(default = "default_max_workspace_fetch_files")]
+    pub max_workspace_fetch_files: usize,
 }
 
 fn default_startup_timeout_ms() -> u64 {
@@ -146,6 +169,14 @@ fn default_max_concurrent_requests() -> usize {
     1
 }
 
+fn default_max_workspace_fetch_bytes() -> u64 {
+    DEFAULT_MAX_WORKSPACE_FETCH_BYTES
+}
+
+fn default_max_workspace_fetch_files() -> usize {
+    DEFAULT_MAX_WORKSPACE_FETCH_FILES
+}
+
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
@@ -153,6 +184,8 @@ impl Default for LimitsConfig {
             request_timeout_ms: default_request_timeout_ms(),
             max_concurrent_requests: default_max_concurrent_requests(),
             max_output_bytes: default_max_output_bytes(),
+            max_workspace_fetch_bytes: default_max_workspace_fetch_bytes(),
+            max_workspace_fetch_files: default_max_workspace_fetch_files(),
         }
     }
 }
@@ -182,12 +215,18 @@ impl PluginManifest {
         }
         if !matches!(
             self.permissions.workspace.as_str(),
-            "none" | "read" | "write"
+            "none" | "read" | "write" | "fetch"
         ) {
             bail!(
                 "unsupported workspace permission: {}",
                 self.permissions.workspace
             );
+        }
+        if !self.permissions.workspace_paths.is_empty() && self.permissions.workspace != "fetch" {
+            bail!("permissions.workspace_paths requires workspace = fetch");
+        }
+        for pattern in &self.permissions.workspace_paths {
+            validate_workspace_glob(pattern)?;
         }
         if !matches!(self.permissions.network.as_str(), "deny" | "allow") {
             bail!(
@@ -224,6 +263,17 @@ impl PluginManifest {
         }
         if !(1024..=MAX_MAX_OUTPUT_BYTES).contains(&self.limits.max_output_bytes) {
             bail!("max_output_bytes must be between 1024 and {MAX_MAX_OUTPUT_BYTES}");
+        }
+        if !(1024..=MAX_WORKSPACE_FETCH_BYTES_CAP).contains(&self.limits.max_workspace_fetch_bytes)
+        {
+            bail!(
+                "max_workspace_fetch_bytes must be between 1024 and {MAX_WORKSPACE_FETCH_BYTES_CAP}"
+            );
+        }
+        if !(1..=MAX_WORKSPACE_FETCH_FILES_CAP).contains(&self.limits.max_workspace_fetch_files) {
+            bail!(
+                "max_workspace_fetch_files must be between 1 and {MAX_WORKSPACE_FETCH_FILES_CAP}"
+            );
         }
         let entry = Path::new(&self.entry);
         if entry.is_absolute()
@@ -443,14 +493,24 @@ impl PluginClient {
         let out_root = runtime.out_dir().to_path_buf();
         let workspace_mount = runtime.workspace_mount().map(Path::to_path_buf);
         let admitter = ctx.media_admitter();
-        // Both scoped directories are removed before the process lock is
-        // released: admission must finish first, and the next call must not be
-        // able to overwrite a same-named file this call already admitted.
+        // Every scoped directory (outputs, media inputs, fetched workspace
+        // files) is removed before the process lock is released: admission must
+        // finish first, and the next call must not be able to overwrite a
+        // same-named file this call already admitted.
         let out_dir = ScopedDir::create(out_root.join(&call_id))?;
         let inputs = materialize_media(&self.root, &call_id, ctx, admitter.as_deref(), &args)?;
+        let workspace_files = materialize_workspace_files(
+            &self.root,
+            &self.manifest,
+            &self.workspace,
+            &call_id,
+            &tool.spec,
+            &args,
+        )?;
         let context = json!({
             "output_dir": format!("/out/{call_id}"),
             "media": inputs.items,
+            "workspace_files": workspace_files.items,
         });
         let result = self
             .request_locked(
@@ -831,6 +891,265 @@ fn collect_argument_media_ids(value: &Value, ids: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Validate one `permissions.workspace_paths` glob when the plugin is loaded.
+fn validate_workspace_glob(pattern: &str) -> Result<()> {
+    if pattern.is_empty() || pattern.len() > MAX_WORKSPACE_PATH_LEN {
+        bail!("workspace_paths entries must be 1..={MAX_WORKSPACE_PATH_LEN} bytes");
+    }
+    if pattern.chars().any(char::is_control) {
+        bail!("workspace_paths entries must not contain control characters");
+    }
+    let relative = Path::new(pattern);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        bail!("workspace_paths entries must be relative without ..: {pattern}");
+    }
+    glob::Pattern::new(pattern)
+        .with_context(|| format!("invalid workspace_paths glob: {pattern}"))?;
+    Ok(())
+}
+
+/// Match a requested path against one allowlist glob.
+///
+/// `require_literal_separator` keeps `*` inside a single component, so `*.md`
+/// cannot reach `private/secret.md`; only `**` crosses directories.
+fn workspace_glob_matches(pattern: &str, relative: &str) -> bool {
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+    glob::Pattern::new(pattern)
+        .map(|compiled| compiled.matches_with(relative, options))
+        .unwrap_or(false)
+}
+
+fn push_workspace_path(out: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && !out.iter().any(|existing| existing == value) {
+        out.push(value.to_string());
+    }
+}
+
+/// Collect the workspace paths a call requests by walking the tool's JSON Schema
+/// and its arguments in parallel. Only parameters explicitly annotated with
+/// `x-clawseed-workspace-path` count, so an ordinary string argument can never
+/// become a file request.
+fn collect_workspace_paths(schema: &Value, args: &Value, out: &mut Vec<String>) {
+    let Value::Object(fields) = schema else {
+        return;
+    };
+    let annotated = fields
+        .get(WORKSPACE_PATH_ANNOTATION)
+        .and_then(Value::as_bool)
+        == Some(true);
+    match args {
+        Value::String(text) if annotated => push_workspace_path(out, text),
+        Value::Array(items) => {
+            if annotated {
+                for item in items {
+                    if let Value::String(text) = item {
+                        push_workspace_path(out, text);
+                    }
+                }
+            }
+            if let Some(item_schema) = fields.get("items") {
+                for item in items {
+                    collect_workspace_paths(item_schema, item, out);
+                }
+            }
+        }
+        Value::Object(map) => {
+            let Some(properties) = fields.get("properties").and_then(Value::as_object) else {
+                return;
+            };
+            for (key, field_schema) in properties {
+                if let Some(value) = map.get(key) {
+                    collect_workspace_paths(field_schema, value, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolve a workspace-relative path, rejecting every symlink component.
+///
+/// Containment alone is not enough: a link that stays inside the workspace would
+/// let a plugin read a file its allowlist never granted.
+fn resolve_workspace_file(workspace: &Path, relative: &Path) -> Result<PathBuf> {
+    let mut current = workspace.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|_| anyhow!("WORKSPACE_FETCH_NOT_FOUND: {}", relative.display()))?;
+        if metadata.file_type().is_symlink() {
+            bail!(
+                "WORKSPACE_FETCH_DENIED: symlinks are not fetchable: {}",
+                relative.display()
+            );
+        }
+    }
+    Ok(current)
+}
+
+/// Copy a file while hashing it, so the plugin can verify what it received.
+fn copy_and_hash(source: &Path, target: &Path) -> Result<(String, u64)> {
+    let mut reader = std::fs::File::open(source)
+        .with_context(|| format!("could not open {}", source.display()))?;
+    let mut sink = std::fs::File::create(target)
+        .with_context(|| format!("could not create {}", target.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0_u8; 128 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        sink.write_all(&buffer[..read])?;
+        total += read as u64;
+    }
+    sink.sync_all().ok();
+    Ok((hex::encode(hasher.finalize()), total))
+}
+
+/// Best-effort UTF-8 prefix of a fetched file, bounded so a large document is
+/// never read whole just to offer a preview.
+fn read_text_excerpt(path: &Path, max_chars: u64) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buffer = Vec::new();
+    file.take(max_chars * 4 + 4).read_to_end(&mut buffer).ok()?;
+    let end = match std::str::from_utf8(&buffer) {
+        Ok(_) => buffer.len(),
+        Err(error) => error.valid_up_to(),
+    };
+    if end == 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&buffer[..end]).ok()?;
+    Some(text.chars().take(max_chars as usize).collect())
+}
+
+/// Workspace files admitted for one call.
+struct MaterializedWorkspaceFiles {
+    _directory: Option<ScopedDir>,
+    items: Vec<Value>,
+}
+
+/// Copy the workspace files this call is allowed to read into its private input
+/// directory.
+///
+/// `fetch` mounts no `/workspace` and takes no snapshot: the plugin only ever sees
+/// these copies, so a write cannot reach the user's tree and the 341MiB of models
+/// a read snapshot would duplicate are never copied. The directory is the same
+/// per-call input directory the media inputs use; both owners drop it and the
+/// second removal is a no-op.
+fn materialize_workspace_files(
+    plugin_root: &Path,
+    manifest: &PluginManifest,
+    workspace: &Path,
+    call_id: &str,
+    spec: &ToolSpec,
+    args: &Value,
+) -> Result<MaterializedWorkspaceFiles> {
+    let empty = MaterializedWorkspaceFiles {
+        _directory: None,
+        items: Vec::new(),
+    };
+    if manifest.permissions.workspace != "fetch" {
+        return Ok(empty);
+    }
+    let mut requested = Vec::new();
+    collect_workspace_paths(&spec.parameters, args, &mut requested);
+    if requested.is_empty() {
+        return Ok(empty);
+    }
+    if requested.len() > manifest.limits.max_workspace_fetch_files {
+        bail!(
+            "WORKSPACE_FETCH_QUOTA: {} files requested, limit is {}",
+            requested.len(),
+            manifest.limits.max_workspace_fetch_files
+        );
+    }
+    let directory = ScopedDir::create(plugin_root.join(".clawseed-input").join(call_id))?;
+    let mut items = Vec::new();
+    let mut total = 0_u64;
+    for path in requested {
+        let relative = Path::new(&path);
+        if path.len() > MAX_WORKSPACE_PATH_LEN
+            || path.chars().any(char::is_control)
+            || relative.is_absolute()
+            || relative
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            bail!("WORKSPACE_FETCH_DENIED: path must be relative without ..: {path}");
+        }
+        if !manifest
+            .permissions
+            .workspace_paths
+            .iter()
+            .any(|pattern| workspace_glob_matches(pattern, &path))
+        {
+            bail!("WORKSPACE_FETCH_DENIED: {path} is not in permissions.workspace_paths");
+        }
+        let source = resolve_workspace_file(workspace, relative)?;
+        let metadata = std::fs::symlink_metadata(&source)
+            .map_err(|_| anyhow!("WORKSPACE_FETCH_NOT_FOUND: {path}"))?;
+        if !metadata.is_file() {
+            bail!("WORKSPACE_FETCH_NOT_FILE: only regular files are fetchable: {path}");
+        }
+        if metadata.len() > MAX_MATERIALIZED_INPUT_BYTES {
+            bail!("WORKSPACE_FETCH_TOO_LARGE: {path} exceeds {MAX_MATERIALIZED_INPUT_BYTES} bytes");
+        }
+        if total + metadata.len() > manifest.limits.max_workspace_fetch_bytes {
+            bail!(
+                "WORKSPACE_FETCH_QUOTA: call exceeds {} bytes",
+                manifest.limits.max_workspace_fetch_bytes
+            );
+        }
+        let target = directory.path().join("workspace").join(relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("could not create {}", parent.display()))?;
+        }
+        let (sha256, copied) = copy_and_hash(&source, &target)?;
+        if copied != metadata.len() {
+            bail!("WORKSPACE_FETCH_NOT_FOUND: {path} changed while being fetched");
+        }
+        total += copied;
+        let guest_relative = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut item = json!({
+            "path": path,
+            "guest_path": format!("/plugin/.clawseed-input/{call_id}/workspace/{guest_relative}"),
+            "name": relative
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file"),
+            "size_bytes": copied,
+            "sha256": sha256,
+        });
+        if let Some(excerpt) = read_text_excerpt(&target, INPUT_EXCERPT_CHARS) {
+            item["excerpt"] = json!(excerpt);
+        }
+        tracing::debug!(path = %path, bytes = copied, "fetched workspace file for plugin call");
+        items.push(item);
+    }
+    Ok(MaterializedWorkspaceFiles {
+        _directory: Some(directory),
+        items,
+    })
 }
 
 #[async_trait]
@@ -1575,6 +1894,7 @@ mod tests {
             media_contract: contract,
             permissions: PermissionsConfig {
                 workspace: workspace.into(),
+                workspace_paths: Vec::new(),
                 media: media.into(),
                 network: "deny".into(),
                 environment: Vec::new(),
@@ -2447,5 +2767,463 @@ input.on('line', (line) => {
         let registrations = load_plugin_tools(root.path(), &config).await;
         assert_eq!(registrations.len(), 1);
         assert_eq!(registrations[0].tool.name(), "example.node__echo");
+    }
+
+    // ---- workspace=fetch -------------------------------------------------
+
+    fn fetch_manifest(paths: &[&str]) -> PluginManifest {
+        let mut manifest = manifest_with("none", None, "fetch");
+        manifest.permissions.workspace_paths = paths.iter().map(|p| (*p).to_string()).collect();
+        manifest
+    }
+
+    fn annotated_path_schema() -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", WORKSPACE_PATH_ANNOTATION: true}
+            }
+        })
+    }
+
+    fn workspace_with(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        for (name, bytes) in files {
+            let path = dir.path().join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, bytes).unwrap();
+        }
+        dir
+    }
+
+    fn fetch_spec(parameters: Value) -> ToolSpec {
+        ToolSpec {
+            name: "fetch_tool".into(),
+            description: "Fetch a workspace file".into(),
+            parameters,
+        }
+    }
+
+    fn assert_fetch_code(result: Result<MaterializedWorkspaceFiles>, code: &str) {
+        match result {
+            Err(error) => assert!(
+                error.to_string().starts_with(code),
+                "expected {code}, got {error}"
+            ),
+            Ok(_) => panic!("expected the fetch to be refused with {code}"),
+        }
+    }
+
+    #[test]
+    fn workspace_glob_star_does_not_cross_directories() {
+        assert!(workspace_glob_matches("*.md", "README.md"));
+        // A single star must not reach into a subdirectory, otherwise a
+        // narrow grant silently becomes a recursive one.
+        assert!(!workspace_glob_matches("*.md", "private/secret.md"));
+        assert!(workspace_glob_matches("docs/**", "docs/a.md"));
+        assert!(workspace_glob_matches("docs/**", "docs/sub/deep/b.md"));
+        assert!(!workspace_glob_matches("docs/**", "docsx/a.md"));
+        assert!(workspace_glob_matches("src/**/*.rs", "src/a.rs"));
+        assert!(workspace_glob_matches("src/**/*.rs", "src/nested/b.rs"));
+        assert!(!workspace_glob_matches("*.MD", "README.md"));
+        assert!(!workspace_glob_matches("*.md", "README.md/"));
+    }
+
+    #[test]
+    fn workspace_glob_validation_rejects_escapes() {
+        for bad in ["", "/etc/passwd", "../outside", "a/../b", "./a", "a\nb"] {
+            assert!(
+                validate_workspace_glob(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        assert!(validate_workspace_glob("[").is_err(), "invalid glob syntax");
+        for good in ["*.md", "docs/**", "src/**/*.rs", "notes.txt"] {
+            assert!(
+                validate_workspace_glob(good).is_ok(),
+                "expected {good:?} to be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_paths_require_the_fetch_permission() {
+        let root = plugin_root();
+        let mut read = manifest_with("none", None, "read");
+        read.permissions.workspace_paths = vec!["*.md".into()];
+        assert!(read.validate(root.path()).is_err());
+
+        assert!(fetch_manifest(&["*.md"]).validate(root.path()).is_ok());
+        // fetch with no allowlist is legal; it simply never stages anything.
+        assert!(fetch_manifest(&[]).validate(root.path()).is_ok());
+        assert!(
+            fetch_manifest(&["../escape"])
+                .validate(root.path())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fetch_quotas_are_bounded() {
+        let root = plugin_root();
+        let mut manifest = fetch_manifest(&["*.md"]);
+        manifest.limits.max_workspace_fetch_bytes = 0;
+        assert!(manifest.validate(root.path()).is_err());
+        manifest.limits.max_workspace_fetch_bytes = MAX_WORKSPACE_FETCH_BYTES_CAP + 1;
+        assert!(manifest.validate(root.path()).is_err());
+        manifest.limits.max_workspace_fetch_bytes = DEFAULT_MAX_WORKSPACE_FETCH_BYTES;
+        manifest.limits.max_workspace_fetch_files = 0;
+        assert!(manifest.validate(root.path()).is_err());
+        manifest.limits.max_workspace_fetch_files = MAX_WORKSPACE_FETCH_FILES_CAP + 1;
+        assert!(manifest.validate(root.path()).is_err());
+        manifest.limits.max_workspace_fetch_files = DEFAULT_MAX_WORKSPACE_FETCH_FILES;
+        assert!(manifest.validate(root.path()).is_ok());
+    }
+
+    #[test]
+    fn collect_workspace_paths_follows_the_schema_not_the_tokens() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", WORKSPACE_PATH_ANNOTATION: true},
+                "unannotated": {"type": "string"},
+                "nested": {
+                    "type": "object",
+                    "properties": {
+                        "inner": {"type": "string", WORKSPACE_PATH_ANNOTATION: true}
+                    }
+                },
+                "many": {
+                    "type": "array",
+                    "items": {"type": "string", WORKSPACE_PATH_ANNOTATION: true}
+                }
+            }
+        });
+        let args = json!({
+            "path": "README.md",
+            "unannotated": "private/secret.md",
+            "nested": {"inner": "docs/a.md"},
+            "many": ["docs/b.md", "README.md", "docs/b.md"]
+        });
+        let mut collected = Vec::new();
+        collect_workspace_paths(&schema, &args, &mut collected);
+        // The unannotated string is ignored even though it looks like a path,
+        // and duplicates collapse so a repeated argument costs one copy.
+        // Property iteration order is an implementation detail, so compare sets.
+        collected.sort();
+        assert_eq!(collected, ["README.md", "docs/a.md", "docs/b.md"]);
+    }
+
+    #[test]
+    fn fetch_stages_only_allowlisted_files() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[
+            ("README.md", b"# hello\n"),
+            ("private/secret.md", b"do not stage"),
+        ]);
+        let manifest = fetch_manifest(&["*.md"]);
+        let staged = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-fetch",
+            &fetch_spec(annotated_path_schema()),
+            &json!({"path": "README.md"}),
+        )
+        .unwrap();
+        assert_eq!(staged.items.len(), 1);
+        let item = &staged.items[0];
+        assert_eq!(item["path"], "README.md");
+        assert_eq!(item["name"], "README.md");
+        assert_eq!(item["size_bytes"], 8);
+        assert_eq!(
+            item["sha256"],
+            hex::encode(sha2::Sha256::digest(b"# hello\n"))
+        );
+        assert_eq!(item["excerpt"], "# hello\n");
+        let guest = item["guest_path"].as_str().unwrap();
+        assert!(guest.starts_with("/plugin/.clawseed-input/call-fetch/workspace/"));
+        let host = root
+            .path()
+            .join(".clawseed-input")
+            .join("call-fetch")
+            .join("workspace")
+            .join("README.md");
+        assert_eq!(fs::read(&host).unwrap(), b"# hello\n");
+        // The staged copy is call-scoped: dropping it removes the bytes again.
+        drop(staged);
+        assert!(!host.exists());
+        assert!(
+            !root
+                .path()
+                .join(".clawseed-input")
+                .join("call-fetch")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn fetch_denies_paths_outside_the_allowlist() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("private/secret.md", b"secret")]);
+        let manifest = fetch_manifest(&["*.md"]);
+        for path in [
+            "private/secret.md",
+            "../escape.md",
+            "/etc/passwd",
+            "a/../../b",
+        ] {
+            let result = materialize_workspace_files(
+                root.path(),
+                &manifest,
+                workspace.path(),
+                "call-deny",
+                &fetch_spec(annotated_path_schema()),
+                &json!({"path": path}),
+            );
+            assert_fetch_code(result, "WORKSPACE_FETCH_DENIED");
+        }
+        assert!(
+            !root
+                .path()
+                .join(".clawseed-input")
+                .join("call-deny")
+                .exists()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_refuses_symlinks_even_inside_the_workspace() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("private/secret.md", b"secret")]);
+        // An internal symlink whose target is NOT allowlisted. A containment
+        // check alone would admit this and hand over the unauthorized file.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            workspace.path().join("private/secret.md"),
+            workspace.path().join("alias.md"),
+        )
+        .unwrap();
+        let manifest = fetch_manifest(&["*.md"]);
+        let result = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-link",
+            &fetch_spec(annotated_path_schema()),
+            &json!({"path": "alias.md"}),
+        );
+        assert_fetch_code(result, "WORKSPACE_FETCH_DENIED");
+    }
+
+    #[test]
+    fn fetch_refuses_directories_and_missing_files() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("docs/a.md", b"a")]);
+        let manifest = fetch_manifest(&["docs", "*.md"]);
+        let directory = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-dir",
+            &fetch_spec(annotated_path_schema()),
+            &json!({"path": "docs"}),
+        );
+        assert_fetch_code(directory, "WORKSPACE_FETCH_NOT_FILE");
+        let missing = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-missing",
+            &fetch_spec(annotated_path_schema()),
+            &json!({"path": "gone.md"}),
+        );
+        assert_fetch_code(missing, "WORKSPACE_FETCH_NOT_FOUND");
+    }
+
+    #[test]
+    fn fetch_enforces_file_and_byte_quotas() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("a.md", b"0123456789"), ("b.md", b"x")]);
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "paths": {"type": "array", "items": {"type": "string", WORKSPACE_PATH_ANNOTATION: true}}
+            }
+        });
+        let mut manifest = fetch_manifest(&["*.md"]);
+        manifest.limits.max_workspace_fetch_files = 1;
+        let too_many = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-count",
+            &fetch_spec(schema.clone()),
+            &json!({"paths": ["a.md", "b.md"]}),
+        );
+        assert_fetch_code(too_many, "WORKSPACE_FETCH_QUOTA");
+
+        manifest.limits.max_workspace_fetch_files = DEFAULT_MAX_WORKSPACE_FETCH_FILES;
+        manifest.limits.max_workspace_fetch_bytes = 4;
+        let too_big = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-bytes",
+            &fetch_spec(schema),
+            &json!({"paths": ["a.md"]}),
+        );
+        assert_fetch_code(too_big, "WORKSPACE_FETCH_QUOTA");
+        // A failed call leaves no staged bytes behind.
+        assert!(
+            !root
+                .path()
+                .join(".clawseed-input")
+                .join("call-bytes")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn fetch_without_the_annotation_stages_nothing() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("README.md", b"hello")]);
+        let manifest = fetch_manifest(&["*.md"]);
+        let staged = materialize_workspace_files(
+            root.path(),
+            &manifest,
+            workspace.path(),
+            "call-plain",
+            &fetch_spec(json!({"type": "object", "properties": {"path": {"type": "string"}}})),
+            &json!({"path": "README.md"}),
+        )
+        .unwrap();
+        assert!(staged.items.is_empty());
+        assert!(
+            !root
+                .path()
+                .join(".clawseed-input")
+                .join("call-plain")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn read_and_write_never_stage_workspace_files() {
+        let root = plugin_root();
+        let workspace = workspace_with(&[("README.md", b"hello")]);
+        for permission in ["read", "write", "none"] {
+            let mut manifest = manifest_with("none", None, permission);
+            manifest.permissions.workspace_paths = vec!["*.md".into()];
+            let staged = materialize_workspace_files(
+                root.path(),
+                &manifest,
+                workspace.path(),
+                "call-other",
+                &fetch_spec(annotated_path_schema()),
+                &json!({"path": "README.md"}),
+            )
+            .unwrap();
+            assert!(staged.items.is_empty(), "{permission} must not stage files");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_plugin_reads_the_staged_file_without_a_workspace_mount() {
+        if !runtime_configured() {
+            return;
+        }
+        let root = tempdir().unwrap();
+        let plugin = root.path().join("example.fetch");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(root.path().join("README.md"), b"staged content\n").unwrap();
+        fs::write(
+            plugin.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "plugin_id": "example.fetch",
+                "name": "Fetch",
+                "version": "0.1.0",
+                "entry": "plugin.py",
+                "protocol": {"versions": [2], "transport": "stdio"},
+                "runtime": {"language": "python", "components": ["python"]},
+                "permissions": {
+                    "workspace": "fetch",
+                    "workspace_paths": ["*.md"],
+                    "media": "none",
+                    "network": "deny"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("plugin.py"),
+            r#"import json, os, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "negotiate":
+        data = {"selected_version": 2}
+    elif method == "get_provider_info":
+        data = {"provider_id": "example.fetch"}
+    elif method == "list_tools":
+        data = {"tools": [{"name": "read_note", "description": "Read a note", "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "x-clawseed-workspace-path": True}}}}]}
+    elif method == "execute_tool":
+        context = request["params"]["context"]
+        files = context.get("workspace_files", [])
+        text = ""
+        if files:
+            with open(files[0]["guest_path"], encoding="utf-8") as handle:
+                text = handle.read()
+        data = {"output": json.dumps({
+            "text": text,
+            "workspace_entries": sorted(os.listdir("/workspace")) if os.path.isdir("/workspace") else None,
+            "count": len(files),
+        })}
+    else:
+        data = {}
+    print(json.dumps({"id": request["id"], "status": "success", "data": data}), flush=True)
+"#,
+        )
+        .unwrap();
+        let config = PluginsConfig {
+            enabled: true,
+            extra_roots: vec![root.path().to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let registrations = load_plugin_tools(root.path(), &config).await;
+        assert_eq!(registrations.len(), 1);
+        let result = registrations[0]
+            .tool
+            .execute(
+                json!({"path": "README.md"}),
+                &TestContext {
+                    workspace: root.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        let reported: Value = serde_json::from_str(&result.output).unwrap();
+        assert_eq!(reported["text"], "staged content\n");
+        assert_eq!(reported["count"], 1);
+        // fetch is stronger than read: the guest may still have an empty
+        // /workspace directory baked into the rootfs, so assert on its contents
+        // rather than on its existence.
+        assert_eq!(reported["workspace_entries"], json!([]));
+        // ScopedDir removes the per-call directory; the shared parent created by
+        // create_dir_all stays, so assert that no call directory is left behind.
+        let input_root = plugin.join(".clawseed-input");
+        let leftover = if input_root.exists() {
+            fs::read_dir(&input_root).unwrap().count()
+        } else {
+            0
+        };
+        assert_eq!(leftover, 0, "per-call input directories must be cleaned up");
     }
 }

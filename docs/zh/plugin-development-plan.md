@@ -213,6 +213,7 @@ Android 应用内使用应用私有目录映射相同的结构。插件不得从
 | `workspace=none` | 不映射 workspace |
 | `workspace=read` | 将 workspace 复制到临时快照并以 `/workspace` 提供，插件修改不会写回真实 workspace |
 | `workspace=write` | 允许写入 workspace |
+| `workspace=fetch` | 不映射 `/workspace`、不做快照；宿主在调用前把白名单内被显式请求的单个文件复制进本次调用的私有输入目录 |
 | `network=deny` | 不提供网络能力声明 |
 | `network=allow` | 使用宿主网络 |
 | `environment` | 允许传入的环境变量名称白名单 |
@@ -223,6 +224,19 @@ Android 应用内使用应用私有目录映射相同的结构。插件不得从
 `plugin_create` 默认使用 `workspace=none` 和 `network=deny`。`workspace=read` 的临时快照会在
 插件进程结束后删除，适合需要读取项目文件但不应修改项目的插件。`workspace=write` 直接挂载
 真实 workspace，创建、修改和删除都会保留。
+
+`workspace=fetch` 是只需要少量项目文件时的推荐权限。它比 `read` 更严格：`read` 仍然把整棵
+workspace 树暴露给插件（写入落在快照副本上并被丢弃），`fetch` 根本不挂载 `/workspace`，插件
+只能看到宿主为本次调用复制进来的那几个文件，越权请求在进程启动前就失败。这样也避免了
+`read` 快照复制 workspace 中体积最大的部分（例如本地嵌入模型目录）。
+
+`fetch` 必须配合 `permissions.workspace_paths` 声明相对 workspace 的 glob 白名单，例如
+`["*.md", "docs/**"]`。匹配区分大小写，单个 `*` 不跨越 `/`，只有 `**` 跨目录；白名单不得
+包含绝对路径、`..` 或控制字符。未声明 `fetch` 时不得携带 `workspace_paths`。
+
+取件配额由 `limits` 约束，默认每次调用 64 MiB、20 个文件，上限分别为 256 MiB 和 64 个文件；
+单文件仍受 32 MiB 的输入上限约束。只复制常规文件：目录、缺失文件、任何符号链接分量都会被
+拒绝——即使符号链接指向 workspace 内部，也可能绕过白名单读到未授权文件。
 
 ## 5. CETP stdio 绑定
 
@@ -311,6 +325,57 @@ stdin 和 stdout 均使用 UTF-8，每行一个完整 JSON 对象。插件不得
 网关 Linux runtime 插件从 `execute_tool.params.attachments` 获取当前回合的图片。
 宿主也在 `params.context.attachments` 提供相同的列表。插件在调用期间读取每项的临时
 `path`，可用字段还包括 `id`、`mime_type`、`size_bytes`、`width` 和 `height`。
+
+#### 5.4.1 workspace 取件（`workspace=fetch`）
+
+CETP v2 是「一个请求对应一行响应」的协议，插件在执行途中无法反向向宿主索取文件。因此
+`fetch` 采用声明式预取：工具在 JSON Schema 中把文件参数显式标注为
+`x-clawseed-workspace-path: true`，宿主在启动插件进程前按标注收集参数值、校验白名单并复制
+文件。未标注的字符串参数即使看起来像路径也不会被取件。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "path": { "type": "string", "x-clawseed-workspace-path": true }
+  }
+}
+```
+
+标注支持字符串、字符串数组（标注在数组本身或 `items` 上）以及嵌套 `properties`。重复路径
+只复制一次。
+
+复制结果通过 `params.context.workspace_files` 提供，始终存在，未取件时为空数组。每项字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `path` | 相对 workspace 的原始请求路径 |
+| `guest_path` | 插件内可读的绝对路径，位于 `/plugin/.clawseed-input/<call_id>/workspace/` 下 |
+| `name` | 文件名 |
+| `size_bytes` | 实际复制的字节数 |
+| `sha256` | 复制内容的 SHA-256，供插件校验 |
+| `excerpt` | 可选，UTF-8 文本前缀预览（最多 2000 字符）；非 UTF-8 内容不提供 |
+
+该目录与媒体输入共用同一生命周期，调用结束即删除，插件不应假设它跨调用存在。宿主不猜测
+MIME 类型，因此不提供 `mime_type` 字段。共享父目录 `.clawseed-input` 由 `create_dir_all`
+建立，调用结束后可能保留为空目录，判断清理与否应看其下是否还有本次调用的子目录。
+
+guest rootfs 自带一个空的 `/workspace` 目录，因此 `fetch` 下 `os.path.exists("/workspace")`
+仍为真。判断是否获得 workspace 访问应检查其内容是否为空，或依据 `permissions.workspace`，
+不要用路径存在性判断。
+
+取件失败时调用直接返回错误，不启动插件进程：
+
+| 错误码 | 触发条件 |
+| --- | --- |
+| `WORKSPACE_FETCH_DENIED` | 路径为绝对路径、含 `..` 或控制字符、超长，不在白名单内，或含符号链接分量 |
+| `WORKSPACE_FETCH_NOT_FOUND` | 文件不存在，或复制期间文件发生变化 |
+| `WORKSPACE_FETCH_NOT_FILE` | 目标不是常规文件（例如目录） |
+| `WORKSPACE_FETCH_TOO_LARGE` | 单文件超过 32 MiB 输入上限 |
+| `WORKSPACE_FETCH_QUOTA` | 超过本次调用的文件数或字节配额 |
+
+插件仍可用 `/out/<call_id>` 写出产物、用 `/tmp` 存放会话级临时文件；`fetch` 只改变读取
+workspace 的方式，不影响这两条通道。
 
 插件生成本地媒体时，在展示块中返回相对 workspace 根目录的 `media.path` 和 MIME。
 首版计划由持有文件的宿主保存会话副本并生成稳定引用。读取方式和验收用例见

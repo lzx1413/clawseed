@@ -68,9 +68,14 @@ impl Tool for PluginCreateTool {
                 "overwrite": {"type": "boolean", "default": false},
                 "workspace": {
                     "type": "string",
-                    "enum": ["none", "read", "write"],
+                    "enum": ["none", "read", "write", "fetch"],
                     "default": "none",
-                    "description": "Workspace access. media=write also requires workspace=write"
+                    "description": "Workspace access. fetch mounts nothing and copies only allowlisted files per call; media=write also requires workspace=write"
+                },
+                "workspace_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Glob allowlist required when workspace=fetch, e.g. docs/** or *.md. Empty denies every fetch"
                 },
                 "media": {
                     "type": "string",
@@ -123,8 +128,29 @@ impl Tool for PluginCreateTool {
             .get("workspace")
             .and_then(Value::as_str)
             .unwrap_or("none");
-        if !matches!(workspace_permission, "none" | "read" | "write") {
-            return Ok(failure("workspace must be none, read or write"));
+        if !matches!(workspace_permission, "none" | "read" | "write" | "fetch") {
+            return Ok(failure("workspace must be none, read, write or fetch"));
+        }
+        let workspace_paths: Vec<String> = args
+            .get("workspace_paths")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // An empty allowlist denies every fetch, so scaffolding such a plugin
+        // would produce a tool that can never read anything.
+        if workspace_permission == "fetch" && workspace_paths.is_empty() {
+            return Ok(failure(
+                "workspace=fetch requires workspace_paths, e.g. [docs/**, *.md]",
+            ));
+        }
+        if workspace_permission != "fetch" && !workspace_paths.is_empty() {
+            return Ok(failure("workspace_paths requires workspace=fetch"));
         }
         let media_permission = args.get("media").and_then(Value::as_str).unwrap_or("none");
         if !matches!(media_permission, "none" | "read" | "write") {
@@ -184,6 +210,9 @@ impl Tool for PluginCreateTool {
         // plain-text plugin omits the field entirely.
         if media_permission != "none" {
             manifest["media_contract"] = serde_json::json!(2);
+        }
+        if workspace_permission == "fetch" {
+            manifest["permissions"]["workspace_paths"] = serde_json::json!(workspace_paths);
         }
         let manifest_path = root.join("manifest.json");
         tokio::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?).await?;
