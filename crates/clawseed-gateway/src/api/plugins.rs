@@ -26,8 +26,7 @@ fn plugin_roots(config: &clawseed_config::schema::Config) -> Vec<PathBuf> {
 }
 
 fn plugin_allowed(config: &PluginsConfig, plugin_id: &str) -> bool {
-    config.enabled
-        && (config.allowed.is_empty() || config.allowed.iter().any(|id| id == plugin_id))
+    (config.allowed.is_empty() || config.allowed.iter().any(|id| id == plugin_id))
         && !config.denied.iter().any(|id| id == plugin_id)
 }
 

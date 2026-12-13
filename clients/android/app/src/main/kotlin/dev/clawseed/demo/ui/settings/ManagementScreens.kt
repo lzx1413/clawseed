@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +53,6 @@ import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
 import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.SettingsGroup
-import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.sdk.core.model.SkillInfo
 import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.PluginInfo
@@ -63,6 +63,12 @@ fun SkillManagementScreen(onBack: () -> Unit) {
     val viewModel: SettingsViewModel = viewModel()
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    // Skills bundled in APK assets are re-seeded by the client on every gateway
+    // start, so they are protected from deletion just like gateway built-ins.
+    val context = LocalContext.current
+    val bundledSkillNames = remember(context) {
+        runCatching { context.assets.list("skills")?.toSet().orEmpty() }.getOrDefault(emptySet())
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let { snackbarHostState.showSnackbar(it); viewModel.clearError() }
@@ -129,11 +135,19 @@ fun SkillManagementScreen(onBack: () -> Unit) {
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
+                item {
+                    Text(
+                        stringResource(R.string.settings_persona_gating_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 items(state.skills, key = { it.name }) { skill ->
                     SkillManagementCard(
                         skill = skill,
-                        onToggle = { viewModel.toggleSkill(skill.name, it) },
+                        canDelete = !skill.builtin && skill.name !in bundledSkillNames,
                         onEdit = { viewModel.editSkill(skill) },
+                        onDelete = { viewModel.deleteSkill(skill.name) },
                     )
                 }
             }
@@ -142,15 +156,27 @@ fun SkillManagementScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun SkillManagementCard(skill: SkillInfo, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
+private fun SkillManagementCard(skill: SkillInfo, canDelete: Boolean, onEdit: () -> Unit, onDelete: () -> Unit) {
+    var confirmDelete by remember { mutableStateOf(false) }
     ClawSeedCard(modifier = Modifier.fillMaxWidth(), onClick = onEdit) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsSwitchRow(
-                title = if (skill.version.isBlank()) skill.name else "${skill.name}  v${skill.version}",
-                subtitle = stringResource(R.string.settings_skill_edit_hint),
-                checked = skill.enabled,
-                onCheckedChange = onToggle,
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    ManagementCardHeader(
+                        title = if (skill.version.isBlank()) skill.name else "${skill.name}  v${skill.version}",
+                        subtitle = stringResource(R.string.settings_skill_edit_hint),
+                    )
+                }
+                if (canDelete) {
+                    ClawSeedIconButton(onClick = { confirmDelete = true }) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.settings_skill_delete),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
             if (skill.description.isNotBlank()) {
                 Text(skill.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
@@ -158,6 +184,23 @@ private fun SkillManagementCard(skill: SkillInfo, onToggle: (Boolean) -> Unit, o
                 Text(skill.triggers.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.settings_skill_delete_title)) },
+            text = { Text(stringResource(R.string.settings_skill_delete_message, skill.name)) },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -241,6 +284,13 @@ fun ToolManagementScreen(onBack: () -> Unit) {
                     scrollOffsetPx = { toolsListState.pageScrollOffsetPx() },
                 )
             }
+            item {
+                Text(
+                    stringResource(R.string.settings_persona_gating_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (state.plugins.isNotEmpty()) {
                 item(key = "plugin-manifests-header") {
                     ClawSeedSectionHeader(
@@ -260,7 +310,6 @@ fun ToolManagementScreen(onBack: () -> Unit) {
                     items(state.plugins, key = { "plugin:${it.pluginId}" }) { plugin ->
                         PluginManagementCard(
                             plugin = plugin,
-                            onToggle = { viewModel.togglePlugin(plugin.pluginId, it) },
                             onDelete = { viewModel.deletePlugin(plugin.pluginId) },
                         )
                     }
@@ -279,7 +328,7 @@ fun ToolManagementScreen(onBack: () -> Unit) {
                 }
                 if (group in expandedGroups) {
                     items(tools, key = { "tool:$group:${it.name}" }) { tool ->
-                        ToolManagementCard(tool = tool, onToggle = { viewModel.toggleTool(tool.name, it) })
+                        ToolManagementCard(tool = tool)
                     }
                 }
             }
@@ -290,30 +339,22 @@ fun ToolManagementScreen(onBack: () -> Unit) {
 @Composable
 private fun PluginManagementCard(
     plugin: PluginInfo,
-    onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsSwitchRow(
-                title = plugin.name?.takeIf { it.isNotBlank() } ?: plugin.pluginId,
-                subtitle = listOfNotNull(
-                    plugin.language?.takeIf { it.isNotBlank() },
-                    plugin.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
-                    plugin.status,
-                ).joinToString(" · "),
-                checked = plugin.enabled,
-                enabled = plugin.manifestValid,
-                onCheckedChange = onToggle,
-            )
-            plugin.description?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            plugin.validationError?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    ManagementCardHeader(
+                        title = plugin.name?.takeIf { it.isNotBlank() } ?: plugin.pluginId,
+                        subtitle = listOfNotNull(
+                            plugin.language?.takeIf { it.isNotBlank() },
+                            plugin.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
+                            plugin.status,
+                        ).joinToString(" · "),
+                    )
+                }
                 ClawSeedIconButton(onClick = { confirmDelete = true }) {
                     Icon(
                         Icons.Default.Delete,
@@ -321,6 +362,12 @@ private fun PluginManagementCard(
                         tint = MaterialTheme.colorScheme.error,
                     )
                 }
+            }
+            plugin.description?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            plugin.validationError?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -344,18 +391,23 @@ private fun PluginManagementCard(
 }
 
 @Composable
-private fun ToolManagementCard(tool: ToolInfo, onToggle: (Boolean) -> Unit) {
+private fun ToolManagementCard(tool: ToolInfo) {
     ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsSwitchRow(
-                title = tool.name,
-                subtitle = toolSourceLabel(tool),
-                checked = tool.enabled,
-                onCheckedChange = onToggle,
-            )
+            ManagementCardHeader(title = tool.name, subtitle = toolSourceLabel(tool))
             if (tool.description.isNotBlank()) {
                 Text(tool.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
+        }
+    }
+}
+
+@Composable
+private fun ManagementCardHeader(title: String, subtitle: String?) {
+    Column {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -1966,7 +1966,8 @@ impl Default for SkillsConfig {
 /// Local CETP plugin configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginsConfig {
-    /// Enable local plugin discovery and loading.
+    /// Retained for configuration compatibility. Installed plugins always
+    /// load; per-persona tool admission decides which persona can use them.
     #[serde(default)]
     pub enabled: bool,
 

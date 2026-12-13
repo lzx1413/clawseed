@@ -25,6 +25,7 @@ mod media;
 mod plugins;
 mod profile;
 mod providers;
+mod skills;
 mod workspaces;
 
 struct MockMemory;

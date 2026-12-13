@@ -524,6 +524,11 @@
     <string name="settings_plugin_delete">删除插件</string>
     <string name="settings_plugin_delete_title">删除插件？</string>
     <string name="settings_plugin_delete_message">确定从 workspace 删除 %1$s 及其文件吗？</string>
+    <string name="settings_skill_delete">删除技能</string>
+    <string name="settings_skill_delete_title">删除技能？</string>
+    <string name="settings_skill_delete_message">确定从 workspace 删除 %1$s 及其文件吗？</string>
+    <string name="settings_skill_deleted">技能已删除</string>
+    <string name="settings_persona_gating_hint">工具与技能的启用/停用由各分身单独管理，这里不再提供全局开关。</string>
     <string name="settings_refresh_skills">刷新技能</string>
     <string name="settings_skills_refreshed">技能已刷新</string>
     <string name="settings_refresh_skills_failed">刷新技能失败: %1$s</string>

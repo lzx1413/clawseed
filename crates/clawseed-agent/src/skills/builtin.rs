@@ -48,6 +48,12 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     },
 ];
 
+/// True when `name` is a gateway-managed built-in skill. Built-in skills are
+/// re-seeded on startup, so they can be edited but never deleted.
+pub fn is_builtin_skill(name: &str) -> bool {
+    BUILTIN_SKILLS.iter().any(|skill| skill.name == name)
+}
+
 /// Ensure built-in skills exist and upgrade files that still contain system content.
 /// User-customized SKILL.md files are preserved.
 ///
@@ -141,6 +147,15 @@ mod tests {
 
         let content = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
         assert_eq!(content, "custom content");
+    }
+
+    #[test]
+    fn builtin_predicate_covers_seeded_skills_only() {
+        for skill in BUILTIN_SKILLS {
+            assert!(is_builtin_skill(skill.name), "{}", skill.name);
+        }
+        assert!(!is_builtin_skill("my-custom-skill"));
+        assert!(!is_builtin_skill(""));
     }
 
     #[test]

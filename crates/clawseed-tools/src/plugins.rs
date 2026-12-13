@@ -1230,7 +1230,7 @@ fn fill_media_item(item: &mut PresentationMediaItem, media: &MediaRef) {
     item.name = Some(media.name.clone());
 }
 
-/// Discover and initialize enabled local plugins.
+/// Discover and initialize local plugins.
 pub async fn load_plugin_tools(
     workspace_dir: &Path,
     config: &PluginsConfig,
@@ -1243,7 +1243,9 @@ pub async fn load_plugin_tools_with_mounts(
     config: &PluginsConfig,
     mounts: &[clawseed_api::tool_context::LinuxMount],
 ) -> Vec<PluginToolRegistration> {
-    if !config.enabled || config.max_loaded == 0 {
+    // Installed plugins always load. Which persona may use them is decided
+    // by per-persona tool admission, not by a global master switch.
+    if config.max_loaded == 0 {
         return Vec::new();
     }
     let mut roots = vec![workspace_dir.join(".clawseed/plugins")];

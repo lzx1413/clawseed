@@ -46,9 +46,6 @@ data class SettingsUiState(
     val status: GatewayStatus? = null,
     val tools: List<ToolInfo> = emptyList(),
     val plugins: List<PluginInfo> = emptyList(),
-    val pluginsEnabled: Boolean = false,
-    val pluginAllowed: Set<String> = emptySet(),
-    val pluginDenied: Set<String> = emptySet(),
     val skills: List<SkillInfo> = emptyList(),
     val configToml: String = "",
     val configDraft: String? = null,
@@ -202,9 +199,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 status = status,
                 tools = toolsResult.getOrElse { emptyList() },
                 plugins = pluginCatalog.plugins,
-                pluginsEnabled = pluginCatalog.enabled,
-                pluginAllowed = pluginCatalog.allowed.toSet(),
-                pluginDenied = pluginCatalog.denied.toSet(),
                 skills = skillsResult.getOrElse { emptyList() },
                 configToml = toml,
                 isLoading = false,
@@ -684,9 +678,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             status = null,
             tools = emptyList(),
             plugins = emptyList(),
-            pluginsEnabled = false,
-            pluginAllowed = emptySet(),
-            pluginDenied = emptySet(),
             skills = emptyList(),
             configToml = toml,
             isLoading = false,
@@ -935,71 +926,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun toggleTool(name: String, enabled: Boolean) {
-        // Optimistically update local tool state
-        val state = _uiState.value
-        _uiState.value = state.copy(
-            tools = state.tools.map { if (it.name == name) it.copy(enabled = enabled) else it }
-        )
-
-        viewModelScope.launch {
-            val currentToml = _uiState.value.configToml
-            val currentDisabled = _uiState.value.tools.filter { !it.enabled }.map { it.name }
-            var toml = updateTomlArray(currentToml, "[agent]", "denied_tools", currentDisabled)
-            client().updateConfig(toml)
-                .onSuccess {
-                    _uiState.value = _uiState.value.copy(configToml = toml)
-                }
-                .onFailure { e ->
-                    // Revert on failure
-                    _uiState.value = state.copy(
-                        tools = state.tools,
-                        error = getApplication<Application>().getString(R.string.settings_save_failed, e.message?.take(100) ?: ""),
-                    )
-                }
-        }
-    }
-
-    fun togglePlugin(pluginId: String, enabled: Boolean) {
-        val previous = _uiState.value
-        val allowed = previous.pluginAllowed.toMutableSet()
-        val denied = previous.pluginDenied.toMutableSet()
-        if (enabled) {
-            denied.remove(pluginId)
-            if (allowed.isNotEmpty() || !previous.pluginsEnabled) allowed.add(pluginId)
-        } else if (allowed.isNotEmpty()) {
-            allowed.remove(pluginId)
-        } else {
-            denied.add(pluginId)
-        }
-        _uiState.value = previous.copy(
-            plugins = previous.plugins.map {
-                if (it.pluginId == pluginId) it.copy(enabled = enabled, status = if (enabled) "enabled" else "disabled") else it
-            },
-            pluginsEnabled = if (enabled) true else previous.pluginsEnabled,
-            pluginAllowed = allowed,
-            pluginDenied = denied,
-        )
-        viewModelScope.launch {
-            val result = client().updatePluginConfig(
-                dev.clawseed.sdk.core.model.PluginConfigPatch(
-                    enabled = if (enabled) true else if (previous.plugins.all { !it.enabled }) false else true,
-                    allowed = allowed.toList().sorted(),
-                    denied = denied.toList().sorted(),
-                ),
-            )
-            result.onSuccess {
-                runCatching { ClawSeedAndroid.restartGateway() }
-                    .onFailure { error ->
-                        _uiState.value = _uiState.value.copy(error = error.message)
-                    }
-                loadAll()
-            }.onFailure { error ->
-                _uiState.value = previous.copy(error = getApplication<Application>().getString(R.string.settings_save_failed, error.message?.take(100) ?: ""))
-            }
-        }
-    }
-
     fun deletePlugin(pluginId: String) {
         val previous = _uiState.value
         viewModelScope.launch {
@@ -1022,24 +948,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun toggleSkill(name: String, enabled: Boolean) {
-        val state = _uiState.value
-        _uiState.value = state.copy(
-            skills = state.skills.map { if (it.name == name) it.copy(enabled = enabled) else it }
-        )
-
+    fun deleteSkill(name: String) {
+        val previous = _uiState.value
         viewModelScope.launch {
-            val currentToml = _uiState.value.configToml
-            val currentExcluded = _uiState.value.skills.filter { !it.enabled }.map { it.name }
-            var toml = updateTomlArray(currentToml, "[skills]", "excluded", currentExcluded)
-            client().updateConfig(toml)
+            client().deleteSkill(name)
                 .onSuccess {
-                    _uiState.value = _uiState.value.copy(configToml = toml)
+                    val skillsResult = client().skills()
+                    _uiState.value = _uiState.value.copy(
+                        skills = skillsResult.getOrElse { previous.skills.filterNot { it.name == name } },
+                        successMessage = getApplication<Application>().getString(R.string.settings_skill_deleted),
+                    )
                 }
-                .onFailure { e ->
-                    _uiState.value = state.copy(
-                        skills = state.skills,
-                        error = getApplication<Application>().getString(R.string.settings_save_failed, e.message?.take(100) ?: ""),
+                .onFailure { error ->
+                    _uiState.value = previous.copy(
+                        error = getApplication<Application>().getString(
+                            R.string.settings_save_failed,
+                            error.message?.take(100) ?: "",
+                        ),
                     )
                 }
         }

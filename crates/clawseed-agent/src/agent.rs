@@ -942,7 +942,7 @@ impl Agent {
         let (fs_extra_roots, fs_writable_roots, fs_mounts) =
             clawseed_config::workspace::filesystem_policy(config);
 
-        if shared_tools.is_none() && config.plugins.enabled {
+        if shared_tools.is_none() {
             for registration in clawseed_tools::plugins::load_plugin_tools_with_mounts(
                 &config.workspace_dir,
                 &config.plugins,

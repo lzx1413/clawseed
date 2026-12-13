@@ -182,6 +182,58 @@ pub struct AppState {
     pub workspaces: Arc<parking_lot::Mutex<workspace_registry::WorkspaceRegistry>>,
 }
 
+/// One-time migration to persona-only admission.
+///
+/// Persona resolution replaces `agent.allowed_tools`, `agent.denied_tools` and
+/// `skills.excluded` wholesale, so the global lists were already inert for
+/// persona sessions while the settings UI still presented them as effective.
+/// Admission now lives only on personas; this clears the stranded global lists
+/// once and retires the global plugin gate so installed plugins always load.
+fn migrate_persona_only_gating(config: &mut Config) {
+    let marker = config
+        .workspace_dir
+        .join(".clawseed")
+        .join("migrations")
+        .join("persona-only-gating-v1");
+    if marker.exists() {
+        return;
+    }
+    let mut changed = false;
+    if !config.agent.denied_tools.is_empty() {
+        config.agent.denied_tools.clear();
+        changed = true;
+    }
+    if !config.skills.excluded.is_empty() {
+        config.skills.excluded.clear();
+        changed = true;
+    }
+    if !config.plugins.allowed.is_empty() || !config.plugins.denied.is_empty() {
+        config.plugins.allowed.clear();
+        config.plugins.denied.clear();
+        changed = true;
+    }
+    if !config.plugins.enabled {
+        config.plugins.enabled = true;
+        changed = true;
+    }
+    if changed {
+        if let Err(e) = config.save() {
+            // Leave the marker unwritten so the next start retries.
+            tracing::warn!(error = %e, "Cannot persist persona-only gating migration");
+            return;
+        }
+        tracing::info!(
+            "Cleared global tool/skill/plugin admission lists; personas are authoritative"
+        );
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&marker, "1\n") {
+        tracing::warn!(error = %e, "Cannot write persona-only gating migration marker");
+    }
+}
+
 /// Run the HTTP gateway using axum with proper HTTP/1.1 compliance.
 #[allow(clippy::too_many_lines)]
 pub async fn run_gateway(
@@ -201,6 +253,7 @@ pub async fn run_gateway(
     if let Err(e) = std::fs::create_dir_all(&config.workspace_dir) {
         tracing::warn!(error = %e, dir = %config.workspace_dir.display(), "Cannot create workspace dir");
     }
+    migrate_persona_only_gating(&mut config);
 
     // ── Security: public bind requires authentication or explicit opt-in ──
     if is_public_bind(host) && config.tunnel.provider == "none" {
@@ -457,7 +510,7 @@ pub async fn run_gateway(
     let plugin_tools: Vec<(
         Arc<dyn clawseed_api::tool::Tool>,
         clawseed_api::tool_registry::ToolSource,
-    )> = if config.plugins.enabled {
+    )> = {
         let (_, _, plugin_mounts) = clawseed_config::workspace::filesystem_policy(&config);
         clawseed_tools::plugins::load_plugin_tools_with_mounts(
             &config.workspace_dir,
@@ -473,8 +526,6 @@ pub async fn run_gateway(
             )
         })
         .collect()
-    } else {
-        Vec::new()
     };
     let mut registered_plugin_tools = Vec::new();
     let shared_tool_registry: Arc<dyn clawseed_api::tool_registry::ToolRegistry> = {
@@ -819,7 +870,9 @@ pub async fn run_gateway(
         .route("/api/skills/reload", post(api::handle_api_skills_reload))
         .route(
             "/api/skills/{name}",
-            get(api::handle_api_skill_get).put(api::handle_api_skill_put),
+            get(api::handle_api_skill_get)
+                .put(api::handle_api_skill_put)
+                .delete(api::handle_api_skill_delete),
         )
         .route(
             "/api/provider/models",
@@ -1082,4 +1135,56 @@ pub async fn run_gateway(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod persona_gating_tests {
+    use super::*;
+
+    #[test]
+    fn migration_clears_global_admission_once() {
+        let root = tempfile::tempdir().expect("temp root");
+        let mut config = Config {
+            workspace_dir: root.path().to_path_buf(),
+            config_path: root.path().join("clawseed.toml"),
+            ..Default::default()
+        };
+        config.agent.denied_tools = vec!["file_write".into()];
+        config.skills.excluded = vec!["some-skill".into()];
+        config.plugins.allowed = vec!["example.echo".into()];
+        config.plugins.denied = vec!["other.plugin".into()];
+        config.plugins.enabled = false;
+
+        migrate_persona_only_gating(&mut config);
+        assert!(config.agent.denied_tools.is_empty());
+        assert!(config.skills.excluded.is_empty());
+        assert!(config.plugins.allowed.is_empty());
+        assert!(config.plugins.denied.is_empty());
+        assert!(config.plugins.enabled);
+        assert!(
+            root.path()
+                .join(".clawseed/migrations/persona-only-gating-v1")
+                .exists()
+        );
+
+        // The marker makes it one-time: a later hand-edited denial survives.
+        config.agent.denied_tools = vec!["file_write".into()];
+        migrate_persona_only_gating(&mut config);
+        assert_eq!(config.agent.denied_tools, vec!["file_write".to_string()]);
+    }
+
+    #[test]
+    fn migration_is_a_noop_on_clean_config() {
+        let root = tempfile::tempdir().expect("temp root");
+        let mut config = Config {
+            workspace_dir: root.path().to_path_buf(),
+            config_path: root.path().join("clawseed.toml"),
+            ..Default::default()
+        };
+        config.plugins.enabled = true;
+        migrate_persona_only_gating(&mut config);
+        assert!(config.agent.denied_tools.is_empty());
+        assert!(config.skills.excluded.is_empty());
+        assert!(!root.path().join("clawseed.toml").exists());
+    }
 }

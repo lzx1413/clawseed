@@ -913,6 +913,17 @@ class GatewayClient(
         return execute(req).map {}
     }
 
+    /** Deletes a workspace-local skill by name. The gateway refuses built-in skills. */
+    suspend fun deleteSkill(name: String): Result<Unit> {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val req = Request.Builder()
+            .url("$baseUrl/api/skills/$encoded")
+            .addAuth()
+            .delete()
+            .build()
+        return execute(req).map {}
+    }
+
     /** Lists models through the gateway provider proxy endpoint. */
     suspend fun models(provider: String? = null): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {

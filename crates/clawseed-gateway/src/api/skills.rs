@@ -28,6 +28,7 @@ pub async fn handle_api_skills(
                 "triggers": entry.trigger_phrases,
                 "permissions": entry.permissions,
                 "enabled": enabled,
+                "builtin": clawseed_agent::skills::builtin::is_builtin_skill(&entry.name),
             })
         })
         .collect();
@@ -129,6 +130,105 @@ pub async fn handle_api_skill_put(
     *state.skill_index.write() = new_index;
 
     Json(serde_json::json!({"status": "ok"})).into_response()
+}
+
+/// DELETE /api/skills/{name} — remove a workspace-local skill.
+///
+/// Built-in skills are re-seeded by the gateway on startup, so they can be
+/// edited but never deleted. Skills discovered through `extra_roots` are
+/// externally managed and are also refused.
+pub async fn handle_api_skill_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid skill name"})),
+        )
+            .into_response();
+    }
+    if clawseed_agent::skills::builtin::is_builtin_skill(&name) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "built-in skills cannot be deleted"})),
+        )
+            .into_response();
+    }
+
+    let config = state.config.lock().clone();
+    let workspace_dir = clawseed_config::resolve_workspace_dir(&config);
+    let extra_roots: Vec<String> = config.skills.extra_roots.clone();
+    drop(config);
+
+    let skill = match clawseed_agent::skills::load_skill_by_name_with_roots(
+        &name,
+        &workspace_dir,
+        &extra_roots,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": format!("Skill '{}' not found: {e}", name)})),
+            )
+                .into_response();
+        }
+    };
+
+    // Only the workspace-local skill directory is deletable.
+    let skills_root = workspace_dir.join(".clawseed").join("skills");
+    if !skill.location.starts_with(&skills_root) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(
+                serde_json::json!({"error": "skill is not workspace-local and cannot be deleted"}),
+            ),
+        )
+            .into_response();
+    }
+    let metadata = match std::fs::symlink_metadata(&skill.location) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("could not inspect skill: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "skill path is not a regular workspace directory"})),
+        )
+            .into_response();
+    }
+    if let Err(error) = std::fs::remove_dir_all(&skill.location) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("could not delete skill: {error}")})),
+        )
+            .into_response();
+    }
+
+    // Refresh the index so the deleted skill disappears immediately.
+    let config = state.config.lock().clone();
+    let new_index = if config.skills.enabled {
+        clawseed_agent::skills::load_skill_index_with_roots(&workspace_dir, &extra_roots)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    drop(config);
+    *state.skill_index.write() = new_index;
+
+    Json(serde_json::json!({"status": "deleted", "name": name})).into_response()
 }
 
 /// POST /api/skills/reload — hot-reload skill index from disk

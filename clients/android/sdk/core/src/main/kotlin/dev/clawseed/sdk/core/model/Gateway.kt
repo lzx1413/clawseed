@@ -172,6 +172,7 @@ data class SkillInfo(
     val enabled: Boolean = true,
     val triggers: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
+    val builtin: Boolean = false,
 )
 
 /** Full skill detail including SKILL.md content, returned by /api/skills/{name}. */
