@@ -32,7 +32,6 @@
     <string name="drawer_delete_persona_sessions">Delete all conversations</string>
     <string name="drawer_delete_persona_confirm">Delete all %2$d conversations for “%1$s”? This includes pinned conversations and conversations hidden by search or collapse. This cannot be undone.</string>
     <string name="drawer_persona_all_pinned">All conversations are in Pinned above.</string>
-    <string name="drawer_group_collapsed_hint">Includes %1$s</string>
     <string name="drawer_deleting_sessions">Deleting conversations…</string>
     <string name="drawer_delete_partial_failure">Deleted %1$d conversations; %2$d could not be deleted. Failed conversations are retained. Please retry.</string>
     <string name="drawer_delete_busy">Some conversations are still generating replies. Please try deleting again later.</string>

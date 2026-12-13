@@ -32,7 +32,6 @@
     <string name="drawer_delete_persona_sessions">删除全部会话</string>
     <string name="drawer_delete_persona_confirm">确定删除“%1$s”的全部 %2$d 个会话？包含已置顶、被搜索或折叠隐藏的会话，删除后无法恢复。</string>
     <string name="drawer_persona_all_pinned">该分身的会话均已置顶，见上方置顶区域</string>
-    <string name="drawer_group_collapsed_hint">包含 %1$s</string>
     <string name="drawer_deleting_sessions">正在删除会话…</string>
     <string name="drawer_delete_partial_failure">已删除 %1$d 个会话，%2$d 个删除失败。失败会话已保留，请重试。</string>
     <string name="drawer_delete_busy">部分会话正在生成回复，请稍后重试删除。</string>
