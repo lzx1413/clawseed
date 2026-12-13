@@ -33,4 +33,8 @@ enum class DataCategory(
         labelRes = R.string.enum_data_category_personality,
         descriptionRes = R.string.enum_data_category_personality_desc,
     ),
+    WORKSPACES(
+        labelRes = R.string.enum_data_category_workspaces,
+        descriptionRes = R.string.enum_data_category_workspaces_desc,
+    ),
 }

@@ -38,25 +38,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
-import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.ui.persona.PersonaDot
 import dev.clawseed.demo.ui.persona.PersonaCard
 import dev.clawseed.demo.ui.persona.personaSummary
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.model.PersonaInfo
 import dev.clawseed.sdk.core.model.ToolInfo
-import dev.clawseed.sdk.core.model.WorkspaceInfo
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 /**
  * A persona entry that starts a chat when tapped. The default assistant is an
@@ -85,16 +79,6 @@ fun PersonaPickerSheet(
     var loadError by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val localStore = remember { LocalStore(context) }
-    var workspaces by remember { mutableStateOf<List<WorkspaceInfo>>(emptyList()) }
-    // Older gateways without /api/workspaces hide the workspace row entirely.
-    var workspacesSupported by remember { mutableStateOf(false) }
-    var selectedWorkspace by remember { mutableStateOf<WorkspaceInfo?>(null) }
-    var showWorkspacePicker by remember { mutableStateOf(false) }
-    var showDirectoryBrowser by remember { mutableStateOf(false) }
-
     LaunchedEffect(Unit) {
         if (!ClawSeedAndroid.isInitialized) {
             loading = false
@@ -106,14 +90,6 @@ fun PersonaPickerSheet(
             .onFailure { loadError = true; loading = false }
         ClawSeedAndroid.gatewayClient().tools()
             .onSuccess { tools = it }
-        ClawSeedAndroid.gatewayClient().workspaces()
-            .onSuccess { list ->
-                workspaces = list
-                workspacesSupported = true
-                val lastId = localStore.lastWorkspaceId.first()
-                selectedWorkspace = list.find { it.id == lastId } ?: list.firstOrNull()
-            }
-            .onFailure { workspacesSupported = false }
     }
 
     BackHandler(onBack = onDismiss)
@@ -138,33 +114,6 @@ fun PersonaPickerSheet(
                 ClawSeedSheetHeader(stringResource(R.string.persona_new_chat_title), onDismiss)
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
-
-            if (workspacesSupported && !loading && !loadError) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { showWorkspacePicker = true }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.workspace_picker_label),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        selectedWorkspace?.title?.takeIf { it.isNotBlank() }
-                            ?: selectedWorkspace?.path
-                            ?: stringResource(R.string.workspace_default),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            }
 
             val entries = buildList {
                 val defaultTarget = defaultPersonaName ?: "default"
@@ -203,13 +152,9 @@ fun PersonaPickerSheet(
                             onClick = {
                                 if (!starting) {
                                     starting = true
-                                    // Persist the choice before starting so doConnect reads it
-                                    // as the new session's workspace binding.
-                                    val workspaceId = selectedWorkspace?.id
-                                    scope.launch {
-                                        localStore.setLastWorkspaceId(workspaceId)
-                                        onStart(entry.targetName)
-                                    }
+                                    // The gateway resolves the persona's own
+                                    // auto-generated workspace; nothing to pick.
+                                    onStart(entry.targetName)
                                 }
                             },
                         ) {
@@ -258,26 +203,6 @@ fun PersonaPickerSheet(
 
         }
         }
-    }
-
-    if (showWorkspacePicker) {
-        WorkspacePickerDialog(
-            workspaces = workspaces,
-            selectedId = selectedWorkspace?.id,
-            onSelect = { selectedWorkspace = it; showWorkspacePicker = false },
-            onRegister = { showWorkspacePicker = false; showDirectoryBrowser = true },
-            onDismiss = { showWorkspacePicker = false },
-        )
-    }
-    if (showDirectoryBrowser) {
-        DirectoryBrowserDialog(
-            onRegistered = { workspace ->
-                workspaces = workspaces.filterNot { it.id == workspace.id } + workspace
-                selectedWorkspace = workspace
-                showDirectoryBrowser = false
-            },
-            onDismiss = { showDirectoryBrowser = false },
-        )
     }
 }
 

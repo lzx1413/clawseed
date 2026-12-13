@@ -310,6 +310,19 @@ pub async fn handle_api_persona_put(
     }
     *state.config.lock() = config;
 
+    // Auto-generate the persona's workspace (idempotent). A failure is logged
+    // and healed lazily when a session binds to this persona.
+    {
+        let roots = clawseed_config::workspace::effective_workspace_roots(&state.config.lock());
+        if let Err(e) = state
+            .workspaces
+            .lock()
+            .ensure_persona_workspace(&name, &roots)
+        {
+            tracing::warn!(persona = %name, error = %e, "persona workspace ensure failed");
+        }
+    }
+
     Json(serde_json::json!({"status": "ok", "name": name})).into_response()
 }
 
@@ -347,6 +360,11 @@ pub async fn handle_api_persona_delete(
             .into_response();
     }
     *state.config.lock() = config;
+
+    // The persona's workspace follows it: unregister only, files are kept.
+    if let Err(e) = state.workspaces.lock().remove_persona_workspace(&name) {
+        tracing::warn!(persona = %name, error = %e, "persona workspace unregister failed");
+    }
 
     Json(serde_json::json!({"status": "ok", "deleted": name})).into_response()
 }

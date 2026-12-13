@@ -420,7 +420,11 @@ class GatewayClient(
         }
     }
 
-    /** Browses subdirectories of [path] on the gateway host; null lists the default root. */
+    /**
+     * Browses subdirectories of [path] on the gateway host. The gateway requires
+     * a non-blank path: null/blank omits the query parameter and is rejected with
+     * 400 WORKSPACE_INVALID, so callers should pass a known workspace path.
+     */
     suspend fun directories(path: String? = null): Result<DirectoryListing> = withContext(Dispatchers.IO) {
         runCatching {
             val url = baseUrl.toHttpUrl().newBuilder()

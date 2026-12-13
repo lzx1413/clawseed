@@ -275,3 +275,68 @@ async fn persona_api_delete_removes_saved_entry() {
     .into_response();
     assert_eq!(get_response.status(), axum::http::StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn persona_put_and_delete_manage_the_persona_workspace() {
+    let (mut config, temp_dir) = config_with_temp_save_path();
+    let anchor = temp_dir.path().join("ws");
+    std::fs::create_dir_all(&anchor).unwrap();
+    config.workspace_dir = anchor.clone();
+    let state = test_state(config);
+    state.workspaces.lock().set_anchor(&anchor).unwrap();
+    let headers = axum::http::HeaderMap::new();
+    let body: PersonaPutBody = serde_json::from_value(serde_json::json!({})).unwrap();
+
+    let put = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("coder".to_string()),
+        axum::extract::Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(put.status(), axum::http::StatusCode::OK);
+
+    let ws_path = state.workspaces.lock().persona_workspace_path("coder");
+    assert!(ws_path.is_dir());
+    let ws = state
+        .workspaces
+        .lock()
+        .find_by_path(&ws_path.canonicalize().unwrap())
+        .expect("persona workspace registered");
+    assert_eq!(ws.title, "coder");
+
+    // The default persona keeps the anchor workspace; no extra entry.
+    let default_body: PersonaPutBody = serde_json::from_value(serde_json::json!({})).unwrap();
+    let put_default = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("default".to_string()),
+        axum::extract::Json(default_body),
+    )
+    .await
+    .into_response();
+    assert_eq!(put_default.status(), axum::http::StatusCode::OK);
+    assert_eq!(state.workspaces.lock().list().len(), 2);
+
+    // Deleting the persona unregisters its workspace but keeps the files.
+    let file = ws_path.join("keep.txt");
+    std::fs::write(&file, "x").unwrap();
+    let delete = handle_api_persona_delete(
+        axum::extract::State(state.clone()),
+        headers,
+        axum::extract::Path("coder".to_string()),
+    )
+    .await
+    .into_response();
+    assert_eq!(delete.status(), axum::http::StatusCode::OK);
+    assert!(
+        state
+            .workspaces
+            .lock()
+            .find_by_path(&ws_path.canonicalize().unwrap())
+            .is_none()
+    );
+    assert!(file.exists());
+    assert!(state.workspaces.lock().default_workspace().is_some());
+}

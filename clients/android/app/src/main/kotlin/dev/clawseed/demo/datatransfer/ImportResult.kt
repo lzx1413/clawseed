@@ -15,6 +15,8 @@ data class ImportResult(
     val importedConfig: Boolean = false,
     val importedBackupSettings: Boolean = false,
     val importedTasks: Int = 0,
+    val importedWorkspaceFiles: Int = 0,
+    val skippedWorkspaceFiles: Int = 0,
     val warnings: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
 ) {

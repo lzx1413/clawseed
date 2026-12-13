@@ -228,6 +228,44 @@ impl WorkspaceRegistry {
         Ok(removed)
     }
 
+    /// Deterministic directory of a persona's auto-generated workspace
+    /// (`<anchor>/personas/<slug-hash>`). The default persona has none.
+    pub fn persona_workspace_path(&self, name: &str) -> PathBuf {
+        self.anchor
+            .join("personas")
+            .join(persona_workspace_dirname(name))
+    }
+
+    /// Create and register a persona's workspace (idempotent). The default
+    /// persona maps to the anchor workspace and yields None. An existing
+    /// directory is reused as-is; its files are never overwritten.
+    pub fn ensure_persona_workspace(
+        &mut self,
+        name: &str,
+        roots: &[PathBuf],
+    ) -> Result<Option<Workspace>, RegistryError> {
+        if name == "default" || self.anchor.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let path = self.persona_workspace_path(name);
+        std::fs::create_dir_all(&path)?;
+        self.create(&path, Some(name), roots).map(Some)
+    }
+
+    /// Unregister a persona's workspace when the persona is deleted.
+    /// Files on disk are kept; returns whether an entry was removed.
+    pub fn remove_persona_workspace(&mut self, name: &str) -> Result<bool, RegistryError> {
+        if name == "default" || self.anchor.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let path = self.persona_workspace_path(name);
+        let canonical = canonical_workspace_path(&path).unwrap_or(path);
+        let Some(ws) = self.find_by_path(&canonical) else {
+            return Ok(false);
+        };
+        self.delete(&ws.id)
+    }
+
     fn save(&self) -> Result<(), RegistryError> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -301,6 +339,62 @@ impl std::fmt::Display for BindError {
 }
 
 impl std::error::Error for BindError {}
+
+/// Directory name for a persona's auto-generated workspace: a sanitized slug
+/// of the persona name plus a short content hash, so distinct names never
+/// collide (e.g. "My Bot" vs "my-bot") and unsafe characters cannot escape
+/// the personas/ directory. Unicode letters (incl. CJK) are kept.
+pub fn persona_workspace_dirname(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for c in name.chars() {
+        let c = if c.is_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' {
+            if prev_dash || slug.is_empty() {
+                continue;
+            }
+            prev_dash = true;
+        } else {
+            prev_dash = false;
+        }
+        slug.push(c);
+        if slug.chars().count() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "persona" } else { slug };
+    let digest = Sha256::digest(name.as_bytes());
+    format!("{slug}-{}", hex::encode(&digest[..4]))
+}
+
+/// Workspace id a new session should bind to when the client requested none:
+/// the persona's auto-generated workspace, or None (default anchor) for the
+/// default persona or a name without a config entry. Ensure failures are
+/// logged and fall back to the anchor so chat keeps working.
+pub fn persona_workspace_id_for_session(
+    registry: &mut WorkspaceRegistry,
+    config: &clawseed_config::schema::Config,
+    persona: Option<&str>,
+    roots: &[PathBuf],
+) -> Option<String> {
+    let name = persona.unwrap_or("default");
+    if name == "default" || !config.agents.contains_key(name) {
+        return None;
+    }
+    match registry.ensure_persona_workspace(name, roots) {
+        Ok(ws) => ws.map(|w| w.id),
+        Err(e) => {
+            tracing::warn!(persona = %name, error = %e, "persona workspace ensure failed; binding default anchor");
+            None
+        }
+    }
+}
 
 /// Resolve and persist the workspace binding for a session connection.
 ///
@@ -504,6 +598,90 @@ mod tests {
         assert_eq!(reg.list().len(), 2);
         assert!(
             reg.find_by_path(&new_anchor.canonicalize().unwrap())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn persona_dirname_is_safe_deterministic_and_collision_free() {
+        let a = persona_workspace_dirname("My Bot");
+        assert_eq!(a, persona_workspace_dirname("My Bot"));
+        assert_ne!(a, persona_workspace_dirname("my-bot"));
+        assert!(a.starts_with("My-Bot-"));
+        let evil = persona_workspace_dirname("../../etc/passwd");
+        assert!(!evil.contains('/') && !evil.contains(".."));
+        let cjk = persona_workspace_dirname("记忆管理员");
+        assert!(cjk.starts_with("记忆管理员-"));
+        assert!(persona_workspace_dirname("").starts_with("persona-"));
+        assert!(persona_workspace_dirname("...").starts_with("persona-"));
+    }
+
+    #[test]
+    fn ensure_persona_workspace_creates_registers_and_is_idempotent() {
+        let (_tmp, anchor, roots) = setup();
+        let mut reg = WorkspaceRegistry::ephemeral();
+        reg.set_anchor(&anchor).unwrap();
+        assert!(
+            reg.ensure_persona_workspace("default", &roots)
+                .unwrap()
+                .is_none()
+        );
+        let ws = reg
+            .ensure_persona_workspace("Memory Curator", &roots)
+            .unwrap()
+            .unwrap();
+        assert!(ws.path.starts_with(anchor.join("personas")));
+        assert!(ws.path.is_dir());
+        assert_eq!(ws.title, "Memory Curator");
+        let again = reg
+            .ensure_persona_workspace("Memory Curator", &roots)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.id, ws.id);
+        assert_eq!(reg.list().len(), 2);
+    }
+
+    #[test]
+    fn remove_persona_workspace_unregisters_but_keeps_files() {
+        let (_tmp, anchor, roots) = setup();
+        let mut reg = WorkspaceRegistry::ephemeral();
+        reg.set_anchor(&anchor).unwrap();
+        let ws = reg
+            .ensure_persona_workspace("coder", &roots)
+            .unwrap()
+            .unwrap();
+        let file = ws.path.join("keep.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(reg.remove_persona_workspace("coder").unwrap());
+        assert!(reg.find_by_path(&ws.path).is_none());
+        assert!(file.exists());
+        assert!(!reg.remove_persona_workspace("coder").unwrap());
+        assert!(!reg.remove_persona_workspace("default").unwrap());
+        assert!(reg.default_workspace().is_some());
+    }
+
+    #[test]
+    fn persona_session_resolution_skips_default_and_unknown() {
+        let (_tmp, anchor, roots) = setup();
+        let mut reg = WorkspaceRegistry::ephemeral();
+        reg.set_anchor(&anchor).unwrap();
+        let mut config = clawseed_config::schema::Config::default();
+        config.agents.insert(
+            "coder".to_string(),
+            clawseed_config::schema::AgentEntryConfig::default(),
+        );
+        assert!(persona_workspace_id_for_session(&mut reg, &config, None, &roots).is_none());
+        assert!(
+            persona_workspace_id_for_session(&mut reg, &config, Some("default"), &roots).is_none()
+        );
+        assert!(
+            persona_workspace_id_for_session(&mut reg, &config, Some("ghost"), &roots).is_none()
+        );
+        let id = persona_workspace_id_for_session(&mut reg, &config, Some("coder"), &roots)
+            .expect("coder workspace");
+        assert_eq!(reg.get(&id).unwrap().title, "coder");
+        assert!(
+            reg.find_by_path(&reg.persona_workspace_path("coder"))
                 .is_some()
         );
     }

@@ -112,18 +112,6 @@
     <string name="persona_start">聊天</string>
     <string name="persona_load_failed">加载分身失败</string>
     <string name="persona_picker_empty">还没有自定义分身。可从侧边栏的“分身”入口创建。</string>
-    <string name="workspace_picker_label">工作目录</string>
-    <string name="workspace_default">默认工作目录</string>
-    <string name="workspace_picker_title">选择工作目录</string>
-    <string name="workspace_register_new">注册新目录</string>
-    <string name="workspace_browser_title">选择目录</string>
-    <string name="workspace_browser_up">上一级</string>
-    <string name="workspace_browser_empty">没有子目录</string>
-    <string name="workspace_browser_register">注册当前目录</string>
-    <string name="workspace_title_label">标题（可选）</string>
-    <string name="workspace_title_placeholder">默认使用目录名</string>
-    <string name="workspace_load_failed">目录加载失败：%1$s</string>
-    <string name="workspace_register_failed">注册失败：%1$s</string>
     <string name="persona_manage">管理</string>
     <string name="persona_current_desc">此会话已绑定该分身。修改分身配置只影响新会话。</string>
     <string name="chat_input_placeholder">输入消息…</string>
@@ -274,6 +262,11 @@
     <string name="data_import_summary_personality">%1$d 个人格文件</string>
     <string name="data_import_summary_user_profile">%1$d 条用户画像</string>
     <string name="data_import_summary_user_profile_skipped">已跳过 %1$d 条用户画像</string>
+    <string name="data_import_summary_workspaces">%1$d 个工作区文件</string>
+    <string name="data_import_summary_workspaces_skipped">已跳过 %1$d 个工作区文件</string>
+    <string name="data_import_workspace_outside">工作区“%1$s”位于应用工作区之外，未包含在备份中</string>
+    <string name="data_import_workspace_register_failed">工作区“%1$s”已恢复，但重新注册失败：%2$s</string>
+    <string name="data_import_workspace_register_unavailable">网关未运行，%1$d 个已恢复的工作区未能重新注册</string>
     <string name="data_export_missing_manifest">导出文件缺少 manifest.json</string>
     <string name="data_export_version_incompatible">导出文件格式版本不兼容 (v%1$d > v%2$d)</string>
     <string name="data_export_missing_category">导出文件中不包含 %1$s 数据</string>
@@ -298,6 +291,8 @@
     <string name="enum_data_category_personality_desc">导出 SOUL.md 等人格文件</string>
     <string name="enum_data_category_user_profile">用户画像</string>
     <string name="enum_data_category_user_profile_desc">导出已保存的偏好、推断信息和已拒绝条目</string>
+    <string name="enum_data_category_workspaces">工作区</string>
+    <string name="enum_data_category_workspaces_desc">导出各分身的工作区文件以及注册在应用工作区内的自定义工作区目录</string>
 
     <!-- ImportStrategy enum -->
     <string name="enum_import_strategy_replace">替换</string>

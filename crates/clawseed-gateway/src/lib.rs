@@ -509,7 +509,7 @@ pub async fn run_gateway(
     // ── Workspace registry (anchor + registered project directories) ──
     let workspaces = {
         let registry_path = config.workspace_dir.join("gateway").join("workspaces.json");
-        let registry = match workspace_registry::WorkspaceRegistry::load_or_init(
+        let mut registry = match workspace_registry::WorkspaceRegistry::load_or_init(
             &config.workspace_dir,
             registry_path,
         ) {
@@ -521,6 +521,14 @@ pub async fn run_gateway(
                 reg
             }
         };
+        // Auto-generate workspaces for existing personas (idempotent; covers
+        // upgrades and restored configs). Failures heal lazily at bind time.
+        let roots = clawseed_config::workspace::effective_workspace_roots(&config);
+        for name in config.agents.keys() {
+            if let Err(e) = registry.ensure_persona_workspace(name, &roots) {
+                tracing::warn!(persona = %name, error = %e, "persona workspace ensure failed at startup");
+            }
+        }
         Arc::new(parking_lot::Mutex::new(registry))
     };
 

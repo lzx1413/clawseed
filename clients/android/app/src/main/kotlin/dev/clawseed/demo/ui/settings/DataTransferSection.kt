@@ -1319,6 +1319,7 @@ private val STRATEGY_CATEGORIES = setOf(
     DataCategory.SKILLS,
     DataCategory.PLUGINS,
     DataCategory.USER_PROFILE,
+    DataCategory.WORKSPACES,
 )
 
 private val DataCategory.defaultStrategy: ImportStrategy
@@ -1330,6 +1331,7 @@ private val DataCategory.defaultStrategy: ImportStrategy
         DataCategory.SKILLS -> ImportStrategy.MERGE
         DataCategory.USER_PROFILE -> ImportStrategy.MERGE
         DataCategory.PERSONALITY -> ImportStrategy.REPLACE
+        DataCategory.WORKSPACES -> ImportStrategy.MERGE
     }
 
 private val DataCategory.defaultStrategies: List<ImportStrategy>
@@ -1343,6 +1345,7 @@ private val DataCategory.defaultStrategies: List<ImportStrategy>
             ImportStrategy.APPEND,
             ImportStrategy.REPLACE,
         )
+        DataCategory.WORKSPACES -> listOf(ImportStrategy.MERGE, ImportStrategy.REPLACE)
         else -> listOf(ImportStrategy.REPLACE)
     }
 
@@ -1379,6 +1382,12 @@ private fun ImportResult.summaryString(): String {
     }
     if (skippedProfileItems > 0) {
         parts.add(stringResource(R.string.data_import_summary_user_profile_skipped, skippedProfileItems))
+    }
+    if (importedWorkspaceFiles > 0) {
+        parts.add(stringResource(R.string.data_import_summary_workspaces, importedWorkspaceFiles))
+    }
+    if (skippedWorkspaceFiles > 0) {
+        parts.add(stringResource(R.string.data_import_summary_workspaces_skipped, skippedWorkspaceFiles))
     }
     return parts.joinToString(", ")
 }

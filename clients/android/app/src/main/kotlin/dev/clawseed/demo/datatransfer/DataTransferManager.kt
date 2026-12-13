@@ -39,6 +39,10 @@ class DataTransferManager(private val context: Context) {
     private val taskStore = ScheduledTaskStore(context)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private fun pluginArchive() = PluginArchive(File(configManager.workspaceDir(), ".clawseed/plugins"), configManager.ensureConfig())
+    private fun workspaceArchive() = WorkspaceArchive(
+        anchor = configManager.workspaceDir(),
+        registry = File(configManager.workspaceDir(), "gateway/workspaces.json"),
+    )
     private val webDav = WebDavSyncClient()
 
     data class LocalBackupResult(val name: String, val bytes: Long)
@@ -284,6 +288,7 @@ class DataTransferManager(private val context: Context) {
                     DataCategory.SKILLS -> exportSkills(zipOut)
                     DataCategory.USER_PROFILE -> exportUserProfile(zipOut)
                     DataCategory.PERSONALITY -> exportPersonality(zipOut)
+                    DataCategory.WORKSPACES -> workspaceArchive().export(zipOut)
                 }
             }
 
@@ -438,6 +443,8 @@ class DataTransferManager(private val context: Context) {
             var importedBackupSettings = false
             var importedConfig = false
             var importedTasks = 0
+            var importedWorkspaceFiles = 0
+            var skippedWorkspaceFiles = 0
 
             for (category in categories.sortedBy { if (it == DataCategory.PLUGINS) 1 else 0 }) {
                 if (category !in availableInZip) {
@@ -493,6 +500,19 @@ class DataTransferManager(private val context: Context) {
                         DataCategory.PERSONALITY -> {
                             importedPersonalityFiles = importPersonality(tempDir)
                         }
+                        DataCategory.WORKSPACES -> {
+                            val strategy = strategies[category] ?: ImportStrategy.MERGE
+                            val restored = workspaceArchive().restore(
+                                root = tempDir.resolve("workspaces"),
+                                replace = strategy == ImportStrategy.REPLACE,
+                            )
+                            importedWorkspaceFiles = restored.written
+                            skippedWorkspaceFiles = restored.skipped
+                            for (title in restored.outside) {
+                                warnings.add(context.getString(R.string.data_import_workspace_outside, title))
+                            }
+                            registerRestoredWorkspaces(restored.custom, warnings)
+                        }
                     }
                 } catch (e: Exception) {
                     errors.add(context.getString(R.string.data_category_import_failed, category.label(context), e.message ?: ""))
@@ -536,6 +556,8 @@ class DataTransferManager(private val context: Context) {
                 importedConfig = importedConfig,
                 importedBackupSettings = importedBackupSettings,
                 importedTasks = importedTasks,
+                importedWorkspaceFiles = importedWorkspaceFiles,
+                skippedWorkspaceFiles = skippedWorkspaceFiles,
                 warnings = warnings,
                 errors = errors,
             ))
@@ -859,6 +881,39 @@ class DataTransferManager(private val context: Context) {
         }
 
         return files.size
+    }
+
+    /**
+     * Re-register custom workspaces restored from an archive. Persona
+     * workspaces are re-registered by the gateway itself; custom ones only
+     * exist in `gateway/workspaces.json`, which is intentionally not restored
+     * (it contains absolute paths from the source device). Registration is
+     * best effort: an unavailable gateway or rejected path becomes a warning.
+     */
+    private suspend fun registerRestoredWorkspaces(
+        custom: List<WorkspaceArchive.Custom>,
+        warnings: MutableList<String>,
+    ) {
+        if (custom.isEmpty()) return
+        if (!ClawSeedAndroid.isInitialized) {
+            warnings.add(
+                context.getString(R.string.data_import_workspace_register_unavailable, custom.size),
+            )
+            return
+        }
+        val client = ClawSeedAndroid.gatewayClient()
+        for (workspace in custom) {
+            client.createWorkspace(workspace.path.absolutePath, workspace.title)
+                .onFailure { e ->
+                    warnings.add(
+                        context.getString(
+                            R.string.data_import_workspace_register_failed,
+                            workspace.title ?: workspace.path.name,
+                            e.message ?: "",
+                        ),
+                    )
+                }
+        }
     }
 
     // --- Helpers --------------------------------------------------------

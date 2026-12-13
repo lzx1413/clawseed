@@ -1200,10 +1200,10 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 } else {
                     persona
                 }
-                // New sessions bind to the last-used workspace chosen in the picker;
-                // resumes keep the server-side binding (workspaceId stays null).
-                val targetWorkspace = if (sessionId == null) localStore.lastWorkspaceId.first() else null
-                val session = sessionManager().connect(sessionId, targetPersona, targetWorkspace)
+                // Workspace binding is persona-owned and resolved by the
+                // gateway: new sessions bind the persona's auto-generated
+                // workspace, resumes keep the server-side binding.
+                val session = sessionManager().connect(sessionId, targetPersona, null)
                 currentSession = session
 
                 val sid = session.sessionInfo.value?.sessionId ?: sessionId

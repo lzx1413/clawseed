@@ -255,16 +255,26 @@ pub(crate) async fn run_gateway_chat_with_tools(
                 }
             }
             agent.set_memory_session_id(Some(sid.to_string()));
-            // Workspace binding (X-Workspace-Id): tools operate in the bound
-            // directory; internal state stays in the anchor.
+            // Workspace binding: an explicit X-Workspace-Id wins; otherwise
+            // the persona's auto-generated workspace (default → anchor).
+            // Tools operate in the bound directory; internal state stays in
+            // the anchor.
             let roots = clawseed_config::workspace::effective_workspace_roots(&config);
-            let registry = _state.workspaces.lock();
+            let mut registry = _state.workspaces.lock();
+            let requested = workspace_id.map(str::to_owned).or_else(|| {
+                crate::workspace_registry::persona_workspace_id_for_session(
+                    &mut registry,
+                    &config,
+                    effective_persona,
+                    &roots,
+                )
+            });
             let ws = crate::workspace_registry::resolve_session_workspace(
                 _state.session_backend.as_deref(),
                 &registry,
                 &roots,
                 &format!("gw_{sid}"),
-                workspace_id,
+                requested.as_deref(),
                 None,
             )
             .map_err(|e| anyhow::anyhow!("{}: {}", e.code(), e))?;

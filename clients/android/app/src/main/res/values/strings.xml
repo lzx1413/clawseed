@@ -112,18 +112,6 @@
     <string name="persona_start">Chat</string>
     <string name="persona_load_failed">Failed to load personas</string>
     <string name="persona_picker_empty">No custom personas yet. Create one from Personas in the sidebar.</string>
-    <string name="workspace_picker_label">Workspace</string>
-    <string name="workspace_default">Default workspace</string>
-    <string name="workspace_picker_title">Choose workspace</string>
-    <string name="workspace_register_new">Register new directory</string>
-    <string name="workspace_browser_title">Select directory</string>
-    <string name="workspace_browser_up">Up one level</string>
-    <string name="workspace_browser_empty">No subdirectories</string>
-    <string name="workspace_browser_register">Register this directory</string>
-    <string name="workspace_title_label">Title (optional)</string>
-    <string name="workspace_title_placeholder">Defaults to the directory name</string>
-    <string name="workspace_load_failed">Failed to load directories: %1$s</string>
-    <string name="workspace_register_failed">Registration failed: %1$s</string>
     <string name="persona_manage">Manage</string>
     <string name="persona_current_desc">This session is bound to this persona. Edits affect new sessions.</string>
     <string name="chat_input_placeholder">Enter message…</string>
@@ -274,6 +262,11 @@
     <string name="data_import_summary_personality">%1$d personality files</string>
     <string name="data_import_summary_user_profile">%1$d profile items</string>
     <string name="data_import_summary_user_profile_skipped">%1$d profile items skipped</string>
+    <string name="data_import_summary_workspaces">%1$d workspace files</string>
+    <string name="data_import_summary_workspaces_skipped">%1$d workspace files skipped</string>
+    <string name="data_import_workspace_outside">Workspace “%1$s” lives outside the app workspace and was not backed up</string>
+    <string name="data_import_workspace_register_failed">Workspace “%1$s” was restored but could not be re-registered: %2$s</string>
+    <string name="data_import_workspace_register_unavailable">%1$d restored workspace(s) could not be re-registered because the gateway is not running</string>
     <string name="data_export_missing_manifest">Export file missing manifest.json</string>
     <string name="data_export_version_incompatible">Export file format version incompatible (v%1$d > v%2$d)</string>
     <string name="data_export_missing_category">Export file does not contain %1$s data</string>
@@ -298,6 +291,8 @@
     <string name="enum_data_category_personality_desc">Export SOUL.md and other personality files</string>
     <string name="enum_data_category_user_profile">User Profile</string>
     <string name="enum_data_category_user_profile_desc">Export saved preferences, inferred details, and rejected items</string>
+    <string name="enum_data_category_workspaces">Workspaces</string>
+    <string name="enum_data_category_workspaces_desc">Export per-persona workspace files and custom workspace directories registered inside the app workspace</string>
 
     <!-- ImportStrategy enum -->
     <string name="enum_import_strategy_replace">Replace</string>

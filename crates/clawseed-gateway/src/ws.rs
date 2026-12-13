@@ -376,13 +376,23 @@ async fn handle_socket(
     // exists fails the connection instead of silently falling back.
     let roots = clawseed_config::workspace::effective_workspace_roots(&config);
     let session_workspace = {
-        let registry = state.workspaces.lock();
+        let mut registry = state.workspaces.lock();
+        // No explicit workspace requested: bind to the persona's
+        // auto-generated workspace (default persona → anchor).
+        let requested = workspace_id.as_deref().map(str::to_owned).or_else(|| {
+            crate::workspace_registry::persona_workspace_id_for_session(
+                &mut registry,
+                &config,
+                persona.as_deref(),
+                &roots,
+            )
+        });
         crate::workspace_registry::resolve_session_workspace(
             state.session_backend.as_deref(),
             &registry,
             &roots,
             &session_key,
-            workspace_id.as_deref(),
+            requested.as_deref(),
             cwd.as_deref(),
         )
     };
