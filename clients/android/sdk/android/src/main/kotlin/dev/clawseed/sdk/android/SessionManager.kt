@@ -56,6 +56,9 @@ class SessionManager internal constructor(
     private val _generatingSessionCount = MutableStateFlow(0)
     /** Number of pooled sessions with an active Agent turn. */
     val generatingSessionCount: StateFlow<Int> = _generatingSessionCount.asStateFlow()
+    private val _generatingSessionIds = MutableStateFlow<Set<String>>(emptySet())
+    /** IDs of pooled sessions with an active Agent turn. */
+    val generatingSessionIds: StateFlow<Set<String>> = _generatingSessionIds.asStateFlow()
     private val _pooledSessions = MutableStateFlow<Map<String, ClawSeedSession>>(emptyMap())
     /** Snapshot used by UI caches to release state when a session leaves the pool. */
     val pooledSessions = _pooledSessions.asStateFlow()
@@ -102,8 +105,11 @@ class SessionManager internal constructor(
             // A late accumulator callback must not resurrect a session that was already
             // removed from the pool and released by the manager.
             if (!sessions.containsKey(sessionId)) return
-            generatingSessions.add(sessionId)
+            if (generatingSessions.add(sessionId)) {
+                _generatingSessionIds.value = generatingSessions.toSet()
+            }
         } else if (generatingSessions.remove(sessionId)) {
+            _generatingSessionIds.value = generatingSessions.toSet()
             scope.launch { poolMutex.withLock { evictIfNeeded() } }
         }
         _generatingSessionCount.update { generatingSessions.size }
@@ -235,7 +241,9 @@ class SessionManager internal constructor(
         val session = sessions.remove(sessionId) ?: return
         generationObservers.remove(sessionId)?.cancel()
         lastAccessTime.remove(sessionId)
-        generatingSessions.remove(sessionId)
+        if (generatingSessions.remove(sessionId)) {
+            _generatingSessionIds.value = generatingSessions.toSet()
+        }
         _generatingSessionCount.update { generatingSessions.size }
         _pooledSessions.value = sessions.toMap()
         if (_activeSessionId.value == sessionId) {

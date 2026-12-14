@@ -1,5 +1,17 @@
 package dev.clawseed.demo.ui.drawer
 
+import android.provider.Settings
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
@@ -255,6 +267,7 @@ fun SessionDrawer(
             workspaceLabel = session.workspaceTitle?.takeIf { it.isNotBlank() },
             isSelected = if (selectionMode) session.id in selectedIds else session.id == currentSessionId,
             isPinned = pinned,
+            isRunning = session.id in uiState.runningSessionIds,
             selectionMode = selectionMode,
             actionsEnabled = !deleting,
             onSelect = { if (selectionMode) toggleSelected(session.id) else onSelectSession(session.id) },
@@ -575,6 +588,77 @@ private fun PersonaGroupHeader(
     }
 }
 
+/**
+ * High-saturation breathing dot shown next to a conversation title while its
+ * Agent turn is running. Uses the active theme accent so it follows the user's
+ * selected color, and falls back to a static dot when animations are disabled.
+ */
+@Composable
+private fun RunningPulseDot() {
+    val color = MaterialTheme.colorScheme.primary
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        ) > 0f
+    }
+    val description = stringResource(R.string.drawer_session_running)
+
+    if (!animationsEnabled) {
+        RunningDot(color = color, alpha = 1f, scale = 1f, description = description)
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "session-running-pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "session-running-alpha",
+    )
+    val scale by transition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "session-running-scale",
+    )
+    RunningDot(color = color, alpha = alpha, scale = scale, description = description)
+}
+
+@Composable
+private fun RunningDot(color: Color, alpha: Float, scale: Float, description: String) {
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .semantics(mergeDescendants = true) { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(15.dp)
+                .background(color.copy(alpha = 0.22f), CircleShape),
+        )
+        Box(
+            Modifier
+                .size(7.dp)
+                .background(color, CircleShape),
+        )
+    }
+}
+
 @Composable
 private fun SessionItem(
     session: SessionSummary,
@@ -584,6 +668,7 @@ private fun SessionItem(
     actionsEnabled: Boolean,
     isSelected: Boolean,
     isPinned: Boolean,
+    isRunning: Boolean,
     selectionMode: Boolean,
     onSelect: () -> Unit,
     onLongClick: () -> Unit,
@@ -621,6 +706,10 @@ private fun SessionItem(
         label = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isRunning) {
+                        RunningPulseDot()
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         text = session.name ?: session.id.take(8),
                         maxLines = 1,

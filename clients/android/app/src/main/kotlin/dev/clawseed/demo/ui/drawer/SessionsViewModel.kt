@@ -23,6 +23,8 @@ data class SessionsUiState(
     val pinnedSessionIds: Set<String> = emptySet(),
     val collapsedPersonaKeys: Set<String> = emptySet(),
     val deletingSessionIds: Set<String> = emptySet(),
+    /** Sessions with an active Agent turn, used to show the running indicator. */
+    val runningSessionIds: Set<String> = emptySet(),
     val isLoading: Boolean = true,
     val error: String? = null,
     val deletionError: String? = null,
@@ -44,6 +46,14 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             localStore.collapsedHistoryPersonas.collect { keys ->
                 _uiState.value = _uiState.value.copy(collapsedPersonaKeys = keys)
+            }
+        }
+        viewModelScope.launch {
+            val ready = withTimeoutOrNull(15_000) { ClawSeedAndroid.awaitInit(); true } ?: false
+            if (!ready) return@launch
+            val manager = runCatching { ClawSeedAndroid.sessionManager() }.getOrNull() ?: return@launch
+            manager.generatingSessionIds.collect { ids ->
+                _uiState.value = _uiState.value.copy(runningSessionIds = ids)
             }
         }
     }

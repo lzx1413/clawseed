@@ -298,6 +298,36 @@ class SessionManagerTest {
     }
 
     @Test
+    fun generatingSessionIdsTrackActiveTurns() = runTest {
+        val manager = SessionManager(
+            ClawSeedConfig("http://localhost"),
+            sessionFactory = { FakeSession() },
+            scope = backgroundScope,
+        )
+        manager.connect("generating")
+
+        manager.setSessionGenerating("generating", true)
+        assertEquals(setOf("generating"), manager.generatingSessionIds.value)
+
+        manager.setSessionGenerating("generating", false)
+        assertTrue(manager.generatingSessionIds.value.isEmpty())
+    }
+
+    @Test
+    fun disconnectRemovesSessionFromGeneratingIds() = runTest {
+        val manager = SessionManager(
+            ClawSeedConfig("http://localhost"),
+            sessionFactory = { FakeSession() },
+            scope = backgroundScope,
+        )
+        manager.connect("generating")
+        manager.setSessionGenerating("generating", true)
+
+        manager.disconnect("generating")
+        assertTrue(manager.generatingSessionIds.value.isEmpty())
+    }
+
+    @Test
     fun cancelledConnectClosesUnpooledSession() = runTest {
         val failed = FakeSession(onConnect = { throw CancellationException("switched away") })
         val manager = SessionManager(

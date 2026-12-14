@@ -41,6 +41,7 @@
     <string name="drawer_pin">Pin conversation</string>
     <string name="drawer_unpin">Unpin conversation</string>
     <string name="drawer_pinned">Pinned conversation</string>
+    <string name="drawer_session_running">Generating reply</string>
     <string name="task_next_run">Next: %1$s</string>
     <string name="task_last_run">Last run: %1$s</string>
     <string name="task_paused">Schedule paused</string>

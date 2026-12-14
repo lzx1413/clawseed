@@ -41,6 +41,7 @@
     <string name="drawer_pin">置顶会话</string>
     <string name="drawer_unpin">取消置顶</string>
     <string name="drawer_pinned">已置顶会话</string>
+    <string name="drawer_session_running">正在生成回复</string>
     <string name="task_next_run">下次执行：%1$s</string>
     <string name="task_last_run">上次执行：%1$s</string>
     <string name="task_paused">定时执行已暂停</string>
