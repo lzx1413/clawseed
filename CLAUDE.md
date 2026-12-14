@@ -8,6 +8,7 @@ This file is the short operating guide for Claude Code in this repository. Keep 
 - Before starting development work, write a short plan and ask the user to confirm it. Do not begin implementation until the user confirms.
 - If unclear or risky details appear during development, stop and ask the user before proceeding.
 - Use detailed Angular-style commit messages: `type(scope): subject`. Include a commit body for non-trivial changes explaining what changed, why it changed, and how it was verified.
+- Commit directly on the current branch. Do not create a new branch automatically unless the user explicitly asks for one.
 
 ## Common Commands
 
