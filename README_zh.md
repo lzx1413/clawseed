@@ -23,20 +23,21 @@
 
 ---
 
-ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway、Agent 循环、记忆和工具都在设备本地执行，只有你选择的 LLM 提供商通过网络访问。安装 APK、配置提供商即可开始对话，无需自建服务器。
+ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway、Agent 循环、记忆和工具都在设备本地执行；数据只会因你选择的 LLM 提供商、模型下载，以及你主动开启的备份或更新而离开手机。安装 APK、配置提供商即可开始对话，无需自建服务器。
 
 ## 功能
 
-- **流式聊天与附件** — Markdown 渲染，支持图片、PDF、DOCX、Markdown、文本和 CSV 文件参与对话
-- **分身系统** — 为不同任务设置独立人格、模型、思考模式、记忆、工具和技能的专属助手
+- **流式聊天与富媒体** — 内容寻址的图片、音频、视频和文档（PDF、DOCX、Markdown、文本、CSV）统一管线，支持流式上传、断点续读，以及 LaTeX、Markdown、表格和代码高亮
+- **分身系统** — 为不同任务设置独立人格、模型、思考模式、记忆、工具、技能、插件准入，并自动拥有独立工作区的专属助手
+- **技能系统** — 按需加载的可复用多步工作流，可声明权限，上下文压缩后仍然生效
 - **持续积累的记忆** — 会话记忆、结构化用户画像和跨会话的知识图谱记忆
 - **定时任务与语音** — 可重复的定时提示（每日/工作日/单次），可选的语音播报
 - **跨应用工具** — 通过 CETP 调用其他 Android App 暴露的能力，例如九财花的持仓与行情数据
-- **端内与 Linux 工具** — 内置设备信息、位置工具；可选 arm64 Linux 运行时承载 Python/Node.js 插件和 CLI 工具
-- **多 Workspace** — 每个会话绑定到独立项目目录，记忆、技能与人格仍集中在同一锚点；Android 可选开启共享存储访问
-- **提供商自由** — DeepSeek、通义千问、OpenAI 兼容接口、Anthropic、Ollama 等预设，以及支持 ChatGPT 登录的自定义渠道
-- **思考与掌控** — 可折叠的扩展思维链卡片、一键重新生成、会话管理和 token 用量统计
-- **主题** — 浅色、深色和 OLED 模式
+- **端内与 Linux 工具** — 内置设备信息、位置工具；可选 arm64 或 x86_64 Linux 运行时承载 Python/Node.js 插件和 CLI 工具，支持插件热重载与单次调用文件暂存
+- **多 Workspace** — 每个分身和会话绑定到独立项目目录，记忆、技能与人格仍集中在同一锚点；支持 Workspace 备份恢复，Android 可选开启共享存储访问
+- **提供商自由** — DeepSeek、通义千问、OpenAI 兼容接口、Anthropic、Ollama、OpenCode 等预设，以及支持 ChatGPT 登录的自定义渠道
+- **思考与掌控** — 可折叠的扩展思维链卡片、上下文压力环与用量详情、一键重新生成、会话管理和平板双栏布局
+- **主题与手感** — 浅色、深色和 OLED 模式，六种配色预设与自定义色相，可选触觉反馈
 
 ## 快速开始
 
@@ -44,11 +45,11 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 2. 打开应用，在设置中配置 Provider 和模型。
 3. 开始对话；按需添加附件、创建分身或设置定时提示。
 
-安装与使用细节：[Android 使用指南](docs/zh/android-demo.md) · [附件使用说明](docs/zh/android-file-attachments.md) · [全部版本](https://github.com/lzx1413/clawseed/releases)
+安装与使用细节：[Android 使用指南](docs/zh/android-demo.md) · [媒体与附件](docs/zh/android-file-attachments.md) · [全部版本](https://github.com/lzx1413/clawseed/releases)
 
 ## 动态
 
-- **ClawSeed Android 2.4.0** — 不再内置 embedding 模型，改为应用内下载（SHA-256 校验、断点续传）。新增知识图谱记忆、自定义模型渠道与 ChatGPT 登录、统一推理强度控制，Rust runtime 升级至 0.7.0。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.4.3** — media v2 带来内容寻址的媒体存储，统一图片、音频、视频和文档，支持流式上传与 Range 读取。分身现在拥有自动生成的工作区，并掌管工具、技能与插件准入以及单分身工具循环上限；备份新增 Workspaces 分类，Rust runtime 升级至 0.7.3。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

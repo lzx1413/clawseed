@@ -23,20 +23,21 @@
 
 ---
 
-ClawSeed is an AI agent app that runs on your Android phone. The gateway, agent loop, memory, and tools execute on-device; only the LLM provider you choose is reached over the network. Install the APK, pick a provider, and start chatting — no server required.
+ClawSeed is an AI agent app that runs on your Android phone. The gateway, agent loop, memory, and tools execute on-device; your data leaves the phone only for the LLM provider you choose, model downloads, and the backups or updates you opt into. Install the APK, pick a provider, and start chatting — no server required.
 
 ## Features
 
-- **Streaming chat with attachments** — Markdown rendering plus image, PDF, DOCX, Markdown, text, and CSV files in the conversation
-- **Personas** — focused assistants with their own personality, model, thinking mode, memory, tools, and skills
+- **Streaming chat with rich media** — content-addressed media for images, audio, video, and documents (PDF, DOCX, Markdown, text, CSV), with streamed uploads, resumable reads, LaTeX, Markdown, tables, and code highlighting
+- **Personas** — focused assistants with their own personality, model, thinking mode, memory, tools, skills, plugin admission, and a generated workspace
+- **Skills** — reusable multi-step workflows loaded on demand, permission-scoped, and kept active across context compaction
 - **Memory that accumulates** — conversation memory, a structured user profile, and knowledge-graph memory across sessions
 - **Scheduled tasks & voice** — repeatable scheduled prompts (daily / weekday / once) and optional text-to-speech playback
 - **Cross-app tools** — capabilities exposed by other Android apps through CETP, such as Jiucaihua portfolio and market data
-- **On-device & Linux tools** — device info and location built in; an optional arm64 Linux runtime runs Python/Node.js plugins and CLI tools
-- **Multiple workspaces** — bind each session to a project directory while memory, skills and personality stay in one anchor; optional shared-storage access on Android
-- **Provider freedom** — presets for DeepSeek, Qwen, OpenAI-compatible APIs, Anthropic, Ollama, and more, plus custom channels with ChatGPT sign-in
-- **Thinking & control** — collapsible extended-thinking cards, one-tap regenerate, session management, and token usage metrics
-- **Themes** — light, dark, and OLED modes
+- **On-device & Linux tools** — device info and location built in; an optional arm64 or x86_64 Linux runtime runs Python/Node.js plugins and CLI tools, with plugin hot-reload and per-call file staging
+- **Multiple workspaces** — each persona and session binds to a project directory while memory, skills and personality stay in one anchor; workspace backup/restore and optional shared-storage access on Android
+- **Provider freedom** — presets for DeepSeek, Qwen, OpenAI-compatible APIs, Anthropic, Ollama, OpenCode, and more, plus custom channels with ChatGPT sign-in
+- **Thinking & control** — collapsible extended-thinking cards, a context-pressure ring with usage details, one-tap regenerate, session management, and a two-pane tablet layout
+- **Themes & feel** — light, dark, and OLED modes, six accent presets with a custom hue picker, and optional haptic feedback
 
 ## Get started
 
@@ -44,11 +45,11 @@ ClawSeed is an AI agent app that runs on your Android phone. The gateway, agent 
 2. Open the app and configure a provider and model in Settings.
 3. Start a conversation; attach files, create personas, or schedule prompts as needed.
 
-Setup details: [Android guide](docs/en/android-demo.md) · [Supported attachments](docs/en/android-file-attachments.md) · [All releases](https://github.com/lzx1413/clawseed/releases)
+Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachments](docs/en/android-file-attachments.md) · [All releases](https://github.com/lzx1413/clawseed/releases)
 
 ## News
 
-- **ClawSeed Android 2.4.0** — the embedding model is no longer bundled; the app downloads it in-app with checksum verification and resume support. Adds knowledge-graph memory, custom model channels with ChatGPT sign-in, and unified reasoning-effort controls on Rust runtime 0.7.0. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.3** — media v2 brings a content-addressed store for images, audio, video, and documents, with streamed uploads and range reads. Personas now own generated workspaces plus tool, skill, and plugin admission with per-persona tool-loop caps, and backups gain a Workspaces category, on Rust runtime 0.7.3. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 
