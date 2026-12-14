@@ -182,6 +182,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         "memory_namespace": config.agent.memory_namespace,
         "provider": provider_id,
         "allowed_tools": config.agent.allowed_tools,
+        "tools_configured": false,
         "denied_tools": config.agent.denied_tools,
         "denied_skills": config.skills.excluded,
         "model": provider.and_then(|entry| entry.model.clone()),
@@ -199,6 +200,15 @@ fn persona_entry_json(
     entry: &clawseed_config::schema::AgentEntryConfig,
     is_persona: bool,
 ) -> serde_json::Value {
+    // Explicit no-tools selections are stored with a sentinel that never
+    // matches; hide it from clients and expose a flag instead so they can tell
+    // "configured none" apart from a legacy entry that inherits global tools.
+    let tools_configured = !entry.allowed_tools.is_empty();
+    let allowed_tools: Vec<&String> = entry
+        .allowed_tools
+        .iter()
+        .filter(|tool| tool.as_str() != clawseed_config::schema::PERSONA_NO_TOOLS)
+        .collect();
     serde_json::json!({
         "name": name,
         "is_persona": is_persona,
@@ -208,7 +218,8 @@ fn persona_entry_json(
         "has_system_prompt": entry.system_prompt.is_some(),
         "memory_namespace": entry.memory_namespace,
         "provider": entry.provider,
-        "allowed_tools": entry.allowed_tools,
+        "allowed_tools": allowed_tools,
+        "tools_configured": tools_configured,
         "denied_tools": entry.denied_tools,
         "denied_skills": entry.denied_skills,
         "model": entry.model,
@@ -224,8 +235,9 @@ fn persona_entry_json(
 /// PUT /api/personas/:name — upsert a persona's override fields.
 ///
 /// Body fields are optional; only provided fields are overwritten. The entry's
-/// `api_key` is preserved if it already exists. Setting all override fields to
-/// null/empty effectively demotes the entry back to a plain named API key.
+/// `api_key` is preserved if it already exists. An empty `allowed_tools` is
+/// stored as an explicit no-tools sentinel, so it is not confused with a legacy
+/// entry that inherits the global allow list.
 #[derive(Deserialize)]
 pub struct PersonaPutBody {
     #[serde(default)]
@@ -282,13 +294,21 @@ pub async fn handle_api_persona_put(
 
     // Upsert, preserving any existing api_key.
     let existing = config.agents.get(&name).cloned();
+    // An empty selection is an explicit "no tools" choice from the client.
+    // Persist it as a sentinel so it stays distinguishable from a legacy entry
+    // whose empty list inherits the global allow list.
+    let allowed_tools = if body.allowed_tools.is_empty() {
+        vec![clawseed_config::schema::PERSONA_NO_TOOLS.to_string()]
+    } else {
+        body.allowed_tools
+    };
     let entry = clawseed_config::schema::AgentEntryConfig {
         provider: body.provider,
         api_key: existing.and_then(|e| e.api_key),
         identity: body.identity,
         system_prompt: body.system_prompt,
         memory_namespace: body.memory_namespace,
-        allowed_tools: body.allowed_tools,
+        allowed_tools,
         denied_tools: body.denied_tools,
         denied_skills: body.denied_skills,
         model: body.model,

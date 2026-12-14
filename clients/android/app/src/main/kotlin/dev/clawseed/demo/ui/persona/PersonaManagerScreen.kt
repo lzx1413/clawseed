@@ -451,7 +451,10 @@ private fun PersonaDetailView(
                 )
             }
         }
-        val allowedTools = liveToolNames(detail.allowedTools, tools)
+        val allowedTools = liveToolNames(
+            effectiveAllowedTools(detail.allowedTools, detail.toolsConfigured, tools),
+            tools,
+        )
         val deniedTools = liveToolNames(detail.deniedTools, tools)
         item {
             Text(stringResource(R.string.persona_tools_section), style = MaterialTheme.typography.titleMedium)
@@ -573,7 +576,10 @@ private fun personaFeatureTags(detail: PersonaDetail, effortText: String, tools:
                 stringResource(R.string.persona_feature_private_memory)
             }
         )
-        val allowedTools = liveToolNames(detail.allowedTools, tools)
+        val allowedTools = liveToolNames(
+            effectiveAllowedTools(detail.allowedTools, detail.toolsConfigured, tools),
+            tools,
+        )
         if (allowedTools.isNotEmpty()) {
             add(stringResource(R.string.persona_feature_tools_count, allowedTools.size))
         }
@@ -1071,7 +1077,10 @@ fun personaSummary(persona: PersonaInfo, tools: List<ToolInfo> = emptyList()): S
     persona.reasoningEffort?.let { parts.add("reasoning $it") }
     persona.maxToolIterations?.let { parts.add("iterations $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory")
-    val allowed = liveToolNames(persona.allowedTools, tools)
+    val allowed = liveToolNames(
+        effectiveAllowedTools(persona.allowedTools, persona.toolsConfigured, tools),
+        tools,
+    )
     val denied = liveToolNames(persona.deniedTools, tools)
     if (allowed.isNotEmpty()) parts.add("allowed ${allowed.size} tools")
     if (denied.isNotEmpty()) parts.add("blocked ${denied.size} tools")
@@ -1085,7 +1094,10 @@ fun personaSummary(persona: dev.clawseed.sdk.core.model.PersonaDetail, tools: Li
     persona.reasoningEffort?.let { parts.add("reasoning: $it") }
     persona.maxToolIterations?.let { parts.add("iterations: $it") }
     if (persona.memoryNamespace != null) parts.add("isolated memory: ${persona.memoryNamespace}")
-    val allowed = liveToolNames(persona.allowedTools, tools)
+    val allowed = liveToolNames(
+        effectiveAllowedTools(persona.allowedTools, persona.toolsConfigured, tools),
+        tools,
+    )
     val denied = liveToolNames(persona.deniedTools, tools)
     if (allowed.isNotEmpty()) parts.add("allowed: ${allowed.joinToString(", ")}")
     if (denied.isNotEmpty()) parts.add("blocked: ${denied.joinToString(", ")}")
@@ -1101,6 +1113,7 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
         memoryNamespace = memoryNamespace,
         provider = provider,
         allowedTools = allowedTools,
+        toolsConfigured = toolsConfigured,
         deniedTools = deniedTools,
         deniedSkills = deniedSkills,
         model = model,

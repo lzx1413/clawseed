@@ -126,6 +126,8 @@ pub struct AgentConfig {
 
 `max_tool_iterations` can be overridden per persona (`max_tool_iterations` under `[agents.<name>]`): unset or `null` inherits the global value, and `0` is rejected by config validation. The override applies to newly established connections; existing connections keep the old limit until they reconnect (same semantics as persona model/provider overrides).
 
+Persona tool admission follows a different rule from the global list: a non-empty `[agents.<name>].allowed_tools` replaces the global allowlist, while an **empty** list is a legacy entry (written before persona-only admission) and inherits the global list. An explicit "no tools" selection is stored internally as the `__persona_no_tools__` sentinel; the persona API hides it and reports `tools_configured` instead, so clients can distinguish "never configured" from "configured none".
+
 ### GatewayConfig — Gateway Configuration
 
 ```rust

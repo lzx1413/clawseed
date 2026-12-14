@@ -1,0 +1,58 @@
+package dev.clawseed.demo.ui.persona
+
+import dev.clawseed.sdk.core.model.PersonaDetail
+import dev.clawseed.sdk.core.model.ToolInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PersonaToolsTest {
+    private val tools = listOf(
+        ToolInfo(name = "file_read", sourceType = "builtin"),
+        ToolInfo(name = "media_present", sourceType = "builtin"),
+        ToolInfo(name = "app__camera", sourceType = "remote"),
+        ToolInfo(name = "weather__run", sourceType = "plugin"),
+    )
+
+    @Test fun legacyEmptySelectionShowsEveryLiveTool() {
+        val effective = effectiveAllowedTools(emptyList(), toolsConfigured = false, tools)
+        assertEquals(tools.map { it.name }.toSet(), effective)
+    }
+
+    @Test fun configuredEmptySelectionStaysEmpty() {
+        assertTrue(effectiveAllowedTools(emptyList(), toolsConfigured = true, tools).isEmpty())
+    }
+
+    @Test fun explicitSelectionIsKeptAsStored() {
+        assertEquals(
+            setOf("file_read", "weather__run"),
+            effectiveAllowedTools(listOf("file_read", "weather__run"), toolsConfigured = true, tools),
+        )
+    }
+
+    @Test fun starExpandsToEveryLiveTool() {
+        assertEquals(
+            tools.map { it.name }.toSet(),
+            effectiveAllowedTools(listOf("*"), toolsConfigured = true, tools),
+        )
+    }
+
+    @Test fun savingLegacyPersonaMaterializesInheritedTools() {
+        val detail = PersonaDetail(name = "default", allowedTools = emptyList(), toolsConfigured = false)
+        val before = PersonaDraft(name = "default", allowedTools = setOf("file_read", "media_present"))
+        val after = before.copy(avatar = "avatar.png")
+
+        val upsert = detail.withChanges(before, after)
+
+        assertEquals(listOf("file_read", "media_present"), upsert.allowedTools)
+    }
+
+    @Test fun savingExplicitNoneKeepsTheEmptySelection() {
+        val detail = PersonaDetail(name = "off", allowedTools = emptyList(), toolsConfigured = true)
+        val draft = PersonaDraft(name = "off", allowedTools = emptySet())
+
+        val upsert = detail.withChanges(draft, draft.copy(avatar = "x.png"))
+
+        assertTrue(upsert.allowedTools.isEmpty())
+    }
+}

@@ -1837,6 +1837,12 @@ pub struct WebSearchConfig {
 
 /// Agent entry configuration (for named agents in the config).
 ///
+/// Sentinel stored in a persona's `allowed_tools` to record an explicit
+/// "no tools" selection. It never matches a tool name, so the runtime filter
+/// disables every tool, while a legacy empty list keeps meaning "inherit the
+/// global allow list".
+pub const PERSONA_NO_TOOLS: &str = "__persona_no_tools__";
+
 /// Historically this only carried a named `api_key`. It now also serves as a
 /// **persona** definition: a named bundle of soul (identity / system prompt),
 /// memory namespace, and tool-filter overrides that can be selected per
@@ -1862,8 +1868,10 @@ pub struct AgentEntryConfig {
     #[serde(default)]
     pub memory_namespace: Option<String>,
 
-    /// Glob patterns for tool names this persona is allowed to use. Overrides
-    /// the global `[agent].allowed_tools` when non-empty.
+    /// Glob patterns for tool names this persona is allowed to use. A non-empty
+    /// list replaces the global `[agent].allowed_tools`. An empty list is a
+    /// legacy entry (written before persona-only admission) and inherits the
+    /// global list; an explicit "no tools" selection stores [PERSONA_NO_TOOLS].
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 

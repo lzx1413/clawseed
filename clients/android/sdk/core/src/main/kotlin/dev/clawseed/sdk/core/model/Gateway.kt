@@ -112,6 +112,8 @@ data class PersonaInfo(
     @SerialName("memory_namespace") val memoryNamespace: String? = null,
     val provider: String? = null,
     @SerialName("allowed_tools") val allowedTools: List<String> = emptyList(),
+    /** True when [allowedTools] is an explicit selection (empty means "no tools"). */
+    @SerialName("tools_configured") val toolsConfigured: Boolean = false,
     @SerialName("denied_tools") val deniedTools: List<String> = emptyList(),
     @SerialName("denied_skills") val deniedSkills: List<String> = emptyList(),
     val model: String? = null,
@@ -135,6 +137,8 @@ data class PersonaDetail(
     @SerialName("memory_namespace") val memoryNamespace: String? = null,
     val provider: String? = null,
     @SerialName("allowed_tools") val allowedTools: List<String> = emptyList(),
+    /** True when [allowedTools] is an explicit selection (empty means "no tools"). */
+    @SerialName("tools_configured") val toolsConfigured: Boolean = false,
     @SerialName("denied_tools") val deniedTools: List<String> = emptyList(),
     @SerialName("denied_skills") val deniedSkills: List<String> = emptyList(),
     val model: String? = null,

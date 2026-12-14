@@ -320,11 +320,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             avatar = avatar.orEmpty(),
             color = color.orEmpty(),
             memoryMode = if (ns.isBlank()) "shared" else "isolated",
-            allowedTools = if ("*" in allowedTools) {
-                tools.map { it.name }.toSet()
-            } else {
-                allowedTools.toSet()
-            },
+            allowedTools = effectiveAllowedTools(allowedTools, toolsConfigured, tools),
             deniedSkills = deniedSkills.toSet(),
         )
     }
@@ -343,8 +339,26 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
 
 }
 
+internal const val PERSONA_NO_TOOLS = "__persona_no_tools__"
+
 internal fun defaultAllowedTools(tools: List<ToolInfo>): Set<String> =
     tools.filter { it.sourceGroup() == ToolSourceGroup.BUILTIN }.map { it.name }.toSet()
+
+/**
+ * Expand what the gateway stored into the selection the editor should show.
+ * A legacy entry (never configured) with an empty list inherits the global
+ * allow list, so it must display every live tool instead of "none". New
+ * personas still start from [defaultAllowedTools] (built-ins only).
+ */
+internal fun effectiveAllowedTools(
+    stored: List<String>,
+    toolsConfigured: Boolean,
+    tools: List<ToolInfo>,
+): Set<String> = when {
+    "*" in stored -> tools.map { it.name }.toSet()
+    !toolsConfigured && stored.isEmpty() -> tools.map { it.name }.toSet()
+    else -> stored.filterNot { it == PERSONA_NO_TOOLS }.toSet()
+}
 
 internal fun PersonaDraft.toUpsert(): PersonaUpsert {
     return PersonaUpsert(
@@ -370,7 +384,9 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
 }
 
 // A PUT replaces the persona. Keep inherited and legacy fields exactly as
-// stored when the user changes a different setting.
+// stored when the user changes a different setting. Tool access is always
+// written as the effective selection, so a legacy entry that inherits the
+// global list becomes explicit instead of being saved back as "no tools".
 internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft): PersonaUpsert {
     val changed = after.toUpsert()
     return PersonaUpsert(
@@ -387,7 +403,11 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
         avatar = if (before.avatar != after.avatar) changed.avatar else avatar,
         color = if (before.color != after.color) changed.color else color,
         memoryNamespace = if (before.memoryMode != after.memoryMode || (before.name != after.name && memoryNamespace == before.name)) changed.memoryNamespace else memoryNamespace,
-        allowedTools = if (before.allowedTools != after.allowedTools) changed.allowedTools else allowedTools,
+        allowedTools = if (before.allowedTools == after.allowedTools && toolsConfigured) {
+            allowedTools
+        } else {
+            changed.allowedTools
+        },
         deniedTools = deniedTools,
         deniedSkills = if (before.deniedSkills != after.deniedSkills) changed.deniedSkills else deniedSkills,
         identity = if (before.systemPrompt != after.systemPrompt) null else identity,

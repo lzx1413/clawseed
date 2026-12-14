@@ -27,7 +27,8 @@ class PersonaChoiceTest {
 
     @Test fun togglingThinkingPreservesInheritedModelAndLegacyIdentity() {
         val stored = PersonaDetail(name = "reviewer", identity = JsonPrimitive("legacy"),
-            allowedTools = listOf("*"), deniedTools = listOf("shell"), memoryNamespace = "shared-team")
+            allowedTools = listOf("*"), toolsConfigured = true,
+            deniedTools = listOf("shell"), memoryNamespace = "shared-team")
         val displayed = PersonaDraft(name = stored.name, model = "default-model", provider = "default",
             systemPrompt = "legacy", allowedTools = setOf("read"), memoryMode = "isolated")
         val edited = stored.withChanges(displayed, displayed.copy(thinkingEnabled = true))

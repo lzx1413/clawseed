@@ -102,15 +102,22 @@ fn apply_soul_override(cfg: &mut Config, entry: &AgentEntryConfig) {
     }
 }
 
-/// Apply the persona's complete tool selection. An empty selection is
-/// represented by a non-matching allow pattern so it means “no tools”.
+/// Apply the persona's tool selection.
+///
+/// A non-empty list replaces the global allow list. An empty list is a legacy
+/// entry written before persona-only admission, when empty meant "inherit the
+/// global list"; keep that behavior so upgrading does not silently remove
+/// every tool. An explicit "no tools" selection stores [PERSONA_NO_TOOLS],
+/// which matches no tool name.
 fn apply_tool_overrides(cfg: &mut Config, entry: &AgentEntryConfig) {
     if entry.allowed_tools.is_empty() {
-        cfg.agent.allowed_tools = vec!["__persona_no_tools__".to_string()];
+        if !entry.denied_tools.is_empty() {
+            cfg.agent.denied_tools = entry.denied_tools.clone();
+        }
     } else {
         cfg.agent.allowed_tools = entry.allowed_tools.clone();
+        cfg.agent.denied_tools = entry.denied_tools.clone();
     }
-    cfg.agent.denied_tools = entry.denied_tools.clone();
 }
 
 /// Apply the persona's complete skill selection.
@@ -540,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_soul_and_tools_resolve_to_explicit_neutral_defaults() {
+    fn omitted_soul_resolves_to_neutral_defaults_and_legacy_tools_inherit_global() {
         let mut cfg = base_config();
         cfg.agents.insert(
             "memonly".into(),
@@ -552,15 +559,32 @@ mod tests {
 
         let ov = resolve_persona(&cfg, Some("memonly"), none_mem()).expect("persona resolved");
         assert!(!identity::is_aieos_configured(&ov.config.identity));
-        assert_eq!(
-            ov.config.agent.allowed_tools,
-            vec!["__persona_no_tools__".to_string()]
-        );
+        // A legacy empty list predates persona-only admission and must keep
+        // inheriting the global allow list instead of disabling every tool.
+        assert_eq!(ov.config.agent.allowed_tools, vec!["global_*"]);
         assert_eq!(
             ov.config.agent.memory_namespace.as_deref(),
             Some("persona_memonly")
         );
         assert!(ov.memory.is_some());
+    }
+
+    #[test]
+    fn explicit_no_tools_sentinel_disables_every_tool() {
+        let mut cfg = base_config();
+        cfg.agents.insert(
+            "off".into(),
+            AgentEntryConfig {
+                allowed_tools: vec![clawseed_config::schema::PERSONA_NO_TOOLS.into()],
+                ..Default::default()
+            },
+        );
+
+        let ov = resolve_persona(&cfg, Some("off"), none_mem()).expect("persona resolved");
+        assert_eq!(
+            ov.config.agent.allowed_tools,
+            vec![clawseed_config::schema::PERSONA_NO_TOOLS]
+        );
     }
 
     #[test]

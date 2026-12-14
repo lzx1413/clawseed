@@ -244,6 +244,54 @@ async fn persona_api_max_tool_iterations_inherits_and_rejects_zero() {
 }
 
 #[tokio::test]
+async fn persona_put_marks_empty_tools_as_explicit_none() {
+    let (config, _temp_dir) = config_with_temp_save_path();
+    let state = test_state(config);
+    let headers = axum::http::HeaderMap::new();
+    let body: PersonaPutBody = serde_json::from_value(serde_json::json!({
+        "model": "gpt-4.1-mini",
+        "allowed_tools": [],
+    }))
+    .unwrap();
+
+    let put = handle_api_persona_put(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::extract::Path("empty".to_string()),
+        axum::extract::Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(put.status(), axum::http::StatusCode::OK);
+
+    let saved = state
+        .config
+        .lock()
+        .agents
+        .get("empty")
+        .cloned()
+        .expect("saved persona");
+    assert_eq!(
+        saved.allowed_tools,
+        vec![clawseed_config::schema::PERSONA_NO_TOOLS.to_string()]
+    );
+
+    // Clients see an empty list plus the explicit flag, never the sentinel.
+    let detail = response_json(
+        handle_api_persona_get(
+            axum::extract::State(state),
+            headers,
+            axum::extract::Path("empty".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(detail["tools_configured"], true);
+    assert_eq!(detail["allowed_tools"], serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn persona_api_delete_removes_saved_entry() {
     let (mut config, _temp_dir) = config_with_temp_save_path();
     config.agents.insert(
