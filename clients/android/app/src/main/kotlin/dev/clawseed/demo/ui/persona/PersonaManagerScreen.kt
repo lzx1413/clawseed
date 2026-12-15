@@ -75,7 +75,7 @@ import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -429,8 +429,7 @@ private fun PersonaDetailView(
                 )
                 SettingLine(
                     label = stringResource(R.string.persona_iterations_label),
-                    value = detail.maxToolIterations?.toString()
-                        ?: stringResource(R.string.persona_iterations_inherited),
+                    value = (detail.maxToolIterations ?: detail.inheritedMaxToolIterations).toString(),
                 )
                 SettingLine(
                     label = stringResource(R.string.settings_vision),
@@ -811,46 +810,67 @@ private fun PersonaEditor(
                     }
                 }
                 val iterationsTitle = stringResource(R.string.persona_iterations_label)
-                val iterationsOverride = draft.maxToolIterations.toIntOrNull()
-                var iterationsPosition by remember(draft.maxToolIterations) {
-                    mutableIntStateOf(iterationsOverride ?: 25)
+                val inheritedIterations = draft.inheritedMaxToolIterations
+                val currentIterations = draft.maxToolIterations.toIntOrNull() ?: inheritedIterations
+                val iterationOptions = iterationPresets(currentIterations, inheritedIterations)
+                val selectedIndex = iterationOptions.indexOf(currentIterations).coerceAtLeast(0)
+                var sliderIndex by remember(iterationOptions, selectedIndex) {
+                    mutableFloatStateOf(selectedIndex.toFloat())
                 }
-                val iterationsValueText = iterationsOverride?.let { iterationsPosition.toString() }
-                    ?: stringResource(R.string.persona_iterations_inherited)
+                val sliderValue = iterationOptions[
+                    sliderIndex.roundToInt().coerceIn(iterationOptions.indices)
+                ]
                 Column(Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(iterationsTitle)
-                        Text(iterationsValueText, style = MaterialTheme.typography.labelLarge)
+                        Text(sliderValue.toString(), style = MaterialTheme.typography.labelLarge)
                     }
                     Slider(
-                        value = iterationsPosition.toFloat(),
-                        onValueChange = { iterationsPosition = it.roundToInt().coerceIn(1, 100) },
+                        value = sliderIndex,
+                        onValueChange = { sliderIndex = it },
                         onValueChangeFinished = {
-                            val text = iterationsPosition.toString()
-                            if (text != draft.maxToolIterations) {
-                                onDraftChange(draft.copy(maxToolIterations = text))
+                            val selected = iterationOptions[
+                                sliderIndex.roundToInt().coerceIn(iterationOptions.indices)
+                            ]
+                            if (selected != currentIterations) {
+                                onChoice {
+                                    it.copy(
+                                        maxToolIterations = maxToolIterationsSelection(
+                                            selected,
+                                            it.inheritedMaxToolIterations,
+                                        ),
+                                    )
+                                }
                             }
                         },
-                        valueRange = 1f..100f,
-                        steps = 98,
-                        modifier = Modifier.fillMaxWidth().semantics {
-                            contentDescription = iterationsTitle
-                            stateDescription = iterationsValueText
-                        },
+                        valueRange = 0f..iterationOptions.lastIndex.toFloat(),
+                        steps = (iterationOptions.size - 2).coerceAtLeast(0),
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        iterationOptions.forEach { option ->
+                            Text(
+                                option.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (option == sliderValue) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                     Text(
                         stringResource(R.string.persona_iterations_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (iterationsOverride != null) {
-                        androidx.compose.material3.TextButton(onClick = { onDraftChange(draft.copy(maxToolIterations = "")) }) {
-                            Text(stringResource(R.string.persona_iterations_reset))
-                        }
-                    }
                 }
             }
         }
@@ -1120,6 +1140,7 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
         thinkingEnabled = thinkingEnabled,
         reasoningEffort = reasoningEffort,
         maxToolIterations = maxToolIterations,
+        inheritedMaxToolIterations = inheritedMaxToolIterations,
         vision = vision,
         avatar = avatar,
         color = color,

@@ -31,6 +31,7 @@ data class PersonaDraft(
     val thinkingEnabled: Boolean? = null,
     val reasoningEffort: String? = null,
     val maxToolIterations: String = "",
+    val inheritedMaxToolIterations: Int = 25,
     val vision: String? = null,
     val avatar: String = "",
     val color: String = "",
@@ -108,6 +109,9 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
                 provider = provider?.id.orEmpty(),
                 model = provider?.model ?: provider?.models?.firstOrNull().orEmpty(),
                 allowedTools = defaultAllowedTools(_uiState.value.tools),
+                inheritedMaxToolIterations = _uiState.value.personas
+                    .firstOrNull { it.name == "default" }
+                    ?.inheritedMaxToolIterations ?: 25,
             ),
             viewing = null,
             error = null,
@@ -316,6 +320,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             thinkingEnabled = thinkingEnabled.takeUnless { usesProviderDefaults },
             reasoningEffort = reasoningEffort.takeUnless { usesProviderDefaults },
             maxToolIterations = maxToolIterations?.toString().orEmpty(),
+            inheritedMaxToolIterations = inheritedMaxToolIterations,
             vision = vision.takeUnless { usesProviderDefaults },
             avatar = avatar.orEmpty(),
             color = color.orEmpty(),
@@ -340,6 +345,16 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
 }
 
 internal const val PERSONA_NO_TOOLS = "__persona_no_tools__"
+
+internal val DefaultMaxToolIterationPresets = listOf(25, 50, 75, 100)
+
+/** Presets plus any custom current/inherited value, so both stay selectable. */
+internal fun iterationPresets(current: Int, inherited: Int): List<Int> =
+    (DefaultMaxToolIterationPresets + current + inherited).distinct().sorted()
+
+/** An empty override means "inherit"; selecting the inherited value clears it. */
+internal fun maxToolIterationsSelection(value: Int, inherited: Int): String =
+    if (value == inherited) "" else value.toString()
 
 internal fun defaultAllowedTools(tools: List<ToolInfo>): Set<String> =
     tools.filter { it.sourceGroup() == ToolSourceGroup.BUILTIN }.map { it.name }.toSet()

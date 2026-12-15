@@ -120,6 +120,8 @@ data class PersonaInfo(
     @SerialName("thinking_enabled") val thinkingEnabled: Boolean? = null,
     @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     @SerialName("max_tool_iterations") val maxToolIterations: Int? = null,
+    /** Global `[agent].max_tool_iterations`, shown when the persona inherits it. */
+    @SerialName("inherited_max_tool_iterations") val inheritedMaxToolIterations: Int = 25,
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,
@@ -145,6 +147,8 @@ data class PersonaDetail(
     @SerialName("thinking_enabled") val thinkingEnabled: Boolean? = null,
     @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     @SerialName("max_tool_iterations") val maxToolIterations: Int? = null,
+    /** Global `[agent].max_tool_iterations`, shown when the persona inherits it. */
+    @SerialName("inherited_max_tool_iterations") val inheritedMaxToolIterations: Int = 25,
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,

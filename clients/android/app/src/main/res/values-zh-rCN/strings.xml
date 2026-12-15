@@ -609,9 +609,7 @@
     <string name="persona_model_not_configured">未配置模型</string>
     <string name="persona_model_placeholder">选择或手动输入模型</string>
     <string name="persona_iterations_label">工具轮数上限</string>
-    <string name="persona_iterations_desc">拖动设置上限；恢复默认后继承全局设置，对新会话生效。</string>
-    <string name="persona_iterations_reset">恢复默认</string>
-    <string name="persona_iterations_inherited">继承全局默认</string>
+    <string name="persona_iterations_desc">拖动选择上限；选择与全局相同的值即恢复继承，对新会话生效。</string>
     <string name="persona_iterations_invalid">工具轮数上限必须是正整数。</string>
     <string name="persona_thinking_override">思考模式</string>
     <string name="persona_thinking_override_desc">控制该分身的推理方式。</string>

@@ -104,7 +104,14 @@ pub async fn handle_api_personas_list(
         .agents
         .iter()
         .filter(|(name, _)| name.as_str() != "default")
-        .map(|(name, entry)| persona_entry_json(name, entry, entry.has_persona_overrides()))
+        .map(|(name, entry)| {
+            persona_entry_json(
+                name,
+                entry,
+                entry.has_persona_overrides(),
+                config.agent.max_tool_iterations,
+            )
+        })
         .collect();
 
     personas.push(default_persona_json(&config));
@@ -143,6 +150,7 @@ pub async fn handle_api_persona_get(
         &name,
         entry,
         entry.has_persona_overrides(),
+        config.agent.max_tool_iterations,
     ))
     .into_response()
 }
@@ -153,7 +161,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         .get("default")
         .filter(|entry| entry.has_persona_overrides())
     {
-        return persona_entry_json("default", entry, true);
+        return persona_entry_json("default", entry, true, config.agent.max_tool_iterations);
     }
 
     let provider_id = config.providers.fallback.clone();
@@ -189,6 +197,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         "reasoning_effort": provider.and_then(|entry| entry.reasoning_effort.clone()),
         "thinking_enabled": thinking_enabled,
         "max_tool_iterations": serde_json::Value::Null,
+        "inherited_max_tool_iterations": config.agent.max_tool_iterations,
         "vision": provider.map(|entry| entry.vision),
         "avatar": serde_json::Value::Null,
         "color": serde_json::Value::Null,
@@ -199,6 +208,7 @@ fn persona_entry_json(
     name: &str,
     entry: &clawseed_config::schema::AgentEntryConfig,
     is_persona: bool,
+    inherited_max_tool_iterations: usize,
 ) -> serde_json::Value {
     // Explicit no-tools selections are stored with a sentinel that never
     // matches; hide it from clients and expose a flag instead so they can tell
@@ -226,6 +236,7 @@ fn persona_entry_json(
         "reasoning_effort": entry.reasoning_effort,
         "thinking_enabled": entry.thinking_enabled,
         "max_tool_iterations": entry.max_tool_iterations,
+        "inherited_max_tool_iterations": inherited_max_tool_iterations,
         "vision": entry.vision,
         "avatar": entry.avatar,
         "color": entry.color,

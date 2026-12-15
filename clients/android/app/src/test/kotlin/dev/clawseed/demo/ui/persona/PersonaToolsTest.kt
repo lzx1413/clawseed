@@ -47,6 +47,20 @@ class PersonaToolsTest {
         assertEquals(listOf("file_read", "media_present"), upsert.allowedTools)
     }
 
+    @Test fun iterationPresetsIncludeCustomCurrentAndInheritedValues() {
+        assertEquals(listOf(25, 50, 75, 100), iterationPresets(current = 25, inherited = 25))
+        assertEquals(listOf(25, 40, 50, 75, 100), iterationPresets(current = 40, inherited = 25))
+        assertEquals(
+            listOf(25, 30, 50, 60, 75, 100),
+            iterationPresets(current = 60, inherited = 30),
+        )
+    }
+
+    @Test fun selectingInheritedValueClearsTheOverride() {
+        assertEquals("", maxToolIterationsSelection(value = 25, inherited = 25))
+        assertEquals("50", maxToolIterationsSelection(value = 50, inherited = 25))
+    }
+
     @Test fun savingExplicitNoneKeepsTheEmptySelection() {
         val detail = PersonaDetail(name = "off", allowedTools = emptyList(), toolsConfigured = true)
         val draft = PersonaDraft(name = "off", allowedTools = emptySet())

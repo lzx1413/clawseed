@@ -39,6 +39,7 @@ async fn persona_api_exposes_a_non_deletable_default_persona() {
     assert_eq!(detail["is_persona"], true);
     assert_eq!(detail["provider"], "openai");
     assert_eq!(detail["model"], "gpt-default");
+    assert_eq!(detail["inherited_max_tool_iterations"], 25);
 
     let list_response =
         handle_api_personas_list(axum::extract::State(state.clone()), headers.clone())

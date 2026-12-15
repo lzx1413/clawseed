@@ -609,9 +609,7 @@
     <string name="persona_model_not_configured">Model not configured</string>
     <string name="persona_model_placeholder">Select or enter a model</string>
     <string name="persona_iterations_label">Max tool iterations</string>
-    <string name="persona_iterations_desc">Drag to set the cap. Reset to inherit the global setting; applies to new sessions.</string>
-    <string name="persona_iterations_reset">Reset to default</string>
-    <string name="persona_iterations_inherited">Inherits global default</string>
+    <string name="persona_iterations_desc">Slide to a limit. Choosing the inherited value removes the override; applies to new sessions.</string>
     <string name="persona_iterations_invalid">Max tool iterations must be a positive integer.</string>
     <string name="persona_thinking_override">Thinking mode</string>
     <string name="persona_thinking_override_desc">Controls reasoning for this persona.</string>
