@@ -23,6 +23,7 @@ import dev.clawseed.demo.data.TurnState
 import dev.clawseed.demo.data.fileChangesOf
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.TaskSessionMode
+import dev.clawseed.demo.ui.chat.markdown.StreamingSpeakableExtractor
 import dev.clawseed.demo.ui.chat.markdown.toSpeakableText
 import dev.clawseed.demo.scheduled.ScheduledTaskManager
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
@@ -67,6 +68,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import java.util.Locale
+
+/** Stable UI key for the assistant reply that is still streaming in. */
+const val STREAMING_ENTRY_ID = "__streaming__"
 
 /**
  * Strip enrichment prefixes that the gateway adds for LLM prompt cache fidelity.
@@ -961,11 +965,25 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     val tts = TtsController(application)
 
     // ── Speech playback state ──
-    // We speak the AUTHORITATIVE finalized assistant message (not the provisional streaming
-    // draft, which the gateway discards during tool-use turns). ttsLastSpokenMsgId dedupes so a
-    // message is spoken once even if the messages flow re-emits; it's also used as a baseline
-    // when switching into a session so pre-existing messages aren't spoken on arrival.
+    // Enabled speech follows the streaming draft as it is generated (see updateStreamingSpeech),
+    // then hands off to the authoritative finalized message so a tool-use turn that rewrites the
+    // draft is still read in full without replaying what was already spoken.
+    // ttsLastSpokenMsgId dedupes so a message is spoken once even if the messages flow re-emits;
+    // it's also used as a baseline when switching into a session so pre-existing messages aren't
+    // spoken on arrival.
     private var ttsLastSpokenMsgId: String? = null
+
+    // ── Streaming speech state ──
+    private val streamingSpeechExtractor = StreamingSpeakableExtractor()
+    private var streamingSpeechStream: TtsController.SpeechStream? = null
+    private val streamedRawText = StringBuilder()
+    private var lastStreamingText = ""
+    /** Set when the gateway cleared the draft (chunk_reset); the next draft starts a new stream. */
+    private var streamingDraftReset = false
+    /** Raw text covered by a stream that ended before the authoritative message landed. */
+    private var finishedStreamRawText: String? = null
+    /** The user stopped speech this turn; don't start reading the finalized reply again. */
+    private var skipAutoSpeechTurn = false
 
     /** Pool of active session slots. Kept alive across session switches. */
     private val sessionSlots = HashMap<String, SessionSlot>()
@@ -1003,6 +1021,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             localStore.speechOutputEnabled.collect { enabled ->
                 // Flipping speech off should immediately stop any in-progress playback.
                 if (!enabled) {
+                    resetStreamingSpeech()
                     tts.stop()
                     ttsLastSpokenMsgId = null
                 }
@@ -1061,17 +1080,134 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     }
 
     /**
-     * Speak a finalized assistant message in full once it lands. Called from the messages
-     * collector when a new authoritative AssistantMessage arrives. We wait for the finalized
-     * message (not the provisional streaming draft) so playback always matches what's rendered —
-     * tool-use turns discard the draft via ChunkReset and only the authoritative text is spoken.
+     * Speak a finalized assistant message once it lands. Called from the messages collector when a
+     * new authoritative AssistantMessage arrives.
+     *
+     * While the reply was streaming, speech already followed the draft chunk by chunk. In that
+     * case only the text the finalized reply adds beyond the draft is spoken, and the stream is
+     * pointed at [msg]'s id so the stop button follows the finished bubble. When no stream ran
+     * (speech enabled mid-turn, an empty draft, an error path that already closed the stream)
+     * the usual one-shot playback covers what is left.
      */
     private fun speakAssistantMessage(msg: dev.clawseed.sdk.android.AccumulatedMessage.Assistant) {
         ttsLastSpokenMsgId = msg.id
-        if (!_uiState.value.speechOutputEnabled) return
+        if (!_uiState.value.speechOutputEnabled) {
+            resetStreamingSpeech()
+            return
+        }
+        if (skipAutoSpeechTurn) {
+            skipAutoSpeechTurn = false
+            resetStreamingSpeech()
+            return
+        }
+        if (streamingSpeechStream != null) {
+            finishStreamingSpeech(msg)
+            return
+        }
+        val covered = finishedStreamRawText
+        if (covered != null) {
+            // The stream was closed before the authoritative message arrived (abort/error
+            // path). Speak only what the final reply adds beyond what was already read.
+            finishedStreamRawText = null
+            if (msg.content.startsWith(covered)) {
+                val remainder = msg.content.removePrefix(covered).toSpeakableText()
+                if (remainder.hasSpeakableContent()) tts.speak(remainder, msg.id)
+            }
+            return
+        }
         val chunk = msg.content.toSpeakableText()
         if (chunk.isNotEmpty()) tts.speak(chunk, msg.id)
     }
+
+    /**
+     * Feed each newly published streaming-text delta into the speech extractor. The assistant
+     * reply starts playing once its first sentence is complete, instead of waiting for `done`.
+     */
+    private fun updateStreamingSpeech(content: String) {
+        if (!_uiState.value.speechOutputEnabled) {
+            resetStreamingSpeech()
+            return
+        }
+        if (content.isEmpty()) {
+            // The gateway clears the draft right before `done`. Keep the stream alive: the
+            // authoritative message that follows decides whether the tail was provisional.
+            if (lastStreamingText.isNotEmpty() && streamingSpeechStream != null) {
+                streamingDraftReset = true
+            }
+            lastStreamingText = ""
+            return
+        }
+        if (streamingDraftReset) {
+            // Text arrived after the draft was cleared, so the earlier draft was provisional.
+            // What was queued cannot be unspoken; stop here rather than reading it twice.
+            resetStreamingSpeech()
+            streamingDraftReset = false
+        }
+        if (!content.startsWith(lastStreamingText)) {
+            resetStreamingSpeech()
+        }
+        if (content == lastStreamingText) return
+        val delta = content.substring(lastStreamingText.length)
+        lastStreamingText = content
+        streamedRawText.append(delta)
+        emitStreamingSpeech(streamingSpeechExtractor.append(delta))
+    }
+
+    private fun emitStreamingSpeech(chunks: List<String>) {
+        if (chunks.isEmpty()) return
+        val stream = streamingSpeechStream
+            ?: tts.beginStream(STREAMING_ENTRY_ID).also { streamingSpeechStream = it }
+        chunks.forEach(stream::append)
+    }
+
+    /**
+     * Close the streaming speech for this turn. [message] is the authoritative reply when it is
+     * already available; its id is used for playback state and any text the draft was missing
+     * (a tool-use turn can replace the draft) is spoken before the tail is flushed.
+     */
+    private fun finishStreamingSpeech(
+        message: dev.clawseed.sdk.android.AccumulatedMessage.Assistant?,
+    ) {
+        val stream = streamingSpeechStream ?: return
+        if (message != null) {
+            val draft = streamedRawText.toString()
+            if (message.content.startsWith(draft)) {
+                val remainder = message.content.substring(draft.length)
+                if (remainder.isNotEmpty()) {
+                    emitStreamingSpeech(streamingSpeechExtractor.append(remainder))
+                }
+            } else if (draft.isEmpty()) {
+                emitStreamingSpeech(streamingSpeechExtractor.append(message.content))
+            }
+            emitStreamingSpeech(streamingSpeechExtractor.flush())
+            stream.rename(message.id)
+            finishedStreamRawText = message.content
+        } else {
+            emitStreamingSpeech(streamingSpeechExtractor.flush())
+            finishedStreamRawText = streamedRawText.toString()
+        }
+        stream.finish()
+        streamingSpeechStream = null
+        streamingSpeechExtractor.reset()
+        streamedRawText.setLength(0)
+        lastStreamingText = ""
+        streamingDraftReset = false
+    }
+
+    /** Cancel streaming speech and forget this turn's text; playback stops as well. */
+    private fun resetStreamingSpeech() {
+        val stream = streamingSpeechStream
+        streamingSpeechStream = null
+        stream?.cancel()
+        streamingSpeechExtractor.reset()
+        streamedRawText.setLength(0)
+        lastStreamingText = ""
+        streamingDraftReset = false
+        finishedStreamRawText = null
+    }
+
+    private fun String.hasSpeakableContent(): Boolean =
+        any { it.isLetterOrDigit() || it.code >= 0x2E80 }
 
     fun toggleSpeechOutput() {
         viewModelScope.launch {
@@ -1084,6 +1220,10 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     }
 
     fun stopSpeech() {
+        // A stop during generation also opts this turn out of the automatic read-aloud of
+        // the finalized message.
+        if (_uiState.value.isGenerating) skipAutoSpeechTurn = true
+        resetStreamingSpeech()
         tts.stop()
     }
 
@@ -1538,13 +1678,33 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         // Fresh accumulator for a (possibly different) session — stop any playback and seed the
         // dedupe baseline with the last already-known assistant message so switching into a
         // session doesn't immediately speak its pre-existing history.
+        resetStreamingSpeech()
+        skipAutoSpeechTurn = false
         tts.stop()
         ttsLastSpokenMsgId = acc.messages.value.lastOrNull()
             ?.let { (it as? dev.clawseed.sdk.android.AccumulatedMessage.Assistant)?.id }
+        // Switching into a turn that is already generating: treat the draft that already existed
+        // as covered, so speech resumes with the next new text instead of replaying the reply.
+        val draftSeed = acc.streamingContent.value
+        if (draftSeed.isNotEmpty()) {
+            streamedRawText.append(draftSeed)
+            lastStreamingText = draftSeed
+            finishedStreamRawText = draftSeed
+        }
         accumulatorObservationJob = viewModelScope.launch {
             launch {
+                var wasGenerating = acc.isGenerating.value
                 acc.isGenerating.collect { generating ->
                     if (currentSlot !== slot) return@collect
+                    if (generating && !wasGenerating) {
+                        // A new turn starts: nothing from the previous turn is still pending.
+                        skipAutoSpeechTurn = false
+                        resetStreamingSpeech()
+                    } else if (!generating && wasGenerating) {
+                        // Turn ended through an error/abort/disconnect instead of `done`.
+                        finishStreamingSpeech(null)
+                    }
+                    wasGenerating = generating
                     _uiState.value = _uiState.value.copy(isGenerating = generating, messages = slot.messages())
                 }
             }
@@ -1562,6 +1722,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         streamingContent = content,
                         turnState = if (isStreaming) TurnState.STREAMING_TEXT else TurnState.IDLE,
                     )
+                    updateStreamingSpeech(content)
                 }
             }
             launch {
@@ -1604,6 +1765,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 session.connectionState.collect { state ->
                     if (currentSlot?.session !== session) return@collect
                     if (state != ConnectionState.CONNECTED && accumulator?.isGenerating?.value == true) {
+                        resetStreamingSpeech()
                         accumulator?.failTurn(getApplication<Application>().getString(R.string.chat_connection_interrupted))
                     }
                     val error = if (state == ConnectionState.CONNECTED) null else _uiState.value.error
@@ -1708,6 +1870,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         val session = currentSession ?: return
         if (accumulator?.isGenerating?.value == true || session.connectionState.value != ConnectionState.CONNECTED) return
         // Stop any in-progress playback of the old reply before it's replaced.
+        resetStreamingSpeech()
         tts.stop()
         currentSlot?.regenerate(debugEnabled)
         _uiState.value = _uiState.value.copy(messages = currentSlot?.messages().orEmpty(), error = null)
@@ -1740,6 +1903,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     fun abortGeneration() {
         val acc = accumulator ?: return
         if (abortJob?.isActive == true && abortingAccumulator === acc) return
+        resetStreamingSpeech()
         tts.stop()
         val session = currentSession
         abortingAccumulator = acc

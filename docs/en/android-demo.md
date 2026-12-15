@@ -27,9 +27,10 @@ and their release notes remain available in
 - **User profiles** preserve durable preferences and context as structured items.
   Items may be added manually or inferred after successful replies, reviewed in
   the app, rejected so they are not learned again, and included in backups.
-- **Speech output** uses Android Text-to-Speech to read assistant replies aloud.
-  Users can enable automatic playback globally and play or stop individual replies
-  from the chat screen.
+- **Speech output** reads assistant replies aloud with Android Text-to-Speech or the
+  MiMo cloud voice. Automatic playback starts while the reply is still streaming,
+  sentence by sentence, and hands over to the finalized message; users can also play
+  or stop individual replies from the chat screen.
 - **Scheduled tasks** run prompts in the background and retain their own session so
   device and CETP tools remain available during execution.
 - **Cross-app tools** are discovered through CETP and bridged into every active tool

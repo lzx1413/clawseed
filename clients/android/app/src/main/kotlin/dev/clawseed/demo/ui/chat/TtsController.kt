@@ -2,7 +2,11 @@ package dev.clawseed.demo.ui.chat
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -11,11 +15,17 @@ import dev.clawseed.sdk.android.ClawSeedAndroid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +78,8 @@ data class TtsTestState(
 )
 
 /**
- * Thin wrapper around Android's [TextToSpeech] for speaking assistant replies aloud.
+ * Thin wrapper around Android's [TextToSpeech] and the MiMo cloud TTS endpoint for speaking
+ * assistant replies aloud.
  *
  * Mirrors the speech-output behavior of Kai (which uses the KMP `nl.marc_apps.tts` library) but
  * uses the platform TTS directly — ClawSeed's Android client is a pure-Android app, so no extra
@@ -82,19 +93,62 @@ data class TtsTestState(
  * we enumerate every installed package that handles the TTS service intent and bind to each
  * explicitly (3-arg constructor) until one inits successfully. Degrades gracefully to a no-op if
  * no engine can be loaded.
+ *
+ * Streaming playback: [beginStream] starts an utterance that accepts chunks as they arrive
+ * (see [SpeechStream]). The system engine appends each chunk with `QUEUE_ADD`; the MiMo backend
+ * synthesizes ahead of playback and writes every segment's PCM into one [AudioTrack], so
+ * consecutive sentences play back-to-back instead of waiting for a fresh player per segment.
  */
 class TtsController(context: Context) {
 
+    /**
+     * One streaming utterance. Append speakable chunks as the reply is generated, then call
+     * [finish] once no more text will arrive (or [cancel] to stop it early). Stale handles
+     * (cancelled, or superseded by a newer stream) are ignored.
+     */
+    class SpeechStream internal constructor(
+        private val controller: TtsController,
+        private val token: Long,
+        initialMessageId: String,
+    ) {
+        private var messageId: String = initialMessageId
+        private var closed = false
+
+        /** Speak [chunk]. It should already be speakable text (Markdown stripped). */
+        fun append(chunk: String) {
+            if (!closed) controller.appendStreamChunk(token, messageId, chunk)
+        }
+
+        /**
+         * Re-point playback state at the finalized message once the authoritative reply lands,
+         * so the per-message stop button follows the finished bubble.
+         */
+        fun rename(newMessageId: String) {
+            if (closed || messageId == newMessageId) return
+            messageId = newMessageId
+            controller.renameStreamMessage(token, newMessageId)
+        }
+
+        /** No more chunks will be appended; let queued/playing audio finish. */
+        fun finish() {
+            if (closed) return
+            closed = true
+            controller.finishStream(token)
+        }
+
+        /** Drop everything that has not played yet. */
+        fun cancel() {
+            if (closed) return
+            closed = true
+            controller.cancelStream(token)
+        }
+    }
+
     private val appContext = context.applicationContext
-    private val cloudPlayer = MiMoTtsPlayer(appContext,
-        onStart = { id ->
-            _speakingMessageId.value = id
-            _isSpeaking.value = true
-        },
-        onDone = {
-            _isSpeaking.value = false
-            _speakingMessageId.value = null
-        },
+    private val cloudPlayer = MiMoTtsPlayer(
+        onPlaybackStart = { onCloudPlaybackStart() },
+        onPlaybackEnd = { onCloudPlaybackEnd() },
+        onFallback = { text -> speakWithSystemFallback(text) },
     )
 
     @Volatile private var backend = SpeechBackend.SYSTEM
@@ -126,6 +180,18 @@ class TtsController(context: Context) {
      */
     private var pendingInitStatus: Int? = null
 
+    // ── Streaming speech state ──
+    private var nextStreamToken = 0L
+    @Volatile private var activeStreamToken: Long? = null
+    @Volatile private var streamMessageId: String? = null
+    @Volatile private var streamBackend: SpeechBackend? = null
+    private var systemStreamStarted = false
+    @Volatile private var systemUtteranceSeq = 0
+    /** Utterance id of the last chunk handed to the system engine; its completion ends playback. */
+    @Volatile private var systemLastUtteranceId: String? = null
+    /** Message id currently associated with MiMo playback (manual or streaming). */
+    @Volatile private var cloudMessageId: String? = null
+
     init {
         startInit(enginePackage = null)
     }
@@ -133,7 +199,14 @@ class TtsController(context: Context) {
     fun setBackend(value: SpeechBackend) {
         if (backend == value) return
         backend = value
-        if (value == SpeechBackend.SYSTEM) cloudPlayer.stop()
+        if (value == SpeechBackend.SYSTEM) {
+            cloudPlayer.stop()
+            if (cloudMessageId != null) {
+                cloudMessageId = null
+                _isSpeaking.value = false
+                _speakingMessageId.value = null
+            }
+        }
     }
 
     fun setMiMoSettings(model: String, voice: String, instructions: String) {
@@ -141,6 +214,201 @@ class TtsController(context: Context) {
         mimoVoice = voice.ifBlank { "Chloe" }
         mimoInstructions = instructions
     }
+
+    // =========================================================================================
+    // Streaming speech API
+    // =========================================================================================
+
+    /**
+     * Start speaking an assistant reply while it is still being generated. Interrupts any
+     * playback in progress. The returned handle must be [SpeechStream.finish]ed by the caller.
+     */
+    fun beginStream(messageId: String): SpeechStream {
+        stop()
+        val token = ++nextStreamToken
+        activeStreamToken = token
+        streamMessageId = messageId
+        streamBackend = backend
+        systemStreamStarted = false
+        systemUtteranceSeq = 0
+        Log.i(TAG, "beginStream id=$messageId backend=$backend")
+        if (backend == SpeechBackend.MIMO) {
+            cloudMessageId = messageId
+            cloudPlayer.beginStream(mimoModel, mimoVoice, mimoInstructions)
+        }
+        return SpeechStream(this, token, messageId)
+    }
+
+    private fun appendStreamChunk(token: Long, messageId: String, text: String) {
+        if (token != activeStreamToken || text.isBlank()) return
+        when (streamBackend) {
+            SpeechBackend.MIMO -> cloudPlayer.append(text)
+            else -> {
+                val id = streamMessageId ?: messageId
+                speakWithSystemStreaming(text, id)
+            }
+        }
+    }
+
+    private fun renameStreamMessage(token: Long, messageId: String) {
+        if (token != activeStreamToken) return
+        val previous = streamMessageId
+        streamMessageId = messageId
+        if (streamBackend == SpeechBackend.MIMO) {
+            cloudMessageId = messageId
+        }
+        if (previous != null && _speakingMessageId.value == previous) {
+            _speakingMessageId.value = messageId
+        }
+    }
+
+    private fun finishStream(token: Long) {
+        if (token != activeStreamToken) return
+        val backendWasMiMo = streamBackend == SpeechBackend.MIMO
+        Log.i(TAG, "finishStream id=$streamMessageId backend=$streamBackend")
+        clearStreamState()
+        // The player keeps playing its prefetched tail; only the text input ends here.
+        if (backendWasMiMo) cloudPlayer.finishStream()
+    }
+
+    private fun cancelStream(token: Long) {
+        if (token != activeStreamToken) return
+        stop()
+    }
+
+    private fun clearStreamState() {
+        activeStreamToken = null
+        streamMessageId = null
+        streamBackend = null
+        systemStreamStarted = false
+    }
+
+    // =========================================================================================
+    // One-shot speech API
+    // =========================================================================================
+
+    /**
+     * Speak [text] in full, replacing any current utterance. [messageId] is used to tie playback
+     * state back to a specific chat entry.
+     */
+    fun speak(text: String, messageId: String) {
+        stop()
+        if (text.isBlank()) return
+        if (backend == SpeechBackend.MIMO) {
+            cloudMessageId = messageId
+            cloudPlayer.speak(text, mimoModel, mimoVoice, mimoInstructions)
+            return
+        }
+        speakWithSystem(text, messageId)
+    }
+
+    private fun speakWithSystem(text: String, messageId: String) {
+        val engine = tts
+        if (text.isBlank()) return
+        if (!engineReady || engine == null) {
+            Log.w(TAG, "speak ignored: engine not ready")
+            return
+        }
+        Log.i(TAG, "speak id=$messageId len=${text.length}")
+        systemLastUtteranceId = messageId
+        _speakingMessageId.value = messageId
+        _isSpeaking.value = true
+        // QUEUE_FLUSH drops anything in progress so a new reply interrupts the previous one.
+        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, messageId)
+        if (result == TextToSpeech.ERROR) {
+            systemLastUtteranceId = null
+            _isSpeaking.value = false
+            _speakingMessageId.value = null
+        }
+    }
+
+    /** Enqueue one streamed chunk on the system engine, keeping playback gapless. */
+    private fun speakWithSystemStreaming(text: String, messageId: String) {
+        val engine = tts
+        if (!engineReady || engine == null) return
+        val flush = !systemStreamStarted
+        systemStreamStarted = true
+        val utteranceId = "$messageId#s${systemUtteranceSeq++}"
+        systemLastUtteranceId = utteranceId
+        _speakingMessageId.value = messageId
+        _isSpeaking.value = true
+        val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val result = engine.speak(text, queueMode, null, utteranceId)
+        if (result == TextToSpeech.ERROR && flush) {
+            systemLastUtteranceId = null
+            _isSpeaking.value = false
+            _speakingMessageId.value = null
+        }
+    }
+
+    /**
+     * MiMo synthesis failed for a segment: keep the reply audible through the system engine
+     * instead of going silent. Chunks queue up so nothing already playing is cut off.
+     */
+    private fun speakWithSystemFallback(text: String) {
+        if (text.isBlank()) return
+        val messageId = cloudMessageId ?: streamMessageId ?: return
+        val engine = tts
+        if (!engineReady || engine == null) {
+            Log.w(TAG, "MiMo fallback skipped: system engine not ready")
+            onCloudPlaybackEnd()
+            return
+        }
+        val utteranceId = "$messageId#f${systemUtteranceSeq++}"
+        systemLastUtteranceId = utteranceId
+        _speakingMessageId.value = messageId
+        _isSpeaking.value = true
+        val result = engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        if (result == TextToSpeech.ERROR) {
+            systemLastUtteranceId = null
+            _isSpeaking.value = false
+            _speakingMessageId.value = null
+        }
+    }
+
+    private fun onCloudPlaybackStart() {
+        Log.i(TAG, "cloud playback start id=${cloudMessageId ?: streamMessageId}")
+        _speakingMessageId.value = cloudMessageId ?: streamMessageId
+        _isSpeaking.value = true
+    }
+
+    private fun onCloudPlaybackEnd() {
+        Log.i(TAG, "cloud playback end id=$cloudMessageId")
+        cloudMessageId = null
+        _isSpeaking.value = false
+        _speakingMessageId.value = null
+    }
+
+    /** Stop any in-progress speech and clear playback state. */
+    fun stop() {
+        activeStreamToken = null
+        streamMessageId = null
+        streamBackend = null
+        systemStreamStarted = false
+        systemLastUtteranceId = null
+        cloudMessageId = null
+        cloudPlayer.stop()
+        tts?.stop()
+        _isSpeaking.value = false
+        _speakingMessageId.value = null
+    }
+
+    /** Release the engine. Call from [androidx.lifecycle.ViewModel.onCleared]. */
+    fun shutdown() {
+        cloudPlayer.shutdown()
+        tts?.let {
+            it.stop()
+            it.shutdown()
+        }
+        engineReady = false
+        _isSpeaking.value = false
+        _speakingMessageId.value = null
+        _activeEnginePackage.value = null
+    }
+
+    // =========================================================================================
+    // Engine lifecycle
+    // =========================================================================================
 
     /** Returns installed TTS engine packages, common high-quality engines ordered first. */
     private fun queryEngines(): List<String> {
@@ -211,27 +479,29 @@ class TtsController(context: Context) {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 Log.i(TAG, "onStart id=$utteranceId")
-                _speakingMessageId.value = utteranceId
+                // Playback state is set when a chunk is enqueued so a queued reply shows as
+                // speaking immediately; keep the message id already published.
                 _isSpeaking.value = true
             }
 
             override fun onDone(utteranceId: String?) {
                 Log.i(TAG, "onDone id=$utteranceId")
-                _isSpeaking.value = false
-                _speakingMessageId.value = null
+                if (utteranceId == null || utteranceId == systemLastUtteranceId) {
+                    systemLastUtteranceId = null
+                    _isSpeaking.value = false
+                    _speakingMessageId.value = null
+                }
             }
 
             @Deprecated("Required override", ReplaceWith(""))
             override fun onError(utteranceId: String?) {
                 Log.w(TAG, "onError id=$utteranceId")
-                _isSpeaking.value = false
-                _speakingMessageId.value = null
+                onUtteranceFailed(utteranceId)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 Log.w(TAG, "onError id=$utteranceId code=$errorCode")
-                _isSpeaking.value = false
-                _speakingMessageId.value = null
+                onUtteranceFailed(utteranceId)
             }
         })
 
@@ -246,51 +516,12 @@ class TtsController(context: Context) {
         }
     }
 
-    /**
-     * Speak [text], replacing any current utterance. [messageId] is used as the utterance id so
-     * the UI can tie playback state back to a specific chat entry.
-     */
-    fun speak(text: String, messageId: String) {
-        if (backend == SpeechBackend.MIMO) {
-            cloudPlayer.speak(text, messageId, mimoModel, mimoVoice, mimoInstructions) { fallbackText, fallbackId ->
-                speakWithSystem(fallbackText, fallbackId)
-            }
-            return
+    private fun onUtteranceFailed(utteranceId: String?) {
+        if (utteranceId == null || utteranceId == systemLastUtteranceId) {
+            systemLastUtteranceId = null
+            _isSpeaking.value = false
+            _speakingMessageId.value = null
         }
-        speakWithSystem(text, messageId)
-    }
-
-    private fun speakWithSystem(text: String, messageId: String) {
-        val engine = tts
-        if (text.isBlank()) return
-        if (!engineReady || engine == null) {
-            Log.w(TAG, "speak ignored: engine not ready")
-            return
-        }
-        Log.i(TAG, "speak id=$messageId len=${text.length}")
-        // QUEUE_FLUSH drops anything in progress so a new reply interrupts the previous one.
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, messageId)
-    }
-
-    /** Stop any in-progress speech and clear playback state. */
-    fun stop() {
-        cloudPlayer.stop()
-        tts?.stop()
-        _isSpeaking.value = false
-        _speakingMessageId.value = null
-    }
-
-    /** Release the engine. Call from [androidx.lifecycle.ViewModel.onCleared]. */
-    fun shutdown() {
-        cloudPlayer.shutdown()
-        tts?.let {
-            it.stop()
-            it.shutdown()
-        }
-        engineReady = false
-        _isSpeaking.value = false
-        _speakingMessageId.value = null
-        _activeEnginePackage.value = null
     }
 
     companion object {
@@ -335,114 +566,48 @@ class TtsController(context: Context) {
     }
 }
 
-/** MiMo cloud player. It requests short sentence-sized WAV segments and plays them in order. */
+/**
+ * MiMo cloud player. Requests short WAV segments through the gateway and streams their PCM into a
+ * single [AudioTrack], prefetching upcoming segments so consecutive sentences play back-to-back
+ * instead of waiting for a fresh `MediaPlayer` to start after every request.
+ */
 private class MiMoTtsPlayer(
-    private val context: Context,
-    private val onStart: (String) -> Unit,
-    private val onDone: () -> Unit,
+    private val onPlaybackStart: () -> Unit,
+    private val onPlaybackEnd: () -> Unit,
+    private val onFallback: (String) -> Unit,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var job: Job? = null
-    private var player: MediaPlayer? = null
-    private var currentFile: java.io.File? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var job: Job? = null
+    @Volatile private var chunks: Channel<String>? = null
 
-    fun speak(
-        text: String,
-        messageId: String,
-        model: String,
-        voice: String,
-        instructions: String,
-        fallback: (String, String) -> Unit,
-    ) {
+    /** Start accepting chunks; audio is synthesized and played as they arrive. */
+    fun beginStream(model: String, voice: String, instructions: String) {
         stop()
-        if (text.isBlank()) return
-        job = scope.launch {
-            var started = false
-            try {
-                if (!ClawSeedAndroid.isInitialized) throw IllegalStateException("Gateway is not ready")
-                val chunks = speechChunks(text)
-                for (chunk in chunks) {
-                    ensureActive()
-                    val bytes = ClawSeedAndroid.gatewayClient().synthesizeTts(
-                        text = chunk,
-                        model = model,
-                        voice = voice,
-                        instructions = instructions,
-                    ).getOrElse { error ->
-                        if (!started) fallback(text, messageId)
-                        else Log.w(TAG, "MiMo TTS segment failed after playback started", error)
-                        return@launch
-                    }
-                    if (!started) {
-                        started = true
-                        onStart(messageId)
-                    }
-                    playWav(bytes)
-                }
-                if (started) onDone()
-            } catch (_: CancellationException) {
-                // stop() owns playback state for cancelled requests.
-            } catch (error: Exception) {
-                Log.w(TAG, "MiMo TTS playback failed", error)
-                if (!started) fallback(text, messageId) else onDone()
-            }
-        }
+        val channel = Channel<String>(Channel.UNLIMITED)
+        chunks = channel
+        job = scope.launch { runPipeline(channel, model, voice, instructions) }
     }
 
-    private suspend fun playWav(bytes: ByteArray) {
-        val file = withContext(Dispatchers.IO) {
-            java.io.File.createTempFile("clawseed-tts-", ".wav", context.cacheDir).also {
-                it.writeBytes(bytes)
-            }
-        }
-        currentFile = file
-        suspendCancellableCoroutine<Unit> { continuation ->
-            val media = MediaPlayer()
-            player = media
-            var released = false
-            fun release() {
-                if (released) return
-                released = true
-                runCatching { media.stop() }
-                media.release()
-                if (player === media) player = null
-                file.delete()
-                if (currentFile === file) currentFile = null
-            }
-            media.setOnPreparedListener { it.start() }
-            media.setOnCompletionListener {
-                release()
-                if (continuation.isActive) continuation.resume(Unit)
-            }
-            media.setOnErrorListener { _, what, extra ->
-                release()
-                if (continuation.isActive) continuation.resumeWithException(
-                    IllegalStateException("MediaPlayer error $what/$extra"),
-                )
-                true
-            }
-            continuation.invokeOnCancellation { release() }
-            try {
-                media.setDataSource(file.absolutePath)
-                media.prepareAsync()
-            } catch (error: Exception) {
-                release()
-                if (continuation.isActive) continuation.resumeWithException(error)
-            }
-        }
+    fun append(text: String) {
+        chunks?.trySend(text)
+    }
+
+    fun finishStream() {
+        chunks?.close()
+    }
+
+    /** Synthesize and play [text] in one go, splitting it at sentence boundaries. */
+    fun speak(text: String, model: String, voice: String, instructions: String) {
+        beginStream(model, voice, instructions)
+        speechChunks(text).forEach(::append)
+        finishStream()
     }
 
     fun stop() {
         job?.cancel()
         job = null
-        player?.let { media ->
-            runCatching { media.stop() }
-            media.release()
-        }
-        player = null
-        currentFile?.delete()
-        currentFile = null
-        onDone()
+        chunks?.close()
+        chunks = null
     }
 
     fun shutdown() {
@@ -450,14 +615,135 @@ private class MiMoTtsPlayer(
         scope.coroutineContext.cancel()
     }
 
+    private suspend fun runPipeline(
+        channel: Channel<String>,
+        model: String,
+        voice: String,
+        instructions: String,
+    ) {
+        val writeQueue = Channel<WavPcm>(AUDIO_QUEUE_CAPACITY)
+        val segments = Channel<Segment>(Channel.UNLIMITED)
+        val synthesisSlots = Semaphore(PREFETCH_COUNT)
+        var usingFallback = false
+        var audioStarted = false
+        var audioFormat: Pair<Int, Int>? = null
+        try {
+            coroutineScope {
+                // Writing to the streaming AudioTrack blocks for as long as the segment
+                // plays, so it runs in its own coroutine: the scheduling loop below stays
+                // free to keep prefetching and synthesizing the upcoming sentences.
+                val writer = launch {
+                    val sink = PcmSink()
+                    try {
+                        for (wav in writeQueue) sink.write(wav)
+                        sink.drain()
+                    } finally {
+                        sink.release()
+                    }
+                }
+
+                // Pulls speakable chunks as they stream in and starts synthesis immediately,
+                // up to PREFETCH_COUNT requests in flight, independent of playback progress.
+                val producer = launch {
+                    while (true) {
+                        synthesisSlots.acquire()
+                        val text = channel.receiveCatching().getOrNull()
+                        if (text == null) break
+                        segments.send(
+                            Segment(text, async { synthesize(text, model, voice, instructions) }),
+                        )
+                    }
+                    segments.close()
+                }
+
+                suspend fun enterFallback(firstText: String) {
+                    usingFallback = true
+                    producer.cancel()
+                    // Let already-queued audio play out before the system engine takes over,
+                    // otherwise both players would talk over each other.
+                    writeQueue.close()
+                    writer.join()
+                    onFallback(firstText)
+                    while (true) {
+                        val pending = segments.tryReceive().getOrNull() ?: break
+                        pending.audio.cancel()
+                        onFallback(pending.text)
+                    }
+                }
+
+                while (true) {
+                    if (usingFallback) {
+                        val text = channel.receiveCatching().getOrNull() ?: break
+                        onFallback(text)
+                        continue
+                    }
+                    val segment = segments.receiveCatching().getOrNull() ?: break
+                    val result = try {
+                        segment.audio.await()
+                    } finally {
+                        synthesisSlots.release()
+                    }
+                    val bytes = result.getOrNull()
+                    val wav = bytes?.let { raw -> runCatching { WavPcm.parse(raw) }.getOrNull() }
+                    if (wav == null) {
+                        Log.w(TAG, "MiMo TTS segment failed", result.exceptionOrNull())
+                        enterFallback(segment.text)
+                        continue
+                    }
+                    val format = wav.sampleRate to wav.channelCount
+                    if (audioFormat == null) {
+                        audioFormat = format
+                    } else if (audioFormat != format) {
+                        Log.w(TAG, "MiMo TTS segment format changed: $audioFormat -> $format")
+                        enterFallback(segment.text)
+                        continue
+                    }
+                    if (!audioStarted) {
+                        audioStarted = true
+                        onPlaybackStart()
+                    }
+                    writeQueue.send(wav)
+                }
+                if (!usingFallback) {
+                    writeQueue.close()
+                    writer.join()
+                    if (audioStarted) onPlaybackEnd()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            // stop() owns playback state for a cancelled stream.
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "MiMo TTS pipeline failed", error)
+            if (audioStarted && !usingFallback) onPlaybackEnd()
+        }
+    }
+
+    private suspend fun synthesize(
+        text: String,
+        model: String,
+        voice: String,
+        instructions: String,
+    ): Result<ByteArray> {
+        if (!ClawSeedAndroid.isInitialized) {
+            return Result.failure(IllegalStateException("Gateway is not ready"))
+        }
+        return ClawSeedAndroid.gatewayClient().synthesizeTts(
+            text = text,
+            model = model,
+            voice = voice,
+            instructions = instructions,
+        )
+    }
+
     private fun speechChunks(text: String): List<String> {
         val normalized = text.replace(Regex("\\s+"), " ").trim()
-        if (normalized.length <= 180) return listOf(normalized)
+        if (normalized.length <= MAX_SEGMENT_CHARS) return listOf(normalized)
         val chunks = mutableListOf<String>()
         var current = StringBuilder()
         for (sentence in normalized.split(Regex("(?<=[。！？；.!?;])\\s*"))) {
             if (sentence.isBlank()) continue
-            if (current.length + sentence.length > 180 && current.isNotEmpty()) {
+            if (current.length + sentence.length > MAX_SEGMENT_CHARS && current.isNotEmpty()) {
                 chunks += current.toString().trim()
                 current = StringBuilder()
             }
@@ -467,7 +753,186 @@ private class MiMoTtsPlayer(
         return chunks.ifEmpty { listOf(normalized.take(8_000)) }
     }
 
-    companion object { private const val TAG = "ClawSeedMiMoTts" }
+    private class Segment(val text: String, val audio: kotlinx.coroutines.Deferred<Result<ByteArray>>)
+
+    private companion object {
+        const val TAG = "ClawSeedMiMoTts"
+        /** Up to this many segments are synthesized ahead of the one being played. */
+        const val PREFETCH_COUNT = 2
+        /** Synthesized segments buffered ahead of the writer (bounds memory, not latency). */
+        const val AUDIO_QUEUE_CAPACITY = 2
+        /** Upper bound for one synthesis request; streaming already sends shorter chunks. */
+        const val MAX_SEGMENT_CHARS = 180
+    }
+}
+
+
+/**
+ * Writes consecutive PCM16 WAV segments into one [AudioTrack]. Keeping a single streaming
+ * track for the whole reply is what removes the audible pause between sentences.
+ */
+private class PcmSink {
+    private var track: AudioTrack? = null
+    private var sampleRate = 0
+    private var channelCount = 0
+    private var framesWritten = 0L
+
+    /** Append the parsed segment's PCM payload to the running stream. */
+    suspend fun write(wav: WavPcm) {
+        val current = track
+        if (current == null) {
+            sampleRate = wav.sampleRate
+            channelCount = wav.channelCount
+            val created = createTrack(wav.sampleRate, wav.channelCount)
+            created.play()
+            track = created
+        } else if (wav.sampleRate != sampleRate || wav.channelCount != channelCount) {
+            throw IllegalStateException("MiMo TTS segment format changed")
+        }
+        val target = track ?: throw IllegalStateException("AudioTrack unavailable")
+        var offset = 0
+        while (offset < wav.pcm.size) {
+            // Writing blocks while the buffer is full; check cancellation between small
+            // chunks so stop() silences the track promptly.
+            currentCoroutineContext().ensureActive()
+            val size = minOf(WRITE_CHUNK_BYTES, wav.pcm.size - offset)
+            val written = target.write(wav.pcm, offset, size, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) throw IllegalStateException("AudioTrack write failed: $written")
+            offset += written
+        }
+        framesWritten += wav.pcm.size / (BYTES_PER_FRAME * channelCount)
+    }
+
+    /** Suspend until every written frame has been played (or the safety deadline passes). */
+    suspend fun drain() {
+        val current = track ?: return
+        val deadline = SystemClock.uptimeMillis() + DRAIN_TIMEOUT_MS
+        while (current.playbackHeadPosition.toLong() < framesWritten &&
+            SystemClock.uptimeMillis() < deadline
+        ) {
+            // Cancelling (stop) must release the track immediately instead of letting the
+            // already-buffered tail play out.
+            currentCoroutineContext().ensureActive()
+            delay(DRAIN_POLL_MS)
+        }
+    }
+
+    fun release() {
+        track?.let {
+            runCatching { it.pause() }
+            runCatching { it.flush() }
+            runCatching { it.release() }
+        }
+        track = null
+        framesWritten = 0
+    }
+
+    private fun createTrack(sampleRate: Int, channelCount: Int): AudioTrack {
+        val channelMask = if (channelCount == 1) {
+            AudioFormat.CHANNEL_OUT_MONO
+        } else {
+            AudioFormat.CHANNEL_OUT_STEREO
+        }
+        val minBuffer = AudioTrack.getMinBufferSize(
+            sampleRate,
+            channelMask,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val bufferSize = maxOf(minBuffer * 2, sampleRate * channelCount * BYTES_PER_FRAME / 5)
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build(),
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }
+
+    private companion object {
+        const val BYTES_PER_FRAME = 2
+        const val WRITE_CHUNK_BYTES = 4096
+        const val DRAIN_POLL_MS = 20L
+        const val DRAIN_TIMEOUT_MS = 120_000L
+    }
+}
+
+internal class WavPcm(
+    val sampleRate: Int,
+    val channelCount: Int,
+    val pcm: ByteArray,
+) {
+    companion object {
+        fun parse(bytes: ByteArray): WavPcm {
+            require(bytes.size >= 44) { "WAV is too short" }
+            require(bytes.ascii(0, 4) == "RIFF" && bytes.ascii(8, 4) == "WAVE") {
+                "WAV header missing"
+            }
+            var offset = 12
+            var sampleRate = 0
+            var channelCount = 0
+            var bitsPerSample = 0
+            var dataStart = -1
+            var dataSize = -1
+            while (offset + 8 <= bytes.size) {
+                val id = bytes.ascii(offset, 4)
+                val size = bytes.leInt(offset + 4)
+                val body = offset + 8
+                when (id) {
+                    "fmt " -> {
+                        require(size >= 16 && body + 16 <= bytes.size) { "WAV fmt chunk malformed" }
+                        val format = bytes.leShort(body)
+                        channelCount = bytes.leShort(body + 2)
+                        sampleRate = bytes.leInt(body + 4)
+                        bitsPerSample = bytes.leShort(body + 14)
+                        require((format == 1 || format == 0xFFFE) && bitsPerSample == 16) {
+                            "WAV is not 16-bit PCM"
+                        }
+                    }
+                    "data" -> {
+                        dataStart = body
+                        dataSize = if (size <= 0 || body + size > bytes.size) {
+                            bytes.size - body
+                        } else {
+                            size
+                        }
+                        break
+                    }
+                }
+                if (size < 0) break
+                offset = body + size + (size and 1)
+            }
+            require(sampleRate > 0 && channelCount in 1..2 && dataStart >= 0 && dataSize > 0) {
+                "WAV has no PCM data"
+            }
+            return WavPcm(
+                sampleRate = sampleRate,
+                channelCount = channelCount,
+                pcm = bytes.copyOfRange(dataStart, dataStart + dataSize),
+            )
+        }
+
+        private fun ByteArray.ascii(offset: Int, length: Int): String =
+            String(this, offset, length, Charsets.US_ASCII)
+
+        private fun ByteArray.leInt(offset: Int): Int =
+            (this[offset].toInt() and 0xFF) or
+                ((this[offset + 1].toInt() and 0xFF) shl 8) or
+                ((this[offset + 2].toInt() and 0xFF) shl 16) or
+                ((this[offset + 3].toInt() and 0xFF) shl 24)
+
+        private fun ByteArray.leShort(offset: Int): Int =
+            (this[offset].toInt() and 0xFF) or ((this[offset + 1].toInt() and 0xFF) shl 8)
+    }
 }
 
 /** Plays a short sample through one explicitly selected engine without changing chat playback. */

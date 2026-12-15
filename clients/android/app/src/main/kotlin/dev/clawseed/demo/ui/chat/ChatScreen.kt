@@ -535,15 +535,22 @@ fun ChatScreen(
                         }
                     }
                     if (uiState.streamingContent.isNotEmpty()) {
-                        item(key = "__streaming__", contentType = ChatEntry.AssistantMessage::class.java) {
+                        item(key = STREAMING_ENTRY_ID, contentType = ChatEntry.AssistantMessage::class.java) {
+                            val streamingSpeaking = uiState.isSpeaking &&
+                                uiState.speakingMessageId == STREAMING_ENTRY_ID
                             MessageBubble(
                                 modifier = Modifier.padding(bottom = 8.dp),
                                 entry = ChatEntry.AssistantMessage(
-                                    id = "__streaming__",
+                                    id = STREAMING_ENTRY_ID,
                                     timestamp = System.currentTimeMillis(),
                                     content = uiState.streamingContent,
                                     isStreaming = true,
-                                )
+                                ),
+                                // While the reply is being read aloud, the streaming bubble
+                                // offers the same stop control as a finished message.
+                                onSpeak = if (streamingSpeaking) ({}) else null,
+                                onStop = if (streamingSpeaking) ({ viewModel.stopSpeech() }) else null,
+                                isSpeakingThis = streamingSpeaking,
                             )
                         }
                     }
