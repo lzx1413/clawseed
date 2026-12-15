@@ -17,7 +17,9 @@ import dev.clawseed.sdk.core.model.SkillInfo
 import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.PluginInfo
 import dev.clawseed.sdk.embedded.GatewayConfigManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1069,6 +1071,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 updateInfo = null,
                 updateCheckResult = null,
                 updateApkReady = false,
+                updateDownloadProgress = null,
                 updateInstallError = null,
                 error = null,
             )
@@ -1083,10 +1086,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         )
                     } else {
                         val verifiedApk = apkDownloader.getVerifiedApk(info)
+                        val resumeProgress = if (verifiedApk == null) {
+                            withContext(Dispatchers.IO) { apkDownloader.resumeProgress(info) }
+                        } else {
+                            null
+                        }
                         _uiState.value = _uiState.value.copy(
                             isCheckingUpdate = false,
                             updateInfo = info,
                             updateApkReady = verifiedApk != null,
+                            updateDownloadProgress = resumeProgress,
                         )
                     }
                 } else {
@@ -1109,15 +1118,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val info = _uiState.value.updateInfo ?: return
         if (_uiState.value.isDownloadingUpdate || _uiState.value.isCheckingUpdate) return
         viewModelScope.launch {
+            val resumeProgress = withContext(Dispatchers.IO) { apkDownloader.resumeProgress(info) }
             _uiState.value = _uiState.value.copy(
                 isDownloadingUpdate = true,
-                updateDownloadProgress = null,
+                updateDownloadProgress = resumeProgress,
                 updateApkReady = false,
                 updateInstallError = null,
                 error = null,
             )
             try {
-                apkDownloader.download(info.downloadUrl, info.downloadSize).collect { progress ->
+                apkDownloader.download(info).collect { progress ->
                     _uiState.value = _uiState.value.copy(updateDownloadProgress = progress)
                 }
                 val verifiedApk = apkDownloader.getVerifiedApk(info)

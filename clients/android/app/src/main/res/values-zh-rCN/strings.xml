@@ -663,6 +663,7 @@
     <string name="update_up_to_date">已是最新版本</string>
     <string name="update_available">发现新版本: v%1$s</string>
     <string name="update_download">下载更新</string>
+    <string name="update_resume">继续下载 (%1$d%%)</string>
     <string name="update_downloading">下载中…</string>
     <string name="update_download_progress">%1$d%% · %2$s / %3$s</string>
     <string name="update_install">安装更新</string>

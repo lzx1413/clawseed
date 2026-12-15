@@ -223,7 +223,16 @@ private fun UpdateDetails(uiState: SettingsUiState, viewModel: SettingsViewModel
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.update_download))
+                val resumePercent = progress
+                    ?.takeIf { it.downloadedBytes > 0 && it.percent > 0 }
+                    ?.percent
+                Text(
+                    if (resumePercent != null) {
+                        stringResource(R.string.update_resume, resumePercent)
+                    } else {
+                        stringResource(R.string.update_download)
+                    }
+                )
             }
         }
 

@@ -663,6 +663,7 @@
     <string name="update_up_to_date">Already up to date</string>
     <string name="update_available">New version available: v%1$s</string>
     <string name="update_download">Download Update</string>
+    <string name="update_resume">Resume Download (%1$d%%)</string>
     <string name="update_downloading">Downloading…</string>
     <string name="update_download_progress">%1$d%% · %2$s / %3$s</string>
     <string name="update_install">Install Update</string>
