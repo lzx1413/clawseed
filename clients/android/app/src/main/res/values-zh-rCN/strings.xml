@@ -1016,7 +1016,7 @@
     <string name="media_generating">生成中…</string>
     <string name="media_generation_failed">生成失败</string>
     <string name="media_play">播放</string>
-    <string name="media_album">相册</string>
+    <string name="media_album">媒体库</string>
     <string name="media_album_close">关闭</string>
     <string name="media_album_empty">本会话暂无媒体</string>
     <string name="media_save_to_album">保存到相册</string>

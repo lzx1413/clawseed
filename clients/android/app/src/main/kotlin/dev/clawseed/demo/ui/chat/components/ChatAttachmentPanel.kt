@@ -240,7 +240,7 @@ internal fun ChatAttachmentPanel(
                         }
                         if (showAlbum) {
                             AttachmentAction(
-                                label = stringResource(R.string.media_album), icon = GalleryIcon,
+                                label = stringResource(R.string.media_album), icon = AlbumIcon,
                                 enabled = true,
                                 onClick = { launch(onOpenAlbum) }, modifier = actionModifier, stacked = stacked,
                             )
@@ -320,5 +320,20 @@ private val GalleryIcon = ImageVector.Builder("Gallery", 24.dp, 24.dp, 24f, 24f)
         lineTo(6f, 21f); curveTo(4f, 21f, 3f, 20f, 3f, 18f); lineTo(3f, 6f); curveTo(3f, 4f, 4f, 3f, 6f, 3f); close()
         moveTo(3f, 16f); lineTo(9f, 10f); lineTo(20f, 21f)
         moveTo(18f, 8f); arcTo(2f, 2f, 0f, true, true, 14f, 8f); arcTo(2f, 2f, 0f, true, true, 18f, 8f); close()
+    }
+}.build()
+
+private val AlbumIcon = ImageVector.Builder("Album", 24.dp, 24.dp, 24f, 24f).apply {
+    path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+        // Back frame: only the top and right edges stay visible behind the front card.
+        moveTo(8.5f, 3f); lineTo(19f, 3f); curveTo(20.1f, 3f, 21f, 3.9f, 21f, 5f)
+        lineTo(21f, 15f); curveTo(21f, 16.1f, 20.1f, 17f, 19f, 17f); lineTo(17.5f, 17f)
+        // Front frame.
+        moveTo(5f, 7f); lineTo(15f, 7f); curveTo(16.1f, 7f, 17f, 7.9f, 17f, 9f); lineTo(17f, 19f)
+        curveTo(17f, 20.1f, 16.1f, 21f, 15f, 21f); lineTo(5f, 21f); curveTo(3.9f, 21f, 3f, 20.1f, 3f, 19f)
+        lineTo(3f, 9f); curveTo(3f, 7.9f, 3.9f, 7f, 5f, 7f); close()
+        // Landscape and sun inside the front frame.
+        moveTo(4.5f, 17.5f); lineTo(8.5f, 13.5f); lineTo(14.5f, 19.5f)
+        moveTo(13.45f, 11.3f); arcTo(1.15f, 1.15f, 0f, true, true, 11.15f, 11.3f); arcTo(1.15f, 1.15f, 0f, true, true, 13.45f, 11.3f); close()
     }
 }.build()
