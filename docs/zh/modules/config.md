@@ -107,11 +107,15 @@ pub struct AgentConfig {
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub context_compaction_enabled: bool,     // 启用 token-aware 历史压缩（默认 true）
-    pub context_window_tokens: Option<usize>, // provider 上下文窗口（默认 512000）
+    pub context_window_tokens: Option<usize>, // 回退上下文窗口（默认 128000）；provider/model 覆盖优先
     pub context_compaction_trigger_tokens: Option<usize>, // 显式触发阈值（优先）
     pub context_compaction_threshold_percent: u8, // 上下文窗口触发百分比（默认 80）
     pub context_compaction_target_tokens: usize, // 摘要目标大小（默认 2048）
     pub context_compaction_keep_recent_turns: Option<usize>, // 原文保留会话轮数（默认 1）
+    pub tool_result_prune_enabled: bool,      // 在模型历史中裁剪超大工具结果（默认 true）
+    pub tool_result_prune_threshold_chars: usize, // Unicode code point 阈值（默认 8192）
+    pub tool_result_prune_head_chars: usize,  // 保留头部字符数（默认 4096）
+    pub tool_result_prune_tail_chars: usize,  // 保留尾部字符数（默认 1024）
     pub web_search_enabled: bool,
     pub web_search_provider: Option<String>,
     pub system_prompt: Option<String>,
@@ -122,6 +126,14 @@ pub struct AgentConfig {
     pub denied_tools: Vec<String>,            // glob 模式工具黑名单（优先于白名单）
     pub mcp_tool_filters: HashMap<String, Vec<String>>,  // MCP 服务器级工具过滤
 }
+```
+
+上下文窗口解析优先级：当前 provider 渠道的 `model_context_windows.<model>` → 渠道的 `context_window_tokens` → `[agent].context_window_tokens`。例如：
+
+```toml
+[providers.models.deepseek]
+context_window_tokens = 128000
+model_context_windows = { "deepseek-v4-pro" = 1000000 }
 ```
 
 `max_tool_iterations` 支持按 persona 单独覆盖（`[agents.<name>]` 下的 `max_tool_iterations`）：未设置或 `null` 时继承全局值；`0` 会被配置校验拒绝。覆盖对新建立的连接生效，已建立的连接保持旧上限直到重连（与 persona 的 model/provider 覆盖语义一致）。

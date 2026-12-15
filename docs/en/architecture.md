@@ -283,13 +283,14 @@ Replaces the previous 300+ line match chain. Android/embedded scenarios can pass
 Each agent turn appends messages to a conversation history (`Vec<ChatMessage>`) that is sent to the LLM on every request. Unbounded history growth causes token overflow and cost escalation, so the agent applies automatic trimming:
 
 - **`trim_history()`** — Legacy message-count trimming. There is no `max_history` config field; the cap is `max_tool_iterations * 4` (default 25 × 4 = 100 messages). When exceeded, it drops the oldest non-system messages, always preserves system messages, and avoids leaving orphaned tool results at the head of the history. When `context_compaction_enabled` (default true) and either `context_compaction_trigger_tokens` or `context_window_tokens` is configured, this count-based trim is skipped entirely and history sizing is owned by token-aware compaction
-- **`truncate_tool_result()`** — Truncates oversized tool output to `max_chars`, keeping the head (2/3) and tail (1/3) with a `[... N characters truncated ...]` marker
-- **`estimate_history_tokens()`** — Rough token count estimation (`content.len() / 4 + 4` per message) for budget decisions
+- **`prune_tool_result()`** — Prunes oversized tool output in model-facing history to configured head/tail Unicode code-point limits with a `[... N characters truncated ...]` marker (defaults: threshold 8192, head 4096, tail 1024). Clients still receive the full output through turn events.
+- **`truncate_tool_result()`** — Truncates text to `max_chars` code points, keeping the head (2/3) and tail (1/3) with a `[... N characters truncated ...]` marker
+- **`estimate_history_tokens()`** — Character-aware token estimation (`~4 ASCII chars` or `1 non-ASCII char` per token, plus 4 per message) so CJK text is not underestimated
 - **Optional token-aware compaction** — Set `[agent].context_compaction_enabled = true` and configure either `context_window_tokens` or `context_compaction_trigger_tokens`. Once the threshold is reached, the oldest prefix is summarized in chunks while a recent raw tail is retained. The stable synthetic summary keeps the provider cache prefix from shifting on every trim.
 - **Map/reduce summarization** — Large histories are summarized per chunk and reduced toward the configured target. The summarizer is instructed to preserve goals, decisions, constraints, facts, paths, tool results, and unresolved questions while treating the source as data.
 - **Separate request and transcript state** — Gateway SQLite keeps the full `messages` transcript and stores request-only metadata in `session_compactions`; reconnects restore the summary plus raw tail without changing UI/export history.
 
-Compaction is enabled by default with a 512K-token context limit. For a provider with a larger known context window, override it; for example, configure a 1M-token context:
+Compaction is enabled by default with a conservative 128K-token fallback context limit. Provider channels can set `context_window_tokens` and per-model `model_context_windows`, and the effective window follows the selected model (including mid-session model switches). For a larger known context window, override it; for example, configure a 1M-token context:
 
 ```toml
 [agent]

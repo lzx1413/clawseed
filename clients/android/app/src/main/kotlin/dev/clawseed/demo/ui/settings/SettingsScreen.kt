@@ -1279,6 +1279,8 @@ private fun ProviderFormEditor(
             )
 
             val contextWindowOptions = listOf(
+                "64000" to "64K",
+                "128000" to "128K",
                 "256000" to "256K",
                 "512000" to "512K",
                 "1000000" to "1M",

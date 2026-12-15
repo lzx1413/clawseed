@@ -59,7 +59,7 @@
 - `aborted` — 回合中止
 - `error` — 错误通知
 
-`session_start` 还携带 `context_window_tokens`（当前 agent 配置的上下文窗口，
+`session_start` 还携带 `context_window_tokens`（当前所选模型/渠道的有效上下文窗口，
 用于自动压缩）。客户端用它显示上下文占用；字段缺失或为 `null` 表示旧 Gateway
 或未配置窗口。
 

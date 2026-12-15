@@ -983,3 +983,231 @@ async fn token_compaction_runs_when_fixed_prompt_pushes_request_over_threshold()
         |message| matches!(message, ConversationMessage::Chat(chat) if chat.content == "completed turn question" || chat.content == "completed turn answer")
     ));
 }
+
+#[test]
+fn resolve_context_window_prefers_channel_and_model_overrides() {
+    let mut config = clawseed_config::schema::Config::default();
+    config.agent.context_window_tokens = Some(64_000);
+    let mut profile = clawseed_config::schema::ModelProviderConfig {
+        context_window_tokens: Some(128_000),
+        ..Default::default()
+    };
+    profile
+        .model_context_windows
+        .insert("big".into(), 1_000_000);
+    config.providers.models.insert("channel".into(), profile);
+    config.providers.fallback = Some("channel".into());
+
+    assert_eq!(
+        super::resolve_context_window(&config, "big"),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        super::resolve_context_window(&config, "small"),
+        Some(128_000)
+    );
+
+    config
+        .providers
+        .models
+        .get_mut("channel")
+        .unwrap()
+        .context_window_tokens = None;
+    assert_eq!(
+        super::resolve_context_window(&config, "small"),
+        Some(64_000)
+    );
+    config.agent.context_window_tokens = Some(0);
+    assert_eq!(super::resolve_context_window(&config, "small"), None);
+}
+
+#[tokio::test]
+async fn oversized_tool_result_is_pruned_only_in_model_history() {
+    struct HugeTool;
+    #[async_trait]
+    impl Tool for HugeTool {
+        fn name(&self) -> &str {
+            "huge_tool"
+        }
+        fn description(&self) -> &str {
+            "returns a large payload"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {}})
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &dyn clawseed_api::tool_context::ToolContext,
+        ) -> Result<ToolResult> {
+            Ok(ToolResult {
+                success: true,
+                output: "中".repeat(200),
+                error: None,
+                media: Vec::new(),
+                presentation: None,
+            })
+        }
+    }
+
+    let provider = Box::new(MockProvider {
+        responses: Mutex::new(vec![
+            ChatResponse {
+                text: Some("calling tool".into()),
+                tool_calls: vec![clawseed_api::provider::ToolCall {
+                    id: "call-1".into(),
+                    name: "huge_tool".into(),
+                    arguments: "{}".into(),
+                }],
+                usage: None,
+                reasoning_content: None,
+                stop_reason: clawseed_api::provider::StopReason::ToolUse,
+            },
+            ChatResponse {
+                text: Some("done".into()),
+                tool_calls: vec![],
+                usage: None,
+                reasoning_content: None,
+                stop_reason: clawseed_api::provider::StopReason::EndTurn,
+            },
+        ]),
+    });
+    let config = clawseed_config::schema::AgentConfig {
+        tool_result_prune_enabled: true,
+        tool_result_prune_threshold_chars: 50,
+        tool_result_prune_head_chars: 20,
+        tool_result_prune_tail_chars: 10,
+        ..Default::default()
+    };
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .tools(vec![Box::new(HugeTool)])
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .config(config)
+        .build()
+        .unwrap();
+
+    agent.turn("run the tool").await.unwrap();
+    let tool_output = agent
+        .history()
+        .iter()
+        .find_map(|message| match message {
+            ConversationMessage::ToolResults(results) => {
+                results.first().map(|result| result.content.clone())
+            }
+            _ => None,
+        })
+        .expect("tool result should be in history");
+    assert!(tool_output.starts_with(&"中".repeat(20)));
+    assert!(tool_output.ends_with(&"中".repeat(10)));
+    assert!(tool_output.contains("characters truncated"));
+}
+
+#[tokio::test]
+async fn compaction_treats_xml_tool_results_as_part_of_the_previous_turn() {
+    let provider = Box::new(MockProvider {
+        responses: Mutex::new(vec![ChatResponse {
+            text: Some("summary including tool output".into()),
+            tool_calls: vec![],
+            usage: None,
+            reasoning_content: None,
+            stop_reason: clawseed_api::provider::StopReason::EndTurn,
+        }]),
+    });
+    let config = clawseed_config::schema::AgentConfig {
+        context_compaction_enabled: true,
+        context_compaction_trigger_tokens: Some(500),
+        context_compaction_target_tokens: 256,
+        context_compaction_keep_recent_turns: Some(1),
+        ..Default::default()
+    };
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .tools(Vec::new())
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(Box::new(XmlToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .config(config)
+        .build()
+        .unwrap();
+    agent.seed_history(&[
+        clawseed_api::provider::ChatMessage::system("system"),
+        clawseed_api::provider::ChatMessage::user("old question"),
+        clawseed_api::provider::ChatMessage::assistant("old tool call answer"),
+        clawseed_api::provider::ChatMessage::user(format!(
+            "[Tool results]\n<tool_result>{}</tool_result>",
+            "x".repeat(3000)
+        )),
+        clawseed_api::provider::ChatMessage::assistant("old final answer"),
+        clawseed_api::provider::ChatMessage::user("current request"),
+    ]);
+
+    assert!(agent.maybe_compact_context(None).await.unwrap());
+    let compaction = agent.context_compaction().unwrap();
+    // Real user/assistant chat messages covered: old question + two answers.
+    // The XML tool-result container is part of the summarized history but is
+    // not counted as a persisted chat row.
+    assert_eq!(compaction.source_chat_messages, 3);
+    assert!(!agent.history().iter().any(|message| matches!(
+        message,
+        ConversationMessage::Chat(chat) if crate::history::is_tool_results_message(chat)
+    )));
+    assert!(agent.history().iter().any(|message| matches!(
+        message,
+        ConversationMessage::Chat(chat) if chat.content == "current request"
+    )));
+}
+
+#[tokio::test]
+async fn compaction_keeps_current_turn_user_reference_valid() {
+    let provider = Box::new(MockProvider {
+        responses: Mutex::new(vec![
+            ChatResponse {
+                text: Some("summary of completed turn".into()),
+                tool_calls: vec![],
+                usage: None,
+                reasoning_content: None,
+                stop_reason: clawseed_api::provider::StopReason::EndTurn,
+            },
+            ChatResponse {
+                text: Some("final answer".into()),
+                tool_calls: vec![],
+                usage: None,
+                reasoning_content: None,
+                stop_reason: clawseed_api::provider::StopReason::EndTurn,
+            },
+        ]),
+    });
+    let config = clawseed_config::schema::AgentConfig {
+        context_compaction_enabled: true,
+        context_compaction_trigger_tokens: Some(500),
+        context_compaction_target_tokens: 256,
+        context_compaction_keep_recent_turns: Some(1),
+        ..Default::default()
+    };
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .tools(Vec::new())
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .config(config)
+        .build()
+        .unwrap();
+    agent.seed_history(&[
+        clawseed_api::provider::ChatMessage::user("old question ".repeat(300)),
+        clawseed_api::provider::ChatMessage::assistant("old answer"),
+    ]);
+
+    agent.turn("current request").await.unwrap();
+    let current = agent
+        .current_turn_user_content()
+        .expect("current turn user should still be found after compaction");
+    assert!(current.ends_with("] current request"), "{current}");
+    assert!(agent.context_compaction().is_some());
+}

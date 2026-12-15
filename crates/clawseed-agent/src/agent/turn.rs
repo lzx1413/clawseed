@@ -91,6 +91,7 @@ impl Agent {
 
         self.history
             .push(ConversationMessage::Chat(ChatMessage::user(enriched)));
+        self.current_turn_user_index = Some(self.history.len() - 1);
 
         Ok(())
     }
@@ -191,13 +192,36 @@ impl Agent {
         }
     }
 
+    /// Clone tool results with oversized outputs pruned for model-facing
+    /// history. Clients still receive the full output through turn events.
+    fn results_for_history(&self, results: &[ToolExecutionResult]) -> Vec<ToolExecutionResult> {
+        if !self.config.tool_result_prune_enabled {
+            return results.to_vec();
+        }
+        results
+            .iter()
+            .map(|result| {
+                let mut pruned = result.clone();
+                pruned.output = crate::history::prune_tool_result(
+                    &result.output,
+                    self.config.tool_result_prune_threshold_chars,
+                    self.config.tool_result_prune_head_chars,
+                    self.config.tool_result_prune_tail_chars,
+                );
+                pruned
+            })
+            .collect()
+    }
+
     /// Execute tool calls, handle skill activations, format results, and append to history.
     async fn process_tool_calls(&mut self, calls: &[ParsedToolCall]) -> Vec<ToolExecutionResult> {
         let mut results = self.execute_tools(calls).await;
         self.record_explicit_writes(calls, &results);
         self.handle_skill_tool_results(calls, &mut results);
         self.handle_skill_create_results(calls, &mut results);
-        let formatted = self.tool_dispatcher.format_results(&results);
+        let formatted = self
+            .tool_dispatcher
+            .format_results(&self.results_for_history(&results));
         self.history.push(formatted);
         self.trim_history();
         results
@@ -206,6 +230,7 @@ impl Agent {
     /// Execute a single agent turn: send message, dispatch tools, return final text.
     pub async fn turn(&mut self, user_message: &str) -> Result<String> {
         let generation = self.begin_learning_turn().await;
+        self.current_turn_user_index = None;
         self.current_turn_attachments.clear();
         if self.refresh_user_profile().await && !self.history.is_empty() {
             self.rebuild_system_prompt()?;
@@ -349,6 +374,7 @@ impl Agent {
         debug: bool,
     ) -> Result<String> {
         let generation = self.begin_learning_turn().await;
+        self.current_turn_user_index = None;
         let turn_started = std::time::Instant::now();
         let mut metrics = super::metrics::TurnMetrics::default();
         self.validate_image_model(!attachments.is_empty())?;
@@ -707,7 +733,9 @@ impl Agent {
                     .await;
             }
 
-            let formatted = self.tool_dispatcher.format_results(&results);
+            let formatted = self
+                .tool_dispatcher
+                .format_results(&self.results_for_history(&results));
             self.history.push(formatted);
             self.trim_history();
         }

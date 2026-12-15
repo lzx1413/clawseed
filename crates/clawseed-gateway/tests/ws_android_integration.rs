@@ -278,6 +278,8 @@ fn make_config(api_addr: std::net::SocketAddr) -> clawseed_config::schema::Confi
             extra_headers: Default::default(),
             wire_api: None,
             max_tokens: None,
+            context_window_tokens: None,
+            model_context_windows: Default::default(),
             reasoning_effort: None,
             provider_extra: None,
             merge_system_into_user: false,

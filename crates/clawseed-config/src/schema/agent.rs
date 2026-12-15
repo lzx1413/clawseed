@@ -61,6 +61,25 @@ pub struct AgentConfig {
     #[serde(default)]
     pub context_compaction_keep_recent_turns: Option<usize>,
 
+    /// Prune oversized tool results in the request history, keeping head/tail.
+    ///
+    /// The original tool output still reaches clients through turn events and
+    /// the persisted UI timeline; only the model-facing history is trimmed.
+    #[serde(default = "default_tool_result_prune_enabled")]
+    pub tool_result_prune_enabled: bool,
+
+    /// Tool result length in Unicode code points above which pruning applies.
+    #[serde(default = "default_tool_result_prune_threshold_chars")]
+    pub tool_result_prune_threshold_chars: usize,
+
+    /// Leading tool result code points retained after pruning.
+    #[serde(default = "default_tool_result_prune_head_chars")]
+    pub tool_result_prune_head_chars: usize,
+
+    /// Trailing tool result code points retained after pruning.
+    #[serde(default = "default_tool_result_prune_tail_chars")]
+    pub tool_result_prune_tail_chars: usize,
+
     /// Enable web search tool.
     #[serde(default)]
     pub web_search_enabled: bool,
@@ -115,7 +134,7 @@ fn default_context_compaction_enabled() -> bool {
 }
 
 fn default_context_window_tokens() -> Option<usize> {
-    Some(512_000)
+    Some(128_000)
 }
 
 fn default_context_compaction_target_tokens() -> usize {
@@ -124,6 +143,22 @@ fn default_context_compaction_target_tokens() -> usize {
 
 fn default_context_compaction_keep_recent_messages() -> usize {
     1
+}
+
+fn default_tool_result_prune_enabled() -> bool {
+    true
+}
+
+fn default_tool_result_prune_threshold_chars() -> usize {
+    8_192
+}
+
+fn default_tool_result_prune_head_chars() -> usize {
+    4_096
+}
+
+fn default_tool_result_prune_tail_chars() -> usize {
+    1_024
 }
 
 impl Default for AgentConfig {
@@ -140,6 +175,10 @@ impl Default for AgentConfig {
             context_compaction_keep_recent_messages:
                 default_context_compaction_keep_recent_messages(),
             context_compaction_keep_recent_turns: None,
+            tool_result_prune_enabled: default_tool_result_prune_enabled(),
+            tool_result_prune_threshold_chars: default_tool_result_prune_threshold_chars(),
+            tool_result_prune_head_chars: default_tool_result_prune_head_chars(),
+            tool_result_prune_tail_chars: default_tool_result_prune_tail_chars(),
             web_search_enabled: false,
             web_search_provider: None,
             system_prompt: None,

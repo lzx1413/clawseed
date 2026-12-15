@@ -3,7 +3,9 @@
 use super::{Agent, TurnEvent};
 use crate::dispatcher::ParsedToolCall;
 use crate::history::{
-    ContextCompaction, context_summary_message, estimate_history_tokens, is_context_summary_message,
+    ContextCompaction, context_summary_message, estimate_history_tokens,
+    is_context_summary_message, is_tool_results_message, is_user_turn_message, token_budget_end,
+    truncate_text_to_token_budget,
 };
 use crate::prompt::{PartitionedSystemPrompt, PromptContext, SystemPromptBuilder};
 use anyhow::Result;
@@ -40,13 +42,15 @@ struct ContextAssembler;
 const COMPACTION_SOURCE_CHUNK_TOKENS: usize = 12_000;
 const COMPACTION_MAX_REDUCTION_PASSES: usize = 6;
 
-fn compaction_trigger_tokens(config: &clawseed_config::schema::AgentConfig) -> Option<usize> {
+fn compaction_trigger_tokens(
+    config: &clawseed_config::schema::AgentConfig,
+    context_window_tokens: Option<usize>,
+) -> Option<usize> {
     config
         .context_compaction_trigger_tokens
         .filter(|tokens| *tokens > 0)
         .or_else(|| {
-            config
-                .context_window_tokens
+            context_window_tokens
                 .filter(|tokens| *tokens > 0)
                 .map(|window| {
                     let percent =
@@ -84,12 +88,10 @@ fn split_compaction_text(text: &str, max_tokens: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
-    let max_chars = max_tokens.max(1).saturating_mul(4).max(4);
     let mut chunks = Vec::new();
     let mut start = 0usize;
     while start < text.len() {
-        let mut end = (start + max_chars).min(text.len());
-        end = crate::history::floor_char_boundary(text, end);
+        let mut end = start + token_budget_end(&text[start..], max_tokens);
         if end <= start {
             end = text[start..]
                 .char_indices()
@@ -99,7 +101,7 @@ fn split_compaction_text(text: &str, max_tokens: usize) -> Vec<String> {
         }
         if end < text.len()
             && let Some(relative_break) = text[start..end].rfind("\n\n")
-            && relative_break > max_chars / 2
+            && relative_break > (end - start) / 2
         {
             end = start + relative_break;
         }
@@ -198,6 +200,7 @@ impl Agent {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.context_compaction = None;
+        self.current_turn_user_index = None;
         self.clear_prompt_calibration();
     }
 
@@ -847,6 +850,26 @@ impl Agent {
         })
     }
 
+    /// Return the enriched user message prepared for the active turn, if the
+    /// turn reached `prepare_turn`.
+    pub fn current_turn_user_content(&self) -> Option<String> {
+        let index = self.current_turn_user_index?;
+        match self.history.get(index) {
+            Some(ConversationMessage::Chat(chat)) if chat.role == "user" => {
+                Some(chat.content.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Append the assistant interruption placeholder that the gateway persists
+    /// for cancelled/failed streamed turns, keeping the in-memory chat history
+    /// aligned with the persisted transcript used by compaction restore.
+    pub fn record_interrupted_assistant(&mut self, content: &str) {
+        self.history
+            .push(ConversationMessage::Chat(ChatMessage::assistant(content)));
+    }
+
     /// Hydrate the agent with prior chat messages.
     pub fn seed_history(&mut self, messages: &[ChatMessage]) {
         self.clear_prompt_calibration();
@@ -902,8 +925,7 @@ impl Agent {
         // prompt prefix before the summary can stabilize and would defeat
         // provider prefix caches.
         if self.config.context_compaction_enabled
-            && (self.config.context_compaction_trigger_tokens.is_some()
-                || self.config.context_window_tokens.is_some())
+            && compaction_trigger_tokens(&self.config, self.context_window_tokens).is_some()
         {
             return;
         }
@@ -939,6 +961,14 @@ impl Agent {
 
         self.history = system_messages;
         self.history.extend(other_messages);
+        if self.current_turn_user_index.is_some() {
+            self.current_turn_user_index = self.history.iter().rposition(|message| {
+                matches!(
+                    message,
+                    ConversationMessage::Chat(chat) if is_user_turn_message(chat)
+                )
+            });
+        }
     }
 
     /// Compact the oldest conversation prefix before it reaches the provider
@@ -952,7 +982,9 @@ impl Agent {
         if !self.config.context_compaction_enabled {
             return Ok(false);
         }
-        let Some(trigger_tokens) = compaction_trigger_tokens(&self.config) else {
+        let Some(trigger_tokens) =
+            compaction_trigger_tokens(&self.config, self.context_window_tokens)
+        else {
             tracing::debug!(
                 "Context compaction enabled without a context window or explicit token trigger"
             );
@@ -1011,7 +1043,7 @@ impl Agent {
                 context_message_tokens(self.tool_dispatcher.as_ref(), &self.history[index]);
             let starts_turn = matches!(
                 &self.history[index],
-                ConversationMessage::Chat(chat) if chat.role == "user"
+                ConversationMessage::Chat(chat) if is_user_turn_message(chat)
             );
             if retained_turns < keep_recent_turns
                 || retained_tokens.saturating_add(message_tokens) <= tail_budget
@@ -1032,7 +1064,7 @@ impl Agent {
         while first_retained < self.history.len()
             && !matches!(
                 &self.history[first_retained],
-                ConversationMessage::Chat(chat) if chat.role == "user"
+                ConversationMessage::Chat(chat) if is_user_turn_message(chat)
             )
             && first_retained > candidates[0]
         {
@@ -1051,7 +1083,7 @@ impl Agent {
                 .filter(|&index| {
                     matches!(
                         &self.history[index],
-                        ConversationMessage::Chat(chat) if chat.role == "user"
+                        ConversationMessage::Chat(chat) if is_user_turn_message(chat)
                     )
                 })
                 .nth(keep_recent_turns.saturating_sub(1))
@@ -1120,7 +1152,13 @@ impl Agent {
         let compacted_chat_count = self.history[..first_retained]
             .iter()
             .filter(|message| {
-                matches!(message, ConversationMessage::Chat(chat) if chat.role != "system" && !is_context_summary_message(chat))
+                matches!(
+                    message,
+                    ConversationMessage::Chat(chat)
+                        if chat.role != "system"
+                            && !is_context_summary_message(chat)
+                            && !is_tool_results_message(chat)
+                )
             })
             .count();
         let previous_compacted = self
@@ -1139,6 +1177,16 @@ impl Agent {
         compacted_history.push(ConversationMessage::Chat(context_summary_message(&summary)));
         compacted_history.extend(self.history[first_retained..].iter().cloned());
         self.history = compacted_history;
+        // Compaction moved the active turn's user message within history;
+        // keep the index used for transcript synchronization accurate.
+        if self.current_turn_user_index.is_some() {
+            self.current_turn_user_index = self.history.iter().rposition(|message| {
+                matches!(
+                    message,
+                    ConversationMessage::Chat(chat) if is_user_turn_message(chat)
+                )
+            });
+        }
         self.context_compaction = Some(ContextCompaction {
             summary,
             source_chat_messages: previous_compacted.saturating_add(compacted_chat_count),
@@ -1237,12 +1285,8 @@ impl Agent {
             combined = next;
         }
 
-        let max_chars = target_tokens.saturating_mul(4).max(512);
-        if combined.len() > max_chars {
-            Ok(crate::history::truncate_tool_result(&combined, max_chars))
-        } else {
-            Ok(combined)
-        }
+        let max_tokens = target_tokens.max(128);
+        Ok(truncate_text_to_token_budget(&combined, max_tokens))
     }
 
     async fn summarize_context_chunk(

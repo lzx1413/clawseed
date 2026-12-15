@@ -95,6 +95,15 @@ pub struct ModelProviderConfig {
     pub wire_api: Option<String>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    /// Context window in tokens for this provider channel.
+    ///
+    /// Used for automatic compaction and context-pressure reporting. A
+    /// per-model entry in `model_context_windows` takes precedence.
+    #[serde(default)]
+    pub context_window_tokens: Option<usize>,
+    /// Per-model context window overrides for this channel.
+    #[serde(default)]
+    pub model_context_windows: HashMap<String, usize>,
     /// Reasoning effort for models that expose an effort parameter.
     /// Supported values include none, minimal, low, medium, high, and xhigh.
     #[serde(default)]
@@ -104,6 +113,20 @@ pub struct ModelProviderConfig {
     /// When true, system messages are merged into the first user message.
     #[serde(default)]
     pub merge_system_into_user: bool,
+}
+
+impl ModelProviderConfig {
+    /// Resolve the effective context window for `model` on this channel.
+    ///
+    /// Explicit per-model overrides win over the channel default. Non-positive
+    /// values are treated as unset.
+    pub fn context_window_for(&self, model: &str) -> Option<usize> {
+        self.model_context_windows
+            .get(model)
+            .copied()
+            .filter(|tokens| *tokens > 0)
+            .or_else(|| self.context_window_tokens.filter(|tokens| *tokens > 0))
+    }
 }
 
 /// A model routing rule.
@@ -159,5 +182,29 @@ impl ProvidersConfig {
         self.fallback
             .as_deref()
             .and_then(|name| self.models.get(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_window_prefers_model_override_then_channel_default() {
+        let mut profile = ModelProviderConfig {
+            context_window_tokens: Some(128_000),
+            ..Default::default()
+        };
+        profile
+            .model_context_windows
+            .insert("long-context".into(), 1_000_000);
+        profile.model_context_windows.insert("disabled".into(), 0);
+
+        assert_eq!(profile.context_window_for("long-context"), Some(1_000_000));
+        assert_eq!(profile.context_window_for("other"), Some(128_000));
+        assert_eq!(profile.context_window_for("disabled"), Some(128_000));
+
+        profile.context_window_tokens = Some(0);
+        assert_eq!(profile.context_window_for("other"), None);
     }
 }

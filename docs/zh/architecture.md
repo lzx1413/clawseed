@@ -283,13 +283,14 @@ Agent::from_config_with_registry(&config, Some(Arc::new(reg))).await?;
 每次 agent turn 都会向对话历史（`Vec<ChatMessage>`）追加消息，并在每次请求时发送给 LLM。无限增长的历史会导致 token 溢出和成本失控，因此 agent 会自动裁剪：
 
 - **`trim_history()`** — 旧版按消息数裁剪。没有 `max_history` 配置字段；上限为 `max_tool_iterations * 4`（默认 25 × 4 = 100 条）。超过上限时删除最早的非 system 消息，始终保留 system 消息，并避免让历史开头留下孤立的工具结果。当 `context_compaction_enabled`（默认 true）且配置了 `context_compaction_trigger_tokens` 或 `context_window_tokens` 时，这条按条数裁剪的路径被整体跳过，历史规模改由 token-aware compaction 管理
-- **`truncate_tool_result()`** — 将过大的工具输出截断到 `max_chars`，保留头部（2/3）和尾部（1/3），中间插入 `[... N characters truncated ...]` 标记
-- **`estimate_history_tokens()`** — 粗略估算 token 数（每条消息 `content.len() / 4 + 4`），用于预算决策
+- **`prune_tool_result()`** — 在模型可见历史中按配置的头部/尾部 Unicode code point 保留量裁剪超大工具结果，插入 `[... N characters truncated ...]` 标记（默认阈值 8192、头部 4096、尾部 1024）；客户端仍可通过 turn 事件收到完整输出
+- **`truncate_tool_result()`** — 按 Unicode code point 将文本截断到 `max_chars`，保留头部（2/3）和尾部（1/3），中间插入 `[... N characters truncated ...]` 标记
+- **`estimate_history_tokens()`** — 按字符宽度估算 token（约 4 个 ASCII 字符或 1 个非 ASCII 字符为 1 token，每条消息再加 4），避免低估中文上下文
 - **token-aware compaction（可选）** — 设置 `[agent]` 的 `context_compaction_enabled = true`，并配置 `context_window_tokens` 或 `context_compaction_trigger_tokens` 后，在达到阈值时把最早的对话按 chunk 做摘要，再保留最近消息原文。摘要以稳定的合成消息放在历史前缀中，避免每轮因为简单截断而让 provider cache 前缀整体失效。
 - **map/reduce 摘要** — 超长历史先分块摘要，再按目标 token 数继续归并；摘要提示明确把历史当作数据，保留目标、决定、约束、事实、文件路径、工具结果和未解决问题。
 - **请求态与持久化态分离** — 网关 SQLite 保留完整 `messages` transcript，另存 `session_compactions` 作为请求态摘要元数据；重连时恢复摘要和原始尾部，不破坏 UI 导出历史。
 
-默认使用 512k token context，并启用 compaction。对于明确支持更大窗口的模型，可以覆盖配置；例如 1M token 上下文：
+默认使用较保守的 128k token 回退上下文，并启用 compaction。Provider 渠道可配置 `context_window_tokens` 和按模型的 `model_context_windows`，有效窗口跟随当前选中的模型（包括会话中途切换模型）。对于明确支持更大窗口的模型，可以覆盖配置；例如 1M token 上下文：
 
 ```toml
 [agent]

@@ -76,7 +76,7 @@ data class SettingsUiState(
     val reasoningEffort: String = "auto",
     val vision: String = "auto",
     val maxTokens: String = "262144",
-    val contextWindowTokens: String = "512000",
+    val contextWindowTokens: String = "128000",
     val contextCompactionEnabled: Boolean = true,
     val contextCompactionKeepRecentTurns: String = "1",
     val contextCompactionThresholdPercent: String = "80",
@@ -846,6 +846,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         require(url.scheme in setOf("https", "http") && !url.host.isNullOrEmpty() && url.userInfo == null &&
             url.fragment == null && url.query == null || (baseUrl.isEmpty() && state.wireApi.isEmpty())) { "Invalid channel URL" }
         var toml = setValue(state.configToml, "[providers]", "fallback", tomlString(newProviderId))
+        val window = state.contextWindowTokens.toLongOrNull()?.coerceIn(1_000L, 10_000_000L) ?: 128_000L
 
         val sectionHeader = providerSectionHeader(toml, newProviderId)
         if (toml.contains(sectionHeader)) {
@@ -862,6 +863,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 toml = replaceInSection(toml, sectionHeader, "api_key", "")
             }
             toml = replaceInIntSection(toml, sectionHeader, "max_tokens", state.maxTokens)
+            toml = replaceInIntSection(toml, sectionHeader, "context_window_tokens", window.toString())
             toml = replaceInSection(toml, sectionHeader, "reasoning_effort", state.reasoningEffort)
         } else {
             val section = buildString {
@@ -880,6 +882,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
                 appendLine("vision = ${tomlString(state.vision)}")
                 appendLine("max_tokens = ${state.maxTokens}")
+                appendLine("context_window_tokens = $window")
                 appendLine("reasoning_effort = ${tomlString(state.reasoningEffort)}")
 
             }
@@ -893,8 +896,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
         toml = replaceInSection(toml, sectionHeader, "name", state.channelName.ifBlank { java.net.URI(baseUrl).host ?: newProviderId })
         if (state.wireApi.isNotBlank()) toml = replaceInSection(toml, sectionHeader, "wire_api", state.wireApi)
-        val window = state.contextWindowTokens.toLongOrNull()?.coerceIn(1_000L, 10_000_000L) ?: 512_000L
-        toml = setValue(toml, "[agent]", "context_window_tokens", window.toString())
         return toml
     }
 
@@ -1286,8 +1287,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
 
         private fun extractContextWindowTokens(toml: String): String {
+            activeProviderKey(toml)?.let { provider ->
+                val providerSection = findSection(toml, "[providers.models.${tomlKey(provider)}]")
+                extractTomlValueInBlock(providerSection, "context_window_tokens")?.let { return it }
+            }
             val section = findSection(toml, "[agent]")
-            return extractTomlValueInBlock(section, "context_window_tokens") ?: "512000"
+            return extractTomlValueInBlock(section, "context_window_tokens") ?: "128000"
         }
 
         private fun extractContextCompactionEnabled(toml: String): Boolean {

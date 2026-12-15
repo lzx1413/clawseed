@@ -604,8 +604,8 @@ async fn handle_socket(
                 && (agent_config
                     .agent
                     .context_compaction_trigger_tokens
-                    .is_some()
-                    || agent_config.agent.context_window_tokens.is_some())
+                    .is_some_and(|tokens| tokens > 0)
+                    || agent.context_window_tokens().is_some())
                 && let Some(compaction) = backend.load_compaction(&session_key)
             {
                 agent.set_context_compaction(Some(compaction));
@@ -637,7 +637,7 @@ async fn handle_socket(
         "message_count": message_count,
         // Lets the client show context pressure against the configured window.
         // Absent/null means the client cannot compute a ratio and hides it.
-        "context_window_tokens": agent_config.agent.context_window_tokens,
+        "context_window_tokens": agent.context_window_tokens(),
     });
     if let Some(ref name) = effective_name {
         session_start["name"] = serde_json::Value::String(name.clone());
@@ -1697,12 +1697,24 @@ async fn process_chat_message(
             format!("{accumulated_text}\n\n[interrupted by user]")
         };
 
+        // Keep the in-memory chat transcript aligned with the persisted
+        // assistant placeholder so compaction source counts stay valid.
+        agent.record_interrupted_assistant(&truncated);
         if let Some(ref backend) = state.session_backend {
             let assistant_msg = clawseed_api::provider::ChatMessage::assistant(&truncated);
             if partial_saved {
                 let _ = backend.update_last(session_key, &assistant_msg);
             } else {
                 let _ = backend.append(session_key, &assistant_msg);
+            }
+            if let Some(enriched) = agent.current_turn_user_content() {
+                let enriched_msg = clawseed_api::provider::ChatMessage::user(&enriched);
+                let _ = backend.update_last_user(session_key, &enriched_msg);
+            }
+            if let Some(compaction) = agent.context_compaction()
+                && let Err(error) = backend.save_compaction(session_key, compaction)
+            {
+                tracing::warn!(%error, "failed to persist context compaction after abort");
             }
         }
 
@@ -1778,7 +1790,7 @@ async fn process_chat_message(
                 // (timestamp prefix + memory context). On session resume,
                 // seed_history() must see exactly what the LLM saw so
                 // prompt cache prefixes remain byte-for-byte identical.
-                if let Some(enriched) = agent.last_user_message_content() {
+                if let Some(enriched) = agent.current_turn_user_content() {
                     let enriched_msg = clawseed_api::provider::ChatMessage::user(&enriched);
                     let _ = backend.update_last_user(session_key, &enriched_msg);
                 }
@@ -1889,8 +1901,32 @@ async fn process_chat_message(
             }
         }
         Err(e) => {
-            // Set session state to error
+            // A partial assistant row may already exist from incremental
+            // streaming; finalize it in both DB and agent history so the
+            // chat transcript stays aligned for compaction restore.
+            if partial_saved {
+                let interrupted = if accumulated_text.is_empty() {
+                    "[interrupted by error]".to_string()
+                } else {
+                    format!("{accumulated_text}\n\n[interrupted by error]")
+                };
+                agent.record_interrupted_assistant(&interrupted);
+                if let Some(ref backend) = state.session_backend {
+                    let assistant_msg =
+                        clawseed_api::provider::ChatMessage::assistant(&interrupted);
+                    let _ = backend.update_last(session_key, &assistant_msg);
+                }
+            }
             if let Some(ref backend) = state.session_backend {
+                if let Some(enriched) = agent.current_turn_user_content() {
+                    let enriched_msg = clawseed_api::provider::ChatMessage::user(&enriched);
+                    let _ = backend.update_last_user(session_key, &enriched_msg);
+                }
+                if let Some(compaction) = agent.context_compaction()
+                    && let Err(error) = backend.save_compaction(session_key, compaction)
+                {
+                    tracing::warn!(%error, "failed to persist context compaction after error");
+                }
                 let _ = backend.set_session_state(session_key, "error", Some(&turn_id));
             }
 

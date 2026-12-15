@@ -59,9 +59,10 @@ Each WebSocket connection creates its own Agent via `Agent::from_config_with_sha
 - `aborted` — Turn aborted
 - `error` — Error notification
 
-`session_start` also carries `context_window_tokens` (the configured agent
-context window used by compaction). Clients use it to show context pressure;
-absence or `null` means an older gateway or no configured window.
+`session_start` also carries `context_window_tokens` (the effective context
+window for the selected model/channel used by compaction). Clients use it to
+show context pressure; absence or `null` means an older gateway or no configured
+window.
 
 Connection query parameters are `?session_id=&workspace_id=&cwd=&name=&persona=`. On first connect, `workspace_id` (remote clients) or `cwd` (local/embedded clients) binds the session's tool working directory to a workspace. The binding is write-once: on resume the stored `cwd` wins and different query values are ignored; if the bound directory was deleted the connection fails with `WORKSPACE_NOT_FOUND` instead of falling back to another directory. The internal data anchor never follows the session cwd.
 

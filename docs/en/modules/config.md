@@ -107,11 +107,15 @@ pub struct AgentConfig {
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub context_compaction_enabled: bool,     // Token-aware history compaction (default true)
-    pub context_window_tokens: Option<usize>, // Provider context window (default 512000)
+    pub context_window_tokens: Option<usize>, // Fallback context window (default 128000); provider/model overrides win
     pub context_compaction_trigger_tokens: Option<usize>, // Explicit trigger (takes precedence)
     pub context_compaction_threshold_percent: u8, // Window trigger percentage (default 80)
     pub context_compaction_target_tokens: usize, // Summary target (default 2048)
     pub context_compaction_keep_recent_turns: Option<usize>, // Raw tail conversation turns (default 1)
+    pub tool_result_prune_enabled: bool,      // Prune oversized tool results in model history (default true)
+    pub tool_result_prune_threshold_chars: usize, // Code-point threshold (default 8192)
+    pub tool_result_prune_head_chars: usize,  // Retained prefix code points (default 4096)
+    pub tool_result_prune_tail_chars: usize,  // Retained suffix code points (default 1024)
     pub web_search_enabled: bool,
     pub web_search_provider: Option<String>,
     pub system_prompt: Option<String>,
@@ -122,6 +126,14 @@ pub struct AgentConfig {
     pub denied_tools: Vec<String>,            // Glob pattern tool denylist (takes precedence)
     pub mcp_tool_filters: HashMap<String, Vec<String>>,  // Per-MCP-server tool filtering
 }
+```
+
+Context-window resolution prefers `model_context_windows.<model>` on the active provider channel, then that channel's `context_window_tokens`, then `[agent].context_window_tokens`. Example:
+
+```toml
+[providers.models.deepseek]
+context_window_tokens = 128000
+model_context_windows = { "deepseek-v4-pro" = 1000000 }
 ```
 
 `max_tool_iterations` can be overridden per persona (`max_tool_iterations` under `[agents.<name>]`): unset or `null` inherits the global value, and `0` is rejected by config validation. The override applies to newly established connections; existing connections keep the old limit until they reconnect (same semantics as persona model/provider overrides).

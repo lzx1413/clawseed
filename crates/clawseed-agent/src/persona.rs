@@ -488,6 +488,8 @@ mod tests {
                 extra_headers: std::collections::HashMap::new(),
                 wire_api: None,
                 max_tokens: None,
+                context_window_tokens: None,
+                model_context_windows: std::collections::HashMap::new(),
                 reasoning_effort: None,
                 provider_extra: Some(serde_json::json!({
                     "thinking": { "type": "enabled" },

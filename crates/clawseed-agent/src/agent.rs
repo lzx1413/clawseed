@@ -102,6 +102,9 @@ pub struct Agent {
     tool_dispatcher: Box<dyn ToolDispatcher>,
     config: clawseed_config::schema::AgentConfig,
     model_name: String,
+    /// Effective context window for the selected model/channel. Resolved from
+    /// provider model overrides, channel config, then `[agent]` config.
+    context_window_tokens: Option<usize>,
     learning_provider: Option<Arc<dyn Provider>>,
     memory_model: Option<String>,
     provider_extra: Option<serde_json::Value>,
@@ -131,6 +134,10 @@ pub struct Agent {
     user_context: Option<UserContext>,
     active_turn_id: Option<String>,
     current_turn_attachments: Vec<clawseed_api::provider::ImageAttachment>,
+    /// Index in `history` of the user message added by `prepare_turn` for the
+    /// active turn. Cleared at turn start so failed turns never report a
+    /// previous turn's message as the current one.
+    current_turn_user_index: Option<usize>,
     /// Session-bound media admission injected by the gateway, if persistence
     /// is available. Tools reach it through the ToolContext.
     media_admitter: Option<Arc<dyn clawseed_api::media::MediaAdmitter>>,
@@ -541,6 +548,8 @@ impl AgentBuilder {
             replace_profile_tools(registry.as_ref(), store.clone(), &user_model_config);
         }
 
+        let config = self.config.unwrap_or_default();
+        let context_window_tokens = config.context_window_tokens.filter(|tokens| *tokens > 0);
         Ok(Agent {
             provider: self
                 .provider
@@ -555,8 +564,9 @@ impl AgentBuilder {
             tool_dispatcher: self
                 .tool_dispatcher
                 .ok_or_else(|| anyhow::anyhow!("tool_dispatcher is required"))?,
-            config: self.config.unwrap_or_default(),
+            config,
             model_name: self.model_name.unwrap_or_else(|| "<unconfigured>".into()),
+            context_window_tokens,
             learning_provider: None,
             memory_model: None,
             provider_extra: self.provider_extra,
@@ -583,6 +593,7 @@ impl AgentBuilder {
             user_context: self.user_context,
             active_turn_id: None,
             current_turn_attachments: Vec::new(),
+            current_turn_user_index: None,
             media_admitter: None,
             plugin_reload_hook: None,
             user_profile_version: None,
@@ -610,9 +621,27 @@ impl AgentBuilder {
     }
 }
 
+fn resolve_context_window(config: &clawseed_config::schema::Config, model: &str) -> Option<usize> {
+    config
+        .providers
+        .fallback_provider()
+        .and_then(|profile| profile.context_window_for(model))
+        .or_else(|| {
+            config
+                .agent
+                .context_window_tokens
+                .filter(|tokens| *tokens > 0)
+        })
+}
+
 impl Agent {
     pub fn builder() -> AgentBuilder {
         AgentBuilder::new()
+    }
+
+    /// Effective context window for the currently selected model.
+    pub fn context_window_tokens(&self) -> Option<usize> {
+        self.context_window_tokens
     }
 
     /// Bind the tool working directory for this session. Internal state
@@ -692,6 +721,12 @@ impl Agent {
         );
         let temperature = profile.temperature;
         let extra = profile.provider_extra.clone();
+        let context_window = profile.context_window_for(model).or_else(|| {
+            selected
+                .agent
+                .context_window_tokens
+                .filter(|tokens| *tokens > 0)
+        });
         profile.model = Some(model.to_owned());
         selected.providers.fallback = Some(id.to_owned());
         let provider = Self::configured_provider(&selected, None)?;
@@ -704,6 +739,7 @@ impl Agent {
         self.provider_extra = extra;
         self.provider = provider;
         self.model_name = model.to_owned();
+        self.context_window_tokens = context_window;
         Ok(())
     }
 
@@ -1022,6 +1058,7 @@ impl Agent {
             .skills_excluded(config.skills.excluded.clone());
 
         let mut agent = builder.build()?;
+        agent.context_window_tokens = resolve_context_window(config, &agent.model_name);
         // File-tool path policy: external storage roots and Linux runtime
         // mounts. The tool workspace defaults to the anchor; gateway
         // connections bind a session workspace via set_tool_workspace_dir.
