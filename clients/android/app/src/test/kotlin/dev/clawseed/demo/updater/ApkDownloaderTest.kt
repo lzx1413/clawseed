@@ -53,7 +53,7 @@ class ApkDownloaderTest {
         )
         val result = runCatching { downloader.download(info).toList() }
         assertTrue(result.isFailure)
-        assertFalse(File(dir, "update.apk").exists())
+        assertFalse(updateApkFile(dir, "2.5.0").exists())
         assertTrue(updatePartFile(dir, info.versionName).exists())
         assertTrue(updateMetaFile(dir, info.versionName).exists())
         server.takeRequest()
@@ -69,7 +69,7 @@ class ApkDownloaderTest {
             val progress = downloader.download(info).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(data, File(dir, "update.apk").readBytes())
+            assertArrayEquals(data, updateApkFile(dir, "2.5.0").readBytes())
             assertFalse(updatePartFile(dir, info.versionName).exists())
             assertFalse(updateMetaFile(dir, info.versionName).exists())
             assertNull(server.takeRequest().getHeader("Range"))
@@ -99,7 +99,7 @@ class ApkDownloaderTest {
             val progress = downloader.download(info).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(full, File(dir, "update.apk").readBytes())
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
             val resumedRequest = server.takeRequest()
             assertEquals("bytes=$half-", resumedRequest.getHeader("Range"))
             assertEquals("\"v1\"", resumedRequest.getHeader("If-Range"))
@@ -120,7 +120,7 @@ class ApkDownloaderTest {
             val progress = downloader.download(info).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(full, File(dir, "update.apk").readBytes())
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
             assertEquals("bytes=$half-", server.takeRequest().getHeader("Range"))
         }
     }
@@ -139,7 +139,7 @@ class ApkDownloaderTest {
             val progress = downloader.download(newInfo).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(full, File(dir, "update.apk").readBytes())
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
             val request = server.takeRequest()
             assertNull(request.getHeader("Range"))
             assertNull(request.getHeader("If-Range"))
@@ -160,7 +160,7 @@ class ApkDownloaderTest {
             val progress = downloader.download(info).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(full, File(dir, "update.apk").readBytes())
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
             val firstRequest = server.takeRequest()
             val secondRequest = server.takeRequest()
             assertEquals("bytes=$half-", firstRequest.getHeader("Range"))
@@ -184,10 +184,30 @@ class ApkDownloaderTest {
             val progress = downloader.download(info).toList()
 
             assertEquals(100, progress.last().percent)
-            assertArrayEquals(full, File(dir, "update.apk").readBytes())
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
             assertEquals(0, server.requestCount)
             assertFalse(updatePartFile(dir, info.versionName).exists())
             assertFalse(updateMetaFile(dir, info.versionName).exists())
+        }
+    }
+
+    @Test
+    fun ignoresAndCleansHistoricalApkFiles() = runBlocking {
+        MockWebServer().use { server ->
+            val data = ByteArray(1000) { (it % 251).toByte() }
+            val legacy = File(dir, "update.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val historical = updateApkFile(dir, "1.0.0").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val historicalPart = updatePartFile(dir, "1.0.0").apply { writeBytes(byteArrayOf(7, 8)) }
+            val info = updateInfo(server.url("/app.apk").toString(), data.size.toLong())
+            server.enqueue(bodyResponse(data).setHeader("ETag", "\"v1\""))
+
+            val progress = downloader.download(info).toList()
+
+            assertEquals(100, progress.last().percent)
+            assertArrayEquals(data, updateApkFile(dir, info.versionName).readBytes())
+            assertFalse(legacy.exists())
+            assertFalse(historical.exists())
+            assertFalse(historicalPart.exists())
         }
     }
 }

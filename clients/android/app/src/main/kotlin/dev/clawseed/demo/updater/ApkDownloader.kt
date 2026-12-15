@@ -61,6 +61,9 @@ private fun sanitizeVersion(versionName: String): String {
     return sanitized.ifBlank { "unknown" }
 }
 
+internal fun updateApkFile(dir: File, versionName: String): File =
+    File(dir, "update-${sanitizeVersion(versionName)}.apk")
+
 internal fun updatePartFile(dir: File, versionName: String): File =
     File(dir, "update-${sanitizeVersion(versionName)}.apk.part")
 
@@ -94,7 +97,7 @@ class ApkDownloader private constructor(
 
     companion object {
         private const val UPDATE_DIR = "updates"
-        private const val TARGET_NAME = "update.apk"
+        private const val LEGACY_TARGET_NAME = "update.apk"
         private const val BUFFER_SIZE = 8192
 
         internal fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
@@ -108,7 +111,7 @@ class ApkDownloader private constructor(
         return updatesDir
     }
 
-    private fun targetFile(): File = File(updatesDir, TARGET_NAME)
+    private fun targetFile(info: UpdateInfo): File = updateApkFile(updatesDir, info.versionName)
 
     /**
      * Progress of an existing partial download for [info], if it can be resumed.
@@ -130,7 +133,7 @@ class ApkDownloader private constructor(
      */
     fun download(info: UpdateInfo): Flow<ApkDownloadProgress> = flow {
         ensureUpdateDir()
-        cleanupStaleParts(info)
+        cleanupStaleFiles(info)
 
         var (existing, meta) = loadResumeState(info)
         val expectedSize = info.downloadSize
@@ -363,16 +366,24 @@ class ApkDownloader private constructor(
         updateMetaFile(updatesDir, info.versionName).delete()
     }
 
-    private fun cleanupStaleParts(info: UpdateInfo) {
+    private fun cleanupStaleFiles(info: UpdateInfo) {
         val keep = setOf(
+            updateApkFile(updatesDir, info.versionName).name,
             updatePartFile(updatesDir, info.versionName).name,
             updateMetaFile(updatesDir, info.versionName).name,
         )
         updatesDir.listFiles()?.forEach { file ->
             val name = file.name
-            val isPartial = name.startsWith("update-") &&
-                (name.endsWith(".apk.part") || name.endsWith(".apk.part.meta"))
-            if (isPartial && name !in keep) file.delete()
+            if (name == LEGACY_TARGET_NAME) {
+                file.delete()
+                return@forEach
+            }
+            val isManaged = name.startsWith("update-") && (
+                name.endsWith(".apk") ||
+                    name.endsWith(".apk.part") ||
+                    name.endsWith(".apk.part.meta")
+                )
+            if (isManaged && name !in keep) file.delete()
         }
     }
 
@@ -384,7 +395,7 @@ class ApkDownloader private constructor(
         if (partFile.length() != downloadedBytes) {
             throw Exception("Incomplete download: ${partFile.length()} / $downloadedBytes")
         }
-        val target = targetFile()
+        val target = targetFile(info)
         if (target.exists()) target.delete()
         if (!partFile.renameTo(target)) {
             target.delete()
@@ -396,17 +407,17 @@ class ApkDownloader private constructor(
     }
 
     /**
-     * Get the downloaded APK file if it exists.
+     * Get the downloaded APK file for [info] if it exists.
      */
-    fun getDownloadedApk(): File? {
-        val file = targetFile()
+    fun getDownloadedApk(info: UpdateInfo): File? {
+        val file = targetFile(info)
         return if (file.exists() && file.length() > 0) file else null
     }
 
     /** Only reuse a complete APK for this app and the selected release. */
     suspend fun getVerifiedApk(info: UpdateInfo): File? = withContext(Dispatchers.IO) {
         val ctx = context ?: return@withContext null
-        val file = getDownloadedApk() ?: return@withContext null
+        val file = getDownloadedApk(info) ?: return@withContext null
         if (info.downloadSize > 0 && file.length() != info.downloadSize) return@withContext null
         @Suppress("DEPRECATION")
         val archive = runCatching { ctx.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
