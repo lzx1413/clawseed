@@ -57,6 +57,7 @@ fun ChatBottomBar(
     hasImages: Boolean = false,
     attachmentsAvailable: Boolean = false,
     onOpenAttachments: () -> Unit = {},
+    onInputFocused: () -> Unit = {},
     contextFraction: Float? = null,
     onOpenContextUsage: (() -> Unit)? = null,
     imageDrafts: @Composable () -> Unit = {},
@@ -119,7 +120,11 @@ fun ChatBottomBar(
                     modifier = Modifier
                         .testTag("chat_input")
                         .fillMaxWidth()
-                        .onFocusChanged { inputFocused = it.isFocused },
+                        .onFocusChanged {
+                            val focused = it.isFocused
+                            if (focused && !inputFocused) onInputFocused()
+                            inputFocused = focused
+                        },
                     textStyle = MaterialTheme.typography.bodyLarge.merge(
                         TextStyle(color = colorScheme.onSurface),
                     ),

@@ -50,6 +50,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.int
@@ -728,6 +730,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     internal val imageDrafts = imageDraftStore.drafts
     internal val imageDraftsReady = imageDraftStore.ready
     private val imageOperations = mutableSetOf<String>()
+    /** Serializes staging/removal so rapid recent-thumbnail taps stay consistent. */
+    private val imageDraftMutex = Mutex()
+    private val activeImageUploads = mutableSetOf<String>()
 
     internal fun canPickImages(): Boolean =
         currentSlot?.session?.sessionInfo?.value?.let { it.mediaV2 && it.imageModelSupport == "supported" } == true
@@ -745,53 +750,88 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     internal fun imageDraftFile(id: String) = imageDraftStore.file(id)
 
     internal fun removeImage(target: ImageDraftTarget, id: String) {
-        if (!imageOperations.add(target.key)) return
         viewModelScope.launch {
-            try { imageDraftStore.remove(target.key, id) }
-            catch (error: Exception) {
+            try {
+                imageDraftMutex.withLock { imageDraftStore.remove(target.key, id) }
+            } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 _uiState.value = _uiState.value.copy(error = error.message)
-            } finally { imageOperations.remove(target.key) }
+            }
         }
     }
 
     internal fun addImages(target: ImageDraftTarget, uris: List<android.net.Uri>, onComplete: () -> Unit = {}) {
-        if (!canPickImages() || imageDraftTarget()?.key != target.key || !imageOperations.add(target.key)) {
+        if (!canPickImages() || imageDraftTarget()?.key != target.key) {
             onComplete()
             return
         }
         viewModelScope.launch {
+            val staged = mutableListOf<ChatImageDraft>()
             try {
-                check(imageDrafts.value[target.key].orEmpty().size + uris.size <= 4) { "每条消息最多选择 4 张图片" }
-                val staged = mutableListOf<ChatImageDraft>()
-                for (uri in uris) {
-                    try {
-                        val image = imageDraftStore.stageImage(uri)
-                        imageDraftStore.transform(target.key) { it + image }
-                        staged += image
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        _uiState.value = _uiState.value.copy(error = error.message ?: "图片读取失败")
+                imageDraftMutex.withLock {
+                    check(imageDrafts.value[target.key].orEmpty().size + uris.size <= 4) { "每条消息最多选择 4 张图片" }
+                    for (uri in uris) {
+                        try {
+                            val image = imageDraftStore.stageImage(uri)
+                            imageDraftStore.transform(target.key) { it + image }
+                            staged += image
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            _uiState.value = _uiState.value.copy(error = error.message ?: "图片读取失败")
+                        }
                     }
                 }
-                // Publish every local preview before processing or uploading any image.
-                for (image in staged) uploadDraft(target, image)
             } catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (error is CancellationException) throw error
                 _uiState.value = _uiState.value.copy(error = error.message ?: "图片处理失败")
-            } finally { imageOperations.remove(target.key); onComplete() }
+            } finally { onComplete() }
+            // Publish every local preview before processing or uploading any image.
+            staged.forEach { launchImageUpload(target, it) }
+        }
+    }
+
+    /** Adds a recent thumbnail to the draft, or removes it when already staged. */
+    internal fun toggleRecentImage(target: ImageDraftTarget, uri: android.net.Uri) {
+        if (!canPickImages() || imageDraftTarget()?.key != target.key) return
+        viewModelScope.launch {
+            val staged = try {
+                imageDraftMutex.withLock {
+                    val current = imageDrafts.value[target.key].orEmpty().filterNot { it.awaitingReply }
+                    val source = uri.toString()
+                    val existing = current.firstOrNull { it.sourceUri == source }
+                    if (existing != null) {
+                        imageDraftStore.remove(target.key, existing.id)
+                        null
+                    } else {
+                        check(current.size < 4) { "每条消息最多选择 4 张图片" }
+                        val image = imageDraftStore.stageImage(uri)
+                        imageDraftStore.transform(target.key) { it + image }
+                        image
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                _uiState.value = _uiState.value.copy(error = error.message ?: "图片处理失败")
+                null
+            }
+            staged?.let { launchImageUpload(target, it) }
         }
     }
 
     internal fun retryImage(target: ImageDraftTarget, id: String) {
         val image = imageDrafts.value[target.key].orEmpty().find { it.id == id } ?: return
-        if (image.preparing || image.uploading || !imageOperations.add(target.key)) return
+        if (image.preparing || image.uploading) return
+        launchImageUpload(target, image)
+    }
+
+    private fun launchImageUpload(target: ImageDraftTarget, image: ChatImageDraft) {
+        if (!activeImageUploads.add(image.id)) return
         viewModelScope.launch {
             try { uploadDraft(target, image) }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
                 _uiState.value = _uiState.value.copy(error = error.message)
-            } finally { imageOperations.remove(target.key) }
+            } finally { activeImageUploads.remove(image.id) }
         }
     }
 

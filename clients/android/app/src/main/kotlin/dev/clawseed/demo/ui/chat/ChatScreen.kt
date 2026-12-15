@@ -237,7 +237,7 @@ fun ChatScreen(
     var bottomBarTopPx by remember { mutableStateOf<Float?>(null) }
     var chatRootHeightPx by remember { mutableStateOf(0) }
     var showPersonaSheet by remember { mutableStateOf(false) }
-    var showAttachmentSheet by remember { mutableStateOf(false) }
+    var showAttachmentPanel by remember { mutableStateOf(false) }
     var showAlbumSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -600,7 +600,8 @@ fun ChatScreen(
                         canSend = sessionSwitchReady && imageDraftsReady && fileDraftsReady,
                         hasImages = selectedImages.isNotEmpty() || selectedFiles.isNotEmpty(),
                         attachmentsAvailable = imageTarget != null,
-                        onOpenAttachments = { showAttachmentSheet = true },
+                        onOpenAttachments = { showAttachmentPanel = !showAttachmentPanel },
+                        onInputFocused = { showAttachmentPanel = false },
                         contextFraction = usage?.contextFraction,
                         onOpenContextUsage = usage?.contextFraction?.let {
                             { dismissInput(); showUsageSheet = true }
@@ -614,6 +615,60 @@ fun ChatScreen(
                             )
                         },
                     )
+                    val panelTarget = imageTarget
+                    if (showAttachmentPanel && panelTarget != null) {
+                        dev.clawseed.demo.ui.chat.components.ChatAttachmentPanel(
+                            onDismiss = { showAttachmentPanel = false },
+                            canPickFiles = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.mediaV2,
+                            onPickFiles = {
+                                filePickerTarget = panelTarget
+                                filePicker.launch(
+                                    arrayOf(
+                                        "text/*",
+                                        "application/pdf",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        "application/octet-stream",
+                                    ),
+                                )
+                            },
+                            canPickImages = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading &&
+                                uiState.mediaV2 && uiState.imageModelSupport == "supported",
+                            imageSlots = (4 - selectedImages.size).coerceAtLeast(0),
+                            stagedRecent = selectedImages.mapIndexedNotNull { index, draft ->
+                                draft.sourceUri?.let { it to index + 1 }
+                            }.toMap(),
+                            onToggleRecent = { uri -> viewModel.toggleRecentImage(panelTarget, uri) },
+                            onTakePhoto = {
+                                try {
+                                    val directory = File(activity.cacheDir, "chat-camera").apply { mkdirs() }
+                                    val file = File.createTempFile("capture-", ".jpg", directory)
+                                    cameraFileName = file.name
+                                    cameraTargetKey = panelTarget.key
+                                    cameraPicker.launch(FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file))
+                                } catch (_: Exception) {
+                                    cameraFileName?.let { File(activity.cacheDir, "chat-camera/$it").delete() }
+                                    cameraFileName = null
+                                    cameraTargetKey = null
+                                    android.widget.Toast.makeText(
+                                        activity,
+                                        activity.getString(R.string.chat_camera_unavailable),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            },
+                            onPickImages = {
+                                pickerTarget = panelTarget
+                                imagePicker.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            onOpenAlbum = if (viewModel.mediaV2Enabled(uiState.currentSessionId)) {
+                                { showAlbumSheet = true }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
             }
             val personaAction: @Composable () -> Unit = {
@@ -731,41 +786,6 @@ fun ChatScreen(
                             viewModel.clearRenameError()
                         }
                     },
-                )
-            }
-            if (showAttachmentSheet) {
-                dev.clawseed.demo.ui.chat.components.ChatAttachmentSheet(
-                    onDismiss = { showAttachmentSheet = false },
-                canPickFiles = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.mediaV2,
-                onPickFiles = imageTarget?.let { target -> { filePickerTarget = target; filePicker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream")) } },
-                canPickImages = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading &&
-                    uiState.mediaV2 && uiState.imageModelSupport == "supported",
-                imageSlots = (4 - selectedImages.size).coerceAtLeast(0),
-                onSelectRecent = imageTarget?.let { target -> { uris -> viewModel.addImages(target, uris) } },
-                onTakePhoto = imageTarget?.let { target -> {
-                    try {
-                        val directory = File(activity.cacheDir, "chat-camera").apply { mkdirs() }
-                        val file = File.createTempFile("capture-", ".jpg", directory)
-                        cameraFileName = file.name
-                        cameraTargetKey = target.key
-                        cameraPicker.launch(FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file))
-                    } catch (_: Exception) {
-                        cameraFileName?.let { File(activity.cacheDir, "chat-camera/$it").delete() }
-                        cameraFileName = null
-                        cameraTargetKey = null
-                        android.widget.Toast.makeText(
-                            activity,
-                            activity.getString(R.string.chat_camera_unavailable),
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                } },
-                onPickImages = imageTarget?.let { target -> { pickerTarget = target; imagePicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
-                onOpenAlbum = if (viewModel.mediaV2Enabled(uiState.currentSessionId)) {
-                    { showAlbumSheet = true }
-                } else {
-                    null
-                },
                 )
             }
             if (showAlbumSheet) {

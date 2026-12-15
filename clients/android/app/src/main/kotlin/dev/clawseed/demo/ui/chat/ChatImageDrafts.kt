@@ -21,6 +21,8 @@ internal data class ImageDraftTarget(val key: String, val sessionId: String, val
 @Serializable
 internal data class ChatImageDraft(
     val id: String,
+    /** Original picker URI, used to mark already-staged recent thumbnails. */
+    val sourceUri: String? = null,
     /** Media v2 upload result; the composer renders local bytes until this is set. */
     val mediaRef: MediaRef? = null,
     val uploading: Boolean = false,
@@ -90,7 +92,7 @@ internal class ChatImageDrafts(private val context: Context) {
     suspend fun stageImage(uri: Uri, id: String = UUID.randomUUID().toString()): ChatImageDraft = withContext(Dispatchers.IO) {
         require(UUID.fromString(id).toString() == id) { "图片标识无效" }
         directory.mkdirs()
-        val draft = ChatImageDraft(id, preparing = true)
+        val draft = ChatImageDraft(id, sourceUri = uri.toString(), preparing = true)
         val original = File(directory, "${draft.id}.source")
         try {
             context.contentResolver.openInputStream(uri).use { input ->

@@ -1,31 +1,16 @@
 package dev.clawseed.demo.ui.chat.components
 
-import dev.clawseed.demo.R
-import dev.clawseed.demo.ui.components.ClawSeedButton
-import dev.clawseed.demo.ui.components.ClawSeedSheetHeader
-import dev.clawseed.demo.ui.theme.ClawSeedShapes
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import dev.clawseed.demo.ui.components.GlassContainer
-import dev.clawseed.demo.ui.components.GlassLevel
-import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import android.Manifest
 import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -36,44 +21,58 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
+import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.components.ClawSeedTextButton
+import dev.clawseed.demo.ui.components.GlassContainer
+import dev.clawseed.demo.ui.components.GlassLevel
+import dev.clawseed.demo.ui.theme.ClawSeedShapes
+import dev.clawseed.demo.ui.theme.ClawSeedShadows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Attachment panel docked under the composer. Recent thumbnails stage images
+ * immediately; this is an accessory of the input bar, not a modal sheet.
+ */
 @Composable
-internal fun ChatAttachmentSheet(
+internal fun ChatAttachmentPanel(
     onDismiss: () -> Unit,
     canPickImages: Boolean,
     canPickFiles: Boolean,
     imageSlots: Int,
+    stagedRecent: Map<String, Int>,
+    onToggleRecent: (Uri) -> Unit,
     onPickImages: (() -> Unit)?,
     onPickFiles: (() -> Unit)?,
     onTakePhoto: (() -> Unit)?,
-    onSelectRecent: ((List<Uri>) -> Unit)?,
     onOpenAlbum: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var refresh by remember { mutableIntStateOf(0) }
     var recent by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var selected by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var canRead by remember { mutableStateOf(false) }
     var fullAccess by remember { mutableStateOf(false) }
@@ -113,7 +112,6 @@ internal fun ChatAttachmentSheet(
                 emptyList()
             }
         } else emptyList()
-        selected = selected.filter { it in recent }.take(imageSlots.coerceAtLeast(0))
         loading = false
     }
 
@@ -123,42 +121,51 @@ internal fun ChatAttachmentSheet(
     }
 
     BackHandler(onBack = onDismiss)
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
-            .clearAndSetSemantics {})
-        GlassContainer(
-            modifier = Modifier.align(Alignment.BottomCenter).statusBarsPadding().fillMaxWidth(),
-            level = GlassLevel.FloatingInput,
-            shape = ClawSeedShapes.Sheet,
-        ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            var dragDistance by remember { mutableFloatStateOf(0f) }
-            Box(Modifier.fillMaxWidth().pointerInput(onDismiss) {
+    var dragDistance by remember { mutableFloatStateOf(0f) }
+    val panelTitle = stringResource(R.string.chat_attachments_title)
+    GlassContainer(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp)
+            .semantics { paneTitle = panelTitle }
+            .pointerInput(onDismiss) {
                 detectVerticalDragGestures(
                     onDragEnd = { if (dragDistance > 80.dp.toPx()) onDismiss(); dragDistance = 0f },
                     onDragCancel = { dragDistance = 0f },
                     onVerticalDrag = { _, amount -> dragDistance += amount },
                 )
-            }) {
-                ClawSeedSheetHeader(stringResource(R.string.chat_attachments_title), onDismiss,
-                    Modifier.padding(horizontal = 20.dp))
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            .dropShadow(ClawSeedShapes.Card, ClawSeedShadows.FloatingInput),
+        level = GlassLevel.FloatingInput,
+        shape = ClawSeedShapes.Card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (recent.isNotEmpty()) {
-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(recent, key = { _, uri -> uri.toString() }) { index, uri ->
-                        val checked = uri in selected
+                        val source = uri.toString()
+                        val checked = source in stagedRecent
                         Box(
                             Modifier.size(88.dp).clip(ClawSeedShapes.Media)
                                 .toggleable(
                                     value = checked,
-                                    enabled = canPickImages && onSelectRecent != null && (checked || selected.size < imageSlots),
+                                    enabled = canPickImages && (checked || imageSlots > 0),
                                     role = Role.Checkbox,
-                                    onValueChange = { selected = if (checked) selected - uri else selected + uri },
+                                    onValueChange = { onToggleRecent(uri) },
                                 ),
                         ) {
-                            AsyncImage(model = uri, contentDescription = stringResource(R.string.chat_recent_image, index + 1), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = stringResource(R.string.chat_recent_image, index + 1),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                             Surface(
                                 modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(24.dp),
                                 shape = CircleShape,
@@ -166,28 +173,39 @@ internal fun ChatAttachmentSheet(
                                 border = BorderStroke(2.dp, Color.White),
                             ) {
                                 if (checked) Box(contentAlignment = Alignment.Center) {
-                                    Text("${selected.indexOf(uri) + 1}", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        stagedRecent[source]?.toString().orEmpty(),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
                                 }
                             }
                         }
                     }
                 }
             } else {
-                Box(Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = 88.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (loading) CircularProgressIndicator(Modifier.size(24.dp))
-                    else if (!canRead) ClawSeedTextButton(onClick = { permissionLauncher.launch(permissions) }, enabled = canPickImages) {
+                    else if (!canRead) ClawSeedTextButton(
+                        onClick = { permissionLauncher.launch(permissions) },
+                        enabled = canPickImages,
+                    ) {
                         Text(stringResource(R.string.chat_photos_permission))
-                    } else Text(stringResource(R.string.chat_photos_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else Text(
+                        stringResource(R.string.chat_photos_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            if (selected.isNotEmpty()) {
-                ClawSeedButton(
-                    onClick = { onDismiss(); onSelectRecent?.invoke(selected) },
-                    enabled = canPickImages && selected.size <= imageSlots && onSelectRecent != null,
-                    modifier = Modifier.align(Alignment.End).padding(horizontal = 20.dp),
-                ) { Text(stringResource(R.string.chat_add_selected_images, selected.size)) }
-            } else if (canRead && !fullAccess) {
-                ClawSeedTextButton(onClick = { permissionLauncher.launch(permissions) }, modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp)) {
+            if (canRead && !fullAccess) {
+                ClawSeedTextButton(
+                    onClick = { permissionLauncher.launch(permissions) },
+                    modifier = Modifier.align(Alignment.End),
+                ) {
                     Text(stringResource(R.string.chat_manage_photos))
                 }
             }
@@ -196,7 +214,7 @@ internal fun ChatAttachmentSheet(
             val showFile = canPickFiles && onPickFiles != null
             val showAlbum = onOpenAlbum != null
             if (showCamera || showGallery || showFile || showAlbum) {
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.3f
                     val actions: @Composable (Modifier) -> Unit = { actionModifier ->
                         if (showCamera) {
@@ -239,9 +257,14 @@ internal fun ChatAttachmentSheet(
                     }
                 }
             }
-            if (!canPickFiles) Text(stringResource(R.string.chat_files_unavailable), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
-            if (imageSlots <= 0) Text(stringResource(R.string.chat_image_limit), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
-        }
+            if (!canPickFiles) Text(
+                stringResource(R.string.chat_files_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (imageSlots <= 0) Text(
+                stringResource(R.string.chat_image_limit),
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

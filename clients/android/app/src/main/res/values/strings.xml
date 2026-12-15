@@ -887,7 +887,6 @@
     <string name="chat_recent_image">Recent image %1$d</string>
     <string name="chat_photos_permission">Allow photo access to show recent images</string>
     <string name="chat_photos_empty">No accessible images. Choose from your gallery.</string>
-    <string name="chat_add_selected_images">Add images (%1$d)</string>
     <string name="chat_manage_photos">Manage photo access</string>
     <string name="chat_files_unavailable">File attachments are unavailable for this connection or at this time.</string>
     <string name="chat_image_limit">Add up to 4 images per message</string>
