@@ -75,7 +75,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import dev.clawseed.demo.ui.components.GlassContainer
 import dev.clawseed.demo.ui.components.GlassLevel
-import dev.clawseed.demo.ui.components.glassFill
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
 import kotlinx.coroutines.launch
@@ -620,24 +619,27 @@ fun ChatScreen(
             val personaAction: @Composable () -> Unit = {
                 uiState.currentPersona?.takeIf { it.isNotEmpty() }?.let { personaName ->
                     val visual = uiState.personaVisuals[personaName]
-                    // Match the title pill's glass opacity (0.82 in dark, opaque in light)
-                    // without picking up the pill's hairline border.
-                    val pillAlpha = glassFill(MaterialTheme.colorScheme, GlassLevel.Pill).alpha
-                    PersonaDot(
-                        name = personaName,
-                        modifier = Modifier
+                    // Same frosted glass surface as the title pill, with the gradient
+                    // dot composited over it so both themes share the glass material.
+                    ClawSeedFloatingSurface(
+                        Modifier
                             .size(ClawSeedSizes.TouchTarget)
                             .clip(CircleShape)
                             .semantics { contentDescription = personaName }
                             .clickable(onClick = { onOpenPersona(personaName) }),
-                        showInitial = true,
-                        avatar = visual?.avatar,
-                        color = visual?.color,
-                        // Match the session-title text size so the persona initial
-                        // scales with the title across font-scale settings.
-                        initialFontSize = MaterialTheme.typography.titleMedium.fontSize,
-                        backgroundAlpha = pillAlpha,
-                    )
+                    ) {
+                        PersonaDot(
+                            name = personaName,
+                            modifier = Modifier.fillMaxSize(),
+                            showInitial = true,
+                            avatar = visual?.avatar,
+                            color = visual?.color,
+                            // Match the session-title text size so the persona initial
+                            // scales with the title across font-scale settings.
+                            initialFontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            backgroundAlpha = 0.82f,
+                        )
+                    }
                 }
             }
             Row(
