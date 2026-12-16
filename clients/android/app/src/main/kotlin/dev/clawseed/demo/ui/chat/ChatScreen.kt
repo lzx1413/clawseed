@@ -584,8 +584,12 @@ fun ChatScreen(
                             val text = input
                             dismissInput()
                             if ((selectedImages.isNotEmpty() || selectedFiles.isNotEmpty()) && imageTarget != null) {
-                                if (viewModel.sendImageDraft(text, imageTarget)) feel.play(Haptic.Send)
+                                if (viewModel.sendImageDraft(text, imageTarget)) {
+                                    showAttachmentPanel = false
+                                    feel.play(Haptic.Send)
+                                }
                             } else if (viewModel.sendMessage(text, uiState.currentSessionId)) {
+                                showAttachmentPanel = false
                                 feel.play(Haptic.Send)
                                 viewModel.updateDraft(draftKey, "")
                             }
