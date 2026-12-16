@@ -455,8 +455,16 @@ Cleartext connections are permitted for every host. This is required for custom 
 | `FOREGROUND_SERVICE` | Run foreground service |
 | `FOREGROUND_SERVICE_SPECIAL_USE` | Android 14+ foreground service type declaration |
 | `POST_NOTIFICATIONS` | Android 13+ notification permission |
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | `get_location` tool reads current position (requested on demand from Permission management) |
+| `READ_MEDIA_IMAGES` / `READ_MEDIA_VISUAL_USER_SELECTED` / `READ_EXTERNAL_STORAGE` | Recent images in the chat attachment panel |
+| `WRITE_EXTERNAL_STORAGE` | Save session images to the public gallery on Android 8–9 |
+| `MANAGE_EXTERNAL_STORAGE` | Optional phone-wide storage access for file tools |
+| `REQUEST_INSTALL_PACKAGES` | Install APKs for in-app updates |
+| `NEARBY_WIFI_DEVICES` | Android 16 local-network protection; requested before starting the local gateway |
 | `SCHEDULE_EXACT_ALARM` | Schedule exact alarms for scheduled tasks (Android 12+; falls back to inexact alarms if not granted) |
 | `RECEIVE_BOOT_COMPLETED` | Re-schedule enabled tasks after device reboot |
+
+Settings > Permission management lists each permission's status, purpose, and request/system-settings action, refreshing automatically on resume. Runtime permissions such as location, photos, and notifications are requested only when the related feature needs them or the user taps Allow; normal permissions (network, wake lock, vibration, etc.) are not listed.
 
 ## Build Configuration
 
@@ -556,7 +564,7 @@ Profile tool results in chat use the same structured preview and action controls
 
 Profile and memory data are personal data. Privacy-filtered exports exclude both `USER_PROFILE` and `MEMORY`. Full archives may include both in plaintext and must be stored and shared accordingly; an in-place app upgrade never requires clearing app data or restoring an archive.
 
-On Android 16, the app requests `NEARBY_WIFI_DEVICES` before starting the embedded loopback gateway. Android 16 uses this permission when its opt-in local-network protection is active; without it, opening the local listener can fail with `EPERM`.
+On Android 16, the app requests `NEARBY_WIFI_DEVICES` before starting the embedded loopback gateway. Android 16 uses this permission when its opt-in local-network protection is active; without it, opening the local listener can fail with `EPERM`. Its status and request entry also appear on the Settings > Permission management page.
 
 ## Image conversations
 

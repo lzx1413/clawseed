@@ -5,7 +5,6 @@ import androidx.compose.runtime.setValue
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.feel.Haptic
 import dev.clawseed.demo.ui.feel.LocalFeel
-import android.Manifest
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.FileProvider
 import java.io.File
@@ -308,9 +307,6 @@ fun ChatScreen(
         keyboardController?.hide()
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* granted or denied — tool handler checks at call time */ }
     val providerActionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) {
@@ -327,15 +323,6 @@ fun ChatScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
-    }
-
-    LaunchedEffect(Unit) {
-        locationPermissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            )
-        )
     }
 
     val listState = rememberLazyListState()

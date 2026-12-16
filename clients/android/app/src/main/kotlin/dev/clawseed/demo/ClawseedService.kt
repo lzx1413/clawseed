@@ -1,6 +1,5 @@
 package dev.clawseed.demo
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.net.Uri
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
@@ -26,7 +24,6 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.ScheduledTaskManager
 import dev.clawseed.demo.R
@@ -530,13 +527,7 @@ class ClawseedService : Service() {
     }
 
     private fun handleGetLocation(): dev.clawseed.sdk.core.tool.ToolResult {
-        val hasPermission = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
-            this, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasPermission) {
+        if (!AppPermissions.hasLocation(this)) {
             return dev.clawseed.sdk.core.tool.ToolResult.Failure(getString(R.string.chat_tool_location_no_permission))
         }
 

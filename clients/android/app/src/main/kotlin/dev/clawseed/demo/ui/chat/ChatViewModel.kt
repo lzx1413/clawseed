@@ -1,15 +1,14 @@
 package dev.clawseed.demo.ui.chat
 
-import android.Manifest
+import dev.clawseed.demo.AppPermissions
+
 import android.app.PendingIntent
 import android.app.Application
 import android.content.Context
-import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -2148,14 +2147,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private fun handleGetLocation(): ToolResult {
         val ctx = getApplication<Application>()
 
-        val hasPermission = ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasPermission) {
-            return ToolResult.Failure("Location permission not granted, please allow ClawSeed access in system settings")
+        if (!AppPermissions.hasLocation(ctx)) {
+            return ToolResult.Failure("Location permission not granted, please allow it in Settings > Permission management")
         }
 
         val locationManager = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager

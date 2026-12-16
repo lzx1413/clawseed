@@ -1,10 +1,7 @@
 package dev.clawseed.demo.ui.chat.components
 
-import android.Manifest
 import android.content.ContentUris
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,11 +35,11 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
+import dev.clawseed.demo.AppPermissions
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.GlassContainer
@@ -76,13 +73,7 @@ internal fun ChatAttachmentPanel(
     var loading by remember { mutableStateOf(true) }
     var canRead by remember { mutableStateOf(false) }
     var fullAccess by remember { mutableStateOf(false) }
-    val permissions = remember {
-        when {
-            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-    }
+    val permissions = remember { AppPermissions.mediaPermissions() }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh++ }
@@ -91,8 +82,9 @@ internal fun ChatAttachmentPanel(
     }
     LaunchedEffect(refresh) {
         loading = true
-        fullAccess = ContextCompat.checkSelfPermission(context, permissions.first()) == PackageManager.PERMISSION_GRANTED
-        canRead = permissions.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        val access = AppPermissions.mediaAccess(context)
+        fullAccess = access == AppPermissions.MediaAccess.FULL
+        canRead = access != AppPermissions.MediaAccess.NONE
         recent = if (canRead) withContext(Dispatchers.IO) {
             try {
                 val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -189,11 +181,16 @@ internal fun ChatAttachmentPanel(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (loading) CircularProgressIndicator(Modifier.size(24.dp))
-                    else if (!canRead) ClawSeedTextButton(
-                        onClick = { permissionLauncher.launch(permissions) },
-                        enabled = canPickImages,
-                    ) {
-                        Text(stringResource(R.string.chat_photos_permission))
+                    else if (!canRead) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ClawSeedTextButton(
+                            onClick = { permissionLauncher.launch(permissions) },
+                            enabled = canPickImages,
+                        ) {
+                            Text(stringResource(R.string.chat_photos_permission))
+                        }
+                        ClawSeedTextButton(onClick = { AppPermissions.openAppSettings(context) }) {
+                            Text(stringResource(R.string.permission_open_settings))
+                        }
                     } else Text(
                         stringResource(R.string.chat_photos_empty),
                         style = MaterialTheme.typography.bodyMedium,

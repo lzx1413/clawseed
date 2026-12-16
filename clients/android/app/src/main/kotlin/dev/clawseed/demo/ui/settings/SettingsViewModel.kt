@@ -769,7 +769,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     /** Toggles phone-wide storage access; the gateway restarts to apply the mount change. */
     fun togglePhoneAccess(enabled: Boolean) {
         saveSetting(
-            R.string.settings_storage_title,
+            R.string.settings_permissions_title,
             change = { GatewayConfigManager.setPhoneAccess(it, enabled) },
             applied = { it.copy(phoneAccessEnabled = enabled) },
         )

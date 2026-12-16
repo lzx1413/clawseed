@@ -445,8 +445,16 @@ private suspend fun waitUntilReady() {
 | `FOREGROUND_SERVICE` | 前台服务运行 |
 | `FOREGROUND_SERVICE_SPECIAL_USE` | Android 14+ 前台服务类型声明 |
 | `POST_NOTIFICATIONS` | Android 13+ 通知权限 |
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | `get_location` 工具读取当前位置（按需在权限管理中申请） |
+| `READ_MEDIA_IMAGES` / `READ_MEDIA_VISUAL_USER_SELECTED` / `READ_EXTERNAL_STORAGE` | 聊天附件面板显示最近图片 |
+| `WRITE_EXTERNAL_STORAGE` | Android 8–9 保存会话图片到公共相册目录 |
+| `MANAGE_EXTERNAL_STORAGE` | 可选，文件工具访问手机存储 |
+| `REQUEST_INSTALL_PACKAGES` | 应用内更新安装 APK |
+| `NEARBY_WIFI_DEVICES` | Android 16 本地网络保护；启动本机网关前申请 |
 | `SCHEDULE_EXACT_ALARM` | 精确定时闹钟权限，用于定时任务（Android 12+；未授予时回退到非精确闹钟） |
 | `RECEIVE_BOOT_COMPLETED` | 设备重启后重新调度已启用的任务 |
+
+设置中的“权限管理”页面集中显示各项权限的状态、用途与申请/系统设置入口，返回前台时自动刷新。位置、照片、通知等运行时权限只在对应功能需要或用户点击申请时请求；普通权限（网络、唤醒锁、震动等）不在页面展示。
 
 ## 构建配置
 
@@ -546,7 +554,7 @@ Soul 的实际编辑入口在分身编辑页（`PersonaManagerScreen`），每�
 
 画像和记忆均属于个人数据。启用隐私过滤的导出会同时排除 `USER_PROFILE` 与 `MEMORY`；完整归档可能以明文包含两者，必须按敏感数据存储和分享。应用覆盖升级不要求清除应用数据或从归档恢复。
 
-在 Android 16 上，应用会先请求 `NEARBY_WIFI_DEVICES`，再启动嵌入式回环 Gateway。Android 16 启用本地网络保护试验开关时会使用该权限；缺少权限会导致本地监听以 `EPERM` 失败。
+在 Android 16 上，应用会先请求 `NEARBY_WIFI_DEVICES`，再启动嵌入式回环 Gateway。Android 16 启用本地网络保护试验开关时会使用该权限；缺少权限会导致本地监听以 `EPERM` 失败。该权限的状态和申请入口同时显示在设置的“权限管理”页面。
 
 ## 图片对话
 

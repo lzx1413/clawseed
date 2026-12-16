@@ -1,16 +1,14 @@
 package dev.clawseed.demo
 
 import android.Manifest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -74,11 +72,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         localStore = LocalStore(this)
 
-        if (requiresNearbyWifiPermission() &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.NEARBY_WIFI_DEVICES,
-            ) != PackageManager.PERMISSION_GRANTED
+        if (AppPermissions.requiresNearbyWifiPermission() &&
+            !AppPermissions.hasNearbyWifiAccess(this)
         ) {
             nearbyWifiPermissionLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
@@ -218,8 +213,6 @@ class MainActivity : ComponentActivity() {
             Context.BIND_AUTO_CREATE,
         )
     }
-
-    private fun requiresNearbyWifiPermission(): Boolean = Build.VERSION.SDK_INT == 36
 
     companion object {
         const val EXTRA_SESSION_ID = "session_id"

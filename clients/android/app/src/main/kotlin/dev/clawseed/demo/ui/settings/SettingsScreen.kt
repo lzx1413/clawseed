@@ -351,15 +351,15 @@ fun SettingsScreen(
                     R.string.settings_data_management -> DataTransferSection(
                         onDirtyChange = { dataTransferDirty = it },
                     )
-                    R.string.settings_storage_title -> {
-                        StorageSettingsSection(
+                    R.string.settings_gateway_status -> GatewayDetails(uiState.status, uiState.downloadProgress)
+                    R.string.settings_permissions_title -> {
+                        PermissionSettingsSection(
                             phoneAccessEnabled = uiState.phoneAccessEnabled,
                             isSaving = uiState.isSaving,
                             onTogglePhoneAccess = viewModel::togglePhoneAccess,
                         )
-                        SettingSaveError(uiState, R.string.settings_storage_title)
+                        SettingSaveError(uiState, R.string.settings_permissions_title)
                     }
-                    R.string.settings_gateway_status -> GatewayDetails(uiState.status, uiState.downloadProgress)
                 }
             }
         }
@@ -408,7 +408,6 @@ fun SettingsScreen(
                 if (localStore != null) {
                     item { AppearanceAndVoiceGroup(localStore, onVoice = { page = R.string.settings_voice }) }
                 }
-                item { StorageGroup(onOpen = { page = it }) }
                 item { DataAndRuntimeGroup(localStore != null, onOpen = { page = it }) }
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }

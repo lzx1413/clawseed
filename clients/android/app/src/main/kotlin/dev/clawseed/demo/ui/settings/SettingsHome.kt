@@ -345,17 +345,12 @@ private fun HueSlider(
 }
 
 @Composable
-internal fun StorageGroup(onOpen: (Int) -> Unit) {
-    val tint = MaterialTheme.colorScheme.primary
-    GroupCard(R.string.settings_group_storage) {
-        Entry(R.string.settings_storage_title, Icons.Default.Lock, tint) { onOpen(R.string.settings_storage_title) }
-    }
-}
-
-@Composable
 internal fun DataAndRuntimeGroup(showDeveloper: Boolean, onOpen: (Int) -> Unit) {
     val tint = MaterialTheme.colorScheme.primary
     GroupCard(R.string.settings_group_data_runtime) {
+        Entry(R.string.settings_permissions_title, Icons.Default.Lock, tint) {
+            onOpen(R.string.settings_permissions_title)
+        }
         Entry(R.string.settings_data_management, Icons.Default.Share, tint) { onOpen(R.string.settings_data_management) }
         if (showDeveloper) Entry(R.string.settings_developer_options, Icons.Default.Settings, tint) {
             onOpen(R.string.settings_developer_options)
