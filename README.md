@@ -49,7 +49,7 @@ Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachment
 
 ## News
 
-- **ClawSeed Android 2.4.4** — chat attachments now align with dsh-Go: images normalize to a 2560px long side as JPEG quality 88, more text/code formats are accepted, and the attachment panel docks under the composer. Settings gains a centralized Permission management page, user messages render Markdown and formulas, reply durations appear beside actions, and TTS streams replies gaplessly, on Rust runtime 0.7.4. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.5** — automatic update checks add a red dot next to About when a new release is available, reasoning effort controls now follow protocol and model capabilities (with a per-channel switch for custom providers), the attachment panel dismisses correctly when tapping the composer, personas inherit provider/model display cleanly, OpenCode Go Anthropic routing and Responses API image input are fixed, on Rust runtime 0.7.5. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

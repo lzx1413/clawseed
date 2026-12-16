@@ -49,7 +49,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 动态
 
-- **ClawSeed Android 2.4.4** — 聊天附件对齐 dsh-Go：图片统一缩到最长边 2560 并以 JPEG 质量 88 重编码，支持更多文本与代码格式，附件面板停靠输入框下方。设置新增统一的权限管理页，用户消息渲染 Markdown 与公式，回复操作旁显示耗时，TTS 支持流式回复与 MiMo 分段无缝播放，Rust runtime 升级至 0.7.4。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.4.5** — 新增自动检查更新设置，发现新版本时在“关于”旁显示红点；思考强度档位按协议和模型能力适配，并为自定义渠道提供开关；修复点击输入框后附件面板不收起的问题，完善分身继承 provider/model 展示，修复 OpenCode Go Anthropic 路由并支持 Responses API 图片输入，Rust runtime 升级至 0.7.5。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

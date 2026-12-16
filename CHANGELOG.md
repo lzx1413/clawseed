@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.4.5 — 2026-12-16
+
+### Android
+
+- Added automatic update checks (enabled by default, throttled to once per 24 hours) and a red dot next to About when a newer release is available and not skipped.
+- Reasoning effort controls now follow the channel protocol and known model families, clamp stored/inherited values when models or protocols change, and hide the slider for non-reasoning models. Custom channels gain a "Supports reasoning effort" switch that disables reasoning parameters when off.
+- Fixed the chat attachment panel staying open when tapping the input box after selecting an image, including when the input was already focused; the panel also hides after sending.
+- Persona views now show inherited provider/model details, hide the save action after auto-saved choices, and derive reasoning controls from the channel's `wire_api` and reasoning capabilities.
+- Completed Anthropic protocol support and fixed OpenCode Go Anthropic request routing.
+- Added image input support for the OpenAI Responses protocol.
+
+### Runtime and tools
+
+- Added per-channel `reasoning_levels` configuration: absent auto-detects, an empty list disables reasoning parameters, and a non-empty list restricts allowed effort values.
+- Normalized and clamped reasoning effort in OpenAI-compatible providers (filtering non-reasoning model families and clamping `minimal`/`xhigh` aliases), Gemini `thinkingConfig`, and Anthropic `thinking` payloads.
+- Provider catalog now exposes `wire_api` and `reasoning_levels`.
+- Bumped the Rust workspace and embedded SDK version to 0.7.5.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,838 workspace tests pass.
+- Android app unit tests and debug build pass; the signed release APK is produced by the Android APK workflow.
+- Emulator checks covered the reasoning effort controls in a channel editor, auto-check update preferences/badge behavior, and attachment panel dismissal.
+
 ## 2.4.4 — 2026-12-16
 
 ### Android
