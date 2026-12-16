@@ -9,6 +9,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
@@ -64,8 +68,18 @@ fun ChatBottomBar(
 ) {
     var inputFocused by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val inputInteractionSource = remember { MutableInteractionSource() }
     val colorScheme = MaterialTheme.colorScheme
     val inputShape = ClawSeedShapes.Input
+
+    // Tapping an already-focused field does not emit onFocusChanged; dismiss
+    // overlays such as the attachment panel on every press instead.
+    LaunchedEffect(inputInteractionSource) {
+        inputInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) onInputFocused()
+        }
+    }
 
     fun submitQuestion() {
         if ((input.isNotBlank() || hasImages) && canSend) {
@@ -95,6 +109,7 @@ fun ChatBottomBar(
                 ClawSeedIconButton(
                     onClick = {
                         keyboardController?.hide()
+                        focusManager.clearFocus(force = true)
                         onOpenAttachments()
                     },
                     contentDescription = stringResource(R.string.chat_add_attachment),
@@ -117,6 +132,7 @@ fun ChatBottomBar(
                 BasicTextField(
                     value = input,
                     onValueChange = onInputChange,
+                    interactionSource = inputInteractionSource,
                     modifier = Modifier
                         .testTag("chat_input")
                         .fillMaxWidth()
