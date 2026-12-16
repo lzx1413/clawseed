@@ -629,14 +629,7 @@ fun ChatScreen(
                             canPickFiles = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading && uiState.mediaV2,
                             onPickFiles = {
                                 filePickerTarget = panelTarget
-                                filePicker.launch(
-                                    arrayOf(
-                                        "text/*",
-                                        "application/pdf",
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                        "application/octet-stream",
-                                    ),
-                                )
+                                filePicker.launch(arrayOf("*/*"))
                             },
                             canPickImages = sessionSwitchReady && imageDraftsReady && fileDraftsReady && !isLoading &&
                                 uiState.mediaV2 && uiState.imageModelSupport == "supported",

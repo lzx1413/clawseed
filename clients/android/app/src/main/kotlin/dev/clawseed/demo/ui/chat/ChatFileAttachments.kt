@@ -93,14 +93,8 @@ internal class ChatFileAttachments(private val context: Context) {
         }
         require(name.length <= 255) { "文件名过长" }
         val format = name.substringAfterLast('.', "").lowercase()
-        val mime = when (format) {
-            "md" -> "text/markdown"
-            "txt" -> "text/plain"
-            "csv" -> "text/csv"
-            "pdf" -> "application/pdf"
-            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            else -> error("支持 MD、TXT、CSV、PDF、DOCX；旧 DOC 请另存为 DOCX")
-        }
+        val mime = documentMime(format)
+            ?: error("支持 PDF、DOCX 及 MD/TXT/CSV/JSON/YAML/代码等文本格式；旧 DOC 请另存为 DOCX")
         runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val draft = ChatFileDraft(attachmentId, name, mime, format, source = uri.toString())
         change(key) {
@@ -185,6 +179,25 @@ internal class ChatFileAttachments(private val context: Context) {
         entries.value[key].orEmpty().filter { !it.sent && !it.awaitingReply }.map { draft ->
             require(draft.status == "ready") { "请等待文件上传完成，或移除失败的附件" }
             checkNotNull(draft.mediaRef) { "附件尚未上传完成" }
+        }
+    }
+
+    companion object {
+        private val PLAIN_TEXT_FORMATS = setOf(
+            "txt", "tsv", "log",
+            "json", "jsonl", "yaml", "yml", "toml", "ini", "conf", "cfg", "properties", "sql", "rst",
+            "py", "js", "ts", "tsx", "jsx", "dart", "kt", "java", "c", "cpp", "h", "hpp", "go", "rs",
+            "sh", "bash", "css",
+        )
+
+        /** Gateway-detected MIME for an admitted file extension, or null when unsupported. */
+        internal fun documentMime(format: String): String? = when (format.lowercase()) {
+            "md", "markdown" -> "text/markdown"
+            "csv" -> "text/csv"
+            "pdf" -> "application/pdf"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            in PLAIN_TEXT_FORMATS -> "text/plain"
+            else -> null
         }
     }
 }

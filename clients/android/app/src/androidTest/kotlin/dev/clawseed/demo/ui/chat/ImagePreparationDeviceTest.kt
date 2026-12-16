@@ -69,6 +69,8 @@ class ImagePreparationDeviceTest {
             assertEquals(0xff, output.inputStream().use { it.read() })
             val decoded = BitmapFactory.decodeFile(output.path)
             assertNotNull(decoded)
+            assertTrue(maxOf(decoded.width, decoded.height) <= 2560)
+            assertEquals(2560, maxOf(decoded.width, decoded.height))
             decoded.recycle()
             println("12MP photo: preview=${previewMs}ms, JPEG preparation=${prepareMs}ms, previous PNG loop=${legacyMs}ms, output=${output.length()} bytes")
             restored.remove("test-session", draft.id)
@@ -78,11 +80,14 @@ class ImagePreparationDeviceTest {
             val pixels = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
             screenshot.outputStream().use { pixels.compress(Bitmap.CompressFormat.PNG, 100, it) }
             pixels.recycle()
-            val png = restored.prepareImage(restored.stageImage(Uri.fromFile(screenshot)))
-            assertEquals("png", restored.file(png.id).extension)
-            BitmapFactory.decodeFile(restored.file(png.id).path).let { decodedPng ->
-                assertEquals(android.graphics.Color.GREEN, decodedPng.getPixel(0, 0))
-                decodedPng.recycle()
+            val jpeg = restored.prepareImage(restored.stageImage(Uri.fromFile(screenshot)))
+            assertEquals("jpg", restored.file(jpeg.id).extension)
+            BitmapFactory.decodeFile(restored.file(jpeg.id).path).let { decodedJpeg ->
+                val color = decodedJpeg.getPixel(0, 0)
+                assertTrue(android.graphics.Color.green(color) > 200)
+                assertTrue(android.graphics.Color.red(color) < 40)
+                assertTrue(android.graphics.Color.blue(color) < 40)
+                decodedJpeg.recycle()
             }
         } finally {
             directory.deleteRecursively()

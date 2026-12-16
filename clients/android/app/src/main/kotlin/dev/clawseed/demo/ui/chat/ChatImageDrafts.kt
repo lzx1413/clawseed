@@ -120,15 +120,13 @@ internal class ChatImageDrafts(private val context: Context) {
     suspend fun prepareImage(draft: ChatImageDraft): ChatImageDraft = withContext(Dispatchers.IO) {
         val source = File(directory, "${draft.id}.source")
         val uri = Uri.fromFile(source)
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeFile(source.path, bounds)
-        val jpeg = bounds.outMimeType == "image/jpeg"
-        // ImageDecoder applies EXIF orientation. Keep screenshot text lossless;
-        // downscale only when dimensions or encoded size require it.
+        // ImageDecoder applies EXIF orientation. All picked images become JPEG
+        // up to 2560px on the long side, matching dsh-Go (HEIC decoding also
+        // lands here and is re-encoded as JPEG).
         var bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val scale = minOf(1.0, 4096.0 / maxOf(info.size.width, info.size.height))
+                val scale = minOf(1.0, MAX_IMAGE_SIDE / maxOf(info.size.width, info.size.height).toDouble())
                 decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
             }
         } else {
@@ -138,7 +136,7 @@ internal class ChatImageDrafts(private val context: Context) {
             var bytes: ByteArray
             while (true) {
                 bytes = ByteArrayOutputStream().use { output ->
-                    check(bitmap.compress(if (jpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, if (jpeg) 90 else 100, output)) { "Unable to prepare image" }
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) { "Unable to prepare image" }
                     output.toByteArray()
                 }
                 if (bytes.size <= 5 * 1024 * 1024) break
@@ -147,7 +145,7 @@ internal class ChatImageDrafts(private val context: Context) {
                 if (smaller !== bitmap) bitmap.recycle()
                 bitmap = smaller
             }
-            val output = File(directory, "${draft.id}.${if (jpeg) "jpg" else "png"}")
+            val output = File(directory, "${draft.id}.jpg")
             val temporary = File(directory, "${draft.id}.tmp")
             try {
                 temporary.outputStream().use { it.write(bytes); it.fd.sync() }
@@ -159,6 +157,9 @@ internal class ChatImageDrafts(private val context: Context) {
     }
 
     companion object {
+        private const val MAX_IMAGE_SIDE = 2560.0
+        private const val JPEG_QUALITY = 88
+
         fun key(gateway: GatewayClient, sessionId: String): String {
             val source = "${gateway.baseUrl.trimEnd('/')}\n$sessionId"
             return MessageDigest.getInstance("SHA-256").digest(source.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -171,7 +172,7 @@ private fun decodeLegacyImage(context: Context, uri: Uri): Bitmap {
     context.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
     require(options.outWidth > 0 && options.outHeight > 0) { "Unsupported image" }
     options.inSampleSize = 1
-    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 4096) options.inSampleSize *= 2
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2560) options.inSampleSize *= 2
     options.inJustDecodeBounds = false
     val bitmap = context.contentResolver.openInputStream(uri).use {
         android.graphics.BitmapFactory.decodeStream(it, null, options)

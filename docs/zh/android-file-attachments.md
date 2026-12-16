@@ -8,14 +8,14 @@
 
 图片和文档都是**先本地暂存、再流式上传**：
 
-- 图片先保存本地原图并显示预览与「处理中」，再在后台编码和上传，不等待网关状态请求才显示草稿。JPEG 照片用 JPEG 编码，PNG 截图保持无损。原始图片合计不超过 50 MiB。处理中断后保留本地原图供重试。
+- 图片先保存本地原图并显示预览与「处理中」，再在后台编码和上传，不等待网关状态请求才显示草稿。所有所选图片统一缩到最长边 2560、以 JPEG 质量 88 重新编码（HEIC/HEIF 同样解码后转成 JPEG，并应用 EXIF 方向）；结果超过 5 MiB 时继续缩小。原始图片合计不超过 50 MiB。处理中断后保留本地原图供重试。
 - 文档把原始字节复制到 App 私有目录，状态依次为 `importing` → `uploading` → `ready`，失败为 `failed`，支持移除与重试。客户端**不再解析文档**，excerpt 与分页由服务端 `media_read` 提供。
 
 可以只发送媒体，也可以与问题一起发送；正文允许为空。
 
 ## 格式与限额
 
-支持的文档格式：MD、TXT、CSV、PDF、DOCX。旧 DOC 须先另存为 DOCX；不支持的扩展名明确报错。
+支持的文档格式：PDF、DOCX，以及 MD/Markdown、TXT、CSV、TSV、LOG、JSON/JSONL、YAML/YML、TOML、INI/CONF/CFG/Properties、SQL、RST 和常见代码文件（PY、JS、TS、TSX、JSX、DART、KT、JAVA、C、CPP、H、HPP、GO、RS、SH、BASH、CSS）。旧 DOC 须先另存为 DOCX；HTML/SVG/XML 等主动标记内容、其他 Office 格式、压缩包和音视频暂不支持；不支持的扩展名明确报错。
 
 | 项 | 上限 | 来源 |
 |----|------|------|

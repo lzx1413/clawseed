@@ -25,6 +25,8 @@ const HEADER_LEN: usize = 4096;
 /// Decode ceiling so a crafted image cannot exhaust memory.
 const MAX_DECODE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 16384;
+/// JPEG re-encode quality for normalized uploads, matching the Android client.
+const JPEG_QUALITY: u8 = 88;
 
 /// Strip directory components and control characters from a client-supplied
 /// name. The result is only ever a display label, never a path.
@@ -48,14 +50,20 @@ fn is_probably_text(header: &[u8]) -> bool {
     if header.is_empty() {
         return false;
     }
-    // A NUL byte rules out plain text; otherwise require decodable UTF-8.
-    !header.contains(&0) && std::str::from_utf8(header).is_ok()
+    // A NUL byte rules out plain text; otherwise require decodable UTF-8. The
+    // header is a fixed-size window that may cut a trailing multi-byte
+    // character in half, which is still a valid text file.
+    if header.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(header) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none() && error.valid_up_to() > 0,
+    }
 }
 
 fn looks_like_markup(header: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(header) else {
-        return false;
-    };
+    let text = String::from_utf8_lossy(header);
     let head = text.trim_start().to_ascii_lowercase();
     head.starts_with("<!doctype html")
         || head.starts_with("<html")
@@ -148,9 +156,10 @@ fn detect(
             // HTML/SVG are active content and must not be served inline.
             return Err(MediaError::UnsupportedType);
         }
-        let mime = if name.ends_with(".md") {
+        let lower_name = name.to_ascii_lowercase();
+        let mime = if lower_name.ends_with(".md") || lower_name.ends_with(".markdown") {
             "text/markdown"
-        } else if name.ends_with(".csv") {
+        } else if lower_name.ends_with(".csv") {
             "text/csv"
         } else {
             "text/plain"
@@ -228,9 +237,17 @@ fn normalize_image(bytes: &[u8], mime: &str, max_side: u32) -> Result<Option<Vec
         decoded
     };
     let mut out = std::io::Cursor::new(Vec::new());
-    resized
-        .write_to(&mut out, format)
-        .map_err(|_| MediaError::Invalid("image re-encode failed".into()))?;
+    if format == image::ImageFormat::Jpeg {
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+        encoder
+            .encode_image(&resized)
+            .map_err(|_| MediaError::Invalid("image re-encode failed".into()))?;
+    } else {
+        resized
+            .write_to(&mut out, format)
+            .map_err(|_| MediaError::Invalid("image re-encode failed".into()))?;
+    }
     Ok(Some(out.into_inner()))
 }
 
@@ -1796,6 +1813,33 @@ mod tests {
         );
         assert_eq!(
             detect(b"# title\n", None, "a.md").unwrap(),
+            (MediaKind::Document, "text/markdown")
+        );
+        assert_eq!(
+            detect(b"# title\n", None, "a.MD").unwrap(),
+            (MediaKind::Document, "text/markdown")
+        );
+        assert_eq!(
+            detect(b"# title\n", None, "a.markdown").unwrap(),
+            (MediaKind::Document, "text/markdown")
+        );
+        for (name, payload) in [
+            ("a.json", &b"{\"ok\":true}\n"[..]),
+            ("a.yaml", &b"key: value\n"[..]),
+            ("a.py", &b"print('hi')\n"[..]),
+            ("a.tsv", &b"a\tb\n1\t2\n"[..]),
+        ] {
+            assert_eq!(
+                detect(payload, None, name).unwrap(),
+                (MediaKind::Document, "text/plain"),
+                "{name}"
+            );
+        }
+        // A header window cutting a multi-byte UTF-8 character in half is still text.
+        let mut long = b"# ".to_vec();
+        long.extend("中".repeat(1400).as_bytes());
+        assert_eq!(
+            detect(&long[..HEADER_LEN], None, "notes.md").unwrap(),
             (MediaKind::Document, "text/markdown")
         );
         assert_eq!(

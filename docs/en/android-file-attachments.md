@@ -8,14 +8,14 @@ The composer attachment button opens a panel: a horizontal strip of recent image
 
 Both images and documents are **staged locally first, then streamed up**:
 
-- An image saves its local original and shows a preview plus "processing" immediately, then encodes and uploads in the background — drafts do not wait for a gateway status request. JPEG photos use JPEG encoding; PNG screenshots stay lossless. Raw originals total at most 50 MiB. An interrupted prepare keeps the local original for retry.
+- An image saves its local original and shows a preview plus "processing" immediately, then encodes and uploads in the background — drafts do not wait for a gateway status request. All picked images are scaled to a 2560px long side and re-encoded as JPEG at quality 88 (HEIC/HEIF is decoded and converted to JPEG as well, with EXIF orientation applied); results over 5 MiB are scaled down further. Raw originals total at most 50 MiB. An interrupted prepare keeps the local original for retry.
 - A document copies its original bytes into App-private storage and moves through `importing` → `uploading` → `ready`, or `failed`, with removal and retry. The client **no longer parses documents**; excerpts and pagination come from the server's `media_read`.
 
 Send media alone or together with a question; empty content is allowed.
 
 ## Formats and limits
 
-Supported document formats: MD, TXT, CSV, PDF, DOCX. Legacy DOC must be saved as DOCX first; unsupported extensions report an explicit error.
+Supported document formats: PDF, DOCX, plus MD/Markdown, TXT, CSV, TSV, LOG, JSON/JSONL, YAML/YML, TOML, INI/CONF/CFG/Properties, SQL, RST and common code files (PY, JS, TS, TSX, JSX, DART, KT, JAVA, C, CPP, H, HPP, GO, RS, SH, BASH, CSS). Legacy DOC must be saved as DOCX first; active markup (HTML/SVG/XML), other Office formats, archives, audio and video are not supported yet; unsupported extensions report an explicit error.
 
 | Item | Ceiling | Source |
 |------|---------|--------|
