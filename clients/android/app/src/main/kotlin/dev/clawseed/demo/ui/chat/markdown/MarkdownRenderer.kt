@@ -1,17 +1,21 @@
 package dev.clawseed.demo.ui.chat.markdown
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -28,9 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
@@ -38,6 +45,27 @@ import coil3.compose.AsyncImage
 import dev.clawseed.demo.ui.chat.markdown.math.MathFormula
 import dev.clawseed.demo.ui.chat.rememberRichMediaImageLoader
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
+
+internal const val MarkdownBlockGapEm = 1.15f
+internal const val MarkdownListGutterEm = 1.375f
+internal const val MarkdownListMarkerGapEm = 0.375f
+private const val LIST_ORDERED_DIGIT_EM = 0.6f
+private const val LIST_ORDERED_DOT_EM = 0.3f
+
+internal fun markdownHeadingMetrics(level: Int): Pair<Float, Float> = when (level) {
+    1 -> 20f to 1.4f
+    2 -> 18f to 1.4f
+    3 -> 16.5f to 1.45f
+    4 -> 16f to 1.45f
+    5 -> 15f to 1.45f
+    else -> 15f to 1.45f
+}
+
+internal fun orderedListGutterEm(lastNumber: Int): Float {
+    val digits = lastNumber.coerceAtLeast(1).toString().length
+    val markerEm = digits * LIST_ORDERED_DIGIT_EM + LIST_ORDERED_DOT_EM
+    return maxOf(MarkdownListGutterEm, markerEm + MarkdownListMarkerGapEm)
+}
 
 /**
  * Render a parsed [MarkdownDocument] as a Compose layout. Each block becomes one child of the
@@ -51,12 +79,38 @@ fun MarkdownContent(
     streaming: Boolean = false,
 ) {
     CompositionLocalProvider(LocalContentColor provides contentColor) {
-        Column(modifier) {
+        Column(
+            modifier,
+            verticalArrangement = Arrangement.spacedBy(markdownBlockGap()),
+        ) {
             document.blocks.forEachIndexed { index, block ->
                 BlockRenderer(block, streaming && index == document.blocks.lastIndex)
             }
         }
     }
+}
+
+@Composable
+private fun bodyTextStyle(): TextStyle = MaterialTheme.typography.bodyLarge
+
+@Composable
+private fun markdownBlockGap(): Dp {
+    val density = LocalDensity.current
+    val fontSize = MaterialTheme.typography.bodyLarge.fontSize
+    return with(density) {
+        (if (fontSize.isSpecified) fontSize else 16.sp).toDp() * MarkdownBlockGapEm
+    }
+}
+
+@Composable
+private fun headingStyle(level: Int): TextStyle {
+    val (sizeSp, lineHeightFactor) = markdownHeadingMetrics(level)
+    return bodyTextStyle().copy(
+        fontSize = sizeSp.sp,
+        lineHeight = (sizeSp * lineHeightFactor).sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.sp,
+    )
 }
 
 @Composable
@@ -71,16 +125,12 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
                 CodeFenceBlock(
                     language = block.language,
                     code = block.code,
-                    modifier = Modifier.padding(vertical = 4.dp),
                     streaming = cursor,
                 )
             }
         }
 
-        is Visualization -> VisualizationBlock(
-            visualization = block,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
+        is Visualization -> VisualizationBlock(visualization = block)
 
         is DisplayMath -> DisplayMathBlock(block)
 
@@ -92,37 +142,27 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
 
         is Table -> TableBlock(block)
 
-        HorizontalRule -> HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        HorizontalRule -> HorizontalDivider(Modifier.padding(vertical = 2.dp))
     }
 }
 
 @Composable
 private fun HeadingBlock(block: Heading, cursor: Boolean) {
-    val typography = MaterialTheme.typography
-    val style = when (block.level) {
-        1 -> typography.headlineSmall
-        2 -> typography.titleLarge
-        3 -> typography.titleMedium
-        4 -> typography.titleSmall
-        5 -> typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
-        else -> typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-    }
     InlineContent(
         inlines = block.inlines,
         cursor = cursor,
-        style = style,
-        modifier = Modifier.padding(vertical = 4.dp),
+        style = headingStyle(block.level),
     )
 }
 
 @Composable
 private fun ParagraphBlock(block: Paragraph, cursor: Boolean) {
+    val bodyStyle = bodyTextStyle()
     if (block.inlines.none { it is Image }) {
         InlineContent(
             inlines = block.inlines,
             cursor = cursor,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(vertical = 2.dp),
+            style = bodyStyle,
         )
         return
     }
@@ -146,15 +186,19 @@ private fun ParagraphBlock(block: Paragraph, cursor: Boolean) {
     }
     flushTextRun()
 
-    segments.forEachIndexed { index, segment ->
-        when (segment) {
-            is Image -> MarkdownImageBlock(segment)
-            is List<*> -> InlineContent(
-                inlines = segment.filterIsInstance<InlineNode>(),
-                cursor = cursor && index == segments.lastIndex,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(vertical = 2.dp),
-            )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        segments.forEachIndexed { index, segment ->
+            when (segment) {
+                is Image -> MarkdownImageBlock(segment)
+                is List<*> -> InlineContent(
+                    inlines = segment.filterIsInstance<InlineNode>(),
+                    cursor = cursor && index == segments.lastIndex,
+                    style = bodyStyle,
+                )
+            }
         }
     }
 }
@@ -167,7 +211,7 @@ private fun DisplayMathBlock(block: DisplayMath) {
             text = block.latex,
             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
         )
         return
     }
@@ -176,7 +220,7 @@ private fun DisplayMathBlock(block: DisplayMath) {
     // Horizontal scroll instead of squishing: wide formulas get their natural width.
     val scroll = rememberScrollState()
     Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(scroll),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(scroll),
         contentAlignment = Alignment.Center,
     ) {
         MathFormula(latex = block.latex, display = true, baseSize = displaySize)
@@ -189,25 +233,28 @@ private fun MarkdownImageBlock(image: Image) {
     if (src == null) {
         Text(
             text = image.alt,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            style = bodyTextStyle(),
+            modifier = Modifier.fillMaxWidth(),
         )
         return
     }
     var failed by remember(src) { mutableStateOf(false) }
 
     if (failed) {
-        Text(
-            text = image.alt.ifBlank { src },
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
-        Text(
-            text = src,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = image.alt.ifBlank { src },
+                style = bodyTextStyle(),
+            )
+            Text(
+                text = src,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         return
     }
 
@@ -221,7 +268,6 @@ private fun MarkdownImageBlock(image: Image) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 120.dp, max = 260.dp)
-            .padding(vertical = 4.dp)
             .clip(ClawSeedShapes.Content),
     )
 }
@@ -238,15 +284,22 @@ private fun List<InlineNode>.hasVisibleContent(): Boolean {
 
 @Composable
 private fun BlockquoteBlock(block: Blockquote, cursor: Boolean) {
-    Row(modifier = Modifier.padding(vertical = 4.dp).height(IntrinsicSize.Min)) {
+    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         VerticalDivider(
             thickness = 3.dp,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.outlineVariant,
             modifier = Modifier.fillMaxHeight(),
         )
-        Column(Modifier.padding(start = 8.dp)) {
-            block.children.forEachIndexed { index, child ->
-                BlockRenderer(child, cursor && index == block.children.lastIndex)
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(start = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(markdownBlockGap()),
+            ) {
+                block.children.forEachIndexed { index, child ->
+                    BlockRenderer(child, cursor && index == block.children.lastIndex)
+                }
             }
         }
     }
@@ -254,38 +307,94 @@ private fun BlockquoteBlock(block: Blockquote, cursor: Boolean) {
 
 @Composable
 private fun BulletListBlock(block: BulletList, cursor: Boolean) {
-    Column(modifier = Modifier.padding(vertical = 2.dp)) {
-        block.items.forEachIndexed { index, item ->
-            ListItemRow("•", 16.dp, item, cursor && index == block.items.lastIndex)
-        }
-    }
+    MarkdownListBlock(
+        items = block.items,
+        markers = List(block.items.size) { null },
+        gutterEm = MarkdownListGutterEm,
+        tight = block.tight,
+        cursor = cursor,
+    )
 }
 
 @Composable
 private fun OrderedListBlock(block: OrderedList, cursor: Boolean) {
-    Column(modifier = Modifier.padding(vertical = 2.dp)) {
-        block.items.forEachIndexed { index, item ->
-            ListItemRow("${block.start + index}.", 24.dp, item, cursor && index == block.items.lastIndex)
-        }
-    }
+    val lastNumber = block.start + block.items.size - 1
+    MarkdownListBlock(
+        items = block.items,
+        markers = block.items.mapIndexed { index, _ -> "${block.start + index}." },
+        gutterEm = orderedListGutterEm(lastNumber),
+        tight = block.tight,
+        cursor = cursor,
+    )
 }
 
 @Composable
-private fun ListItemRow(
-    marker: String,
-    markerWidth: androidx.compose.ui.unit.Dp,
-    item: ListItem,
+private fun MarkdownListBlock(
+    items: List<ListItem>,
+    markers: List<String?>,
+    gutterEm: Float,
+    tight: Boolean,
     cursor: Boolean,
 ) {
-    Row {
-        Text(
-            text = marker,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.width(markerWidth).padding(end = 4.dp),
-        )
-        Column(Modifier.fillMaxWidth()) {
-            item.children.forEachIndexed { index, child ->
-                BlockRenderer(child, cursor && index == item.children.lastIndex)
+    val bodyStyle = bodyTextStyle()
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val fontSize = if (bodyStyle.fontSize.isSpecified) bodyStyle.fontSize else 16.sp
+    val lineHeight = if (bodyStyle.lineHeight.isSpecified) bodyStyle.lineHeight else 26.4.sp
+    val em = with(density) { fontSize.toDp() }
+    val gutter = em * gutterEm
+    val markerGap = em * MarkdownListMarkerGapEm
+    val lineHeightDp = with(density) { lineHeight.toDp() }
+    val itemGap = if (tight) 2.dp else markdownBlockGap()
+    val markerStyle = bodyStyle.copy(
+        color = colors.onSurfaceVariant,
+        fontWeight = FontWeight.Normal,
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(itemGap),
+    ) {
+        items.forEachIndexed { index, item ->
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                val marker = markers.getOrNull(index)
+                if (marker == null) {
+                    Box(
+                        modifier = Modifier.width(gutter).height(lineHeightDp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(colors.onSurfaceVariant),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.width(gutter).padding(end = markerGap),
+                        contentAlignment = Alignment.TopEnd,
+                    ) {
+                        Text(
+                            text = marker,
+                            style = markerStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(itemGap),
+                ) {
+                    item.children.forEachIndexed { childIndex, child ->
+                        BlockRenderer(
+                            child,
+                            cursor && index == items.lastIndex &&
+                                childIndex == item.children.lastIndex,
+                        )
+                    }
+                }
             }
         }
     }
@@ -293,7 +402,7 @@ private fun ListItemRow(
 
 @Composable
 private fun TableBlock(block: Table) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).horizontalScroll(rememberScrollState())) {
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
         Column {
             if (block.headers.any { it.isNotEmpty() }) {
                 TableRow(block.headers, block.alignments, isHeader = true)
@@ -317,9 +426,9 @@ private fun TableRow(
             InlineContent(
                 inlines = cell,
                 style = if (isHeader) {
-                    MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
+                    bodyTextStyle().copy(fontWeight = FontWeight.Bold)
                 } else {
-                    MaterialTheme.typography.bodyLarge
+                    bodyTextStyle()
                 },
                 textAlign = alignTextFor(alignments.getOrNull(index)),
                 modifier = Modifier.width(TABLE_CELL_WIDTH).padding(4.dp),

@@ -83,7 +83,7 @@ private fun MathFlow(
         for (seg in segments) {
             when (seg) {
                 is InlineSegment.TextRun -> {
-                    val text = seg.nodes.toAnnotatedString(seg.span)
+                    val text = seg.nodes.toAnnotatedString(seg.span, style.fontSize)
                     Text(
                         text = text.flattenNewlines(),
                         style = style,
@@ -107,7 +107,7 @@ private fun InlineText(
     textAlign: TextAlign,
     cursor: Boolean,
 ) {
-    val text = inlines.toAnnotatedString()
+    val text = inlines.toAnnotatedString(style.fontSize)
     if (!cursor) {
         Text(text, modifier = modifier, style = style, textAlign = textAlign)
         return
