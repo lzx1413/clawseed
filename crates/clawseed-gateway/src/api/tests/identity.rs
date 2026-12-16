@@ -71,6 +71,91 @@ async fn persona_api_exposes_a_non_deletable_default_persona() {
 }
 
 #[tokio::test]
+async fn default_persona_with_overrides_inherits_active_provider_and_model() {
+    let (mut config, _temp_dir) = config_with_temp_save_path();
+    config.providers.fallback = Some("opencode-go".to_string());
+    config.providers.models.insert(
+        "opencode-go".to_string(),
+        serde_json::from_value(serde_json::json!({
+            "model": "deepseek-v4.1-flash",
+            "vision": "enabled",
+            "reasoning_effort": "high"
+        }))
+        .unwrap(),
+    );
+    config.agents.insert(
+        "default".to_string(),
+        clawseed_config::schema::AgentEntryConfig {
+            allowed_tools: vec!["shell".to_string()],
+            max_tool_iterations: Some(50),
+            ..Default::default()
+        },
+    );
+    let state = test_state(config);
+    let headers = axum::http::HeaderMap::new();
+    let response = handle_api_persona_get(
+        axum::extract::State(state),
+        headers,
+        axum::extract::Path("default".to_string()),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let detail = response_json(response).await;
+    assert_eq!(detail["is_persona"], true);
+    assert_eq!(detail["provider"], "opencode-go");
+    assert_eq!(detail["model"], "deepseek-v4.1-flash");
+    assert_eq!(detail["reasoning_effort"], "high");
+    assert_eq!(detail["vision"], "enabled");
+    assert_eq!(detail["thinking_enabled"], false);
+    assert_eq!(detail["uses_provider_defaults"], true);
+    assert_eq!(detail["max_tool_iterations"], 50);
+}
+
+#[tokio::test]
+async fn default_persona_overrides_win_over_inherited_llm_defaults() {
+    let (mut config, _temp_dir) = config_with_temp_save_path();
+    config.providers.fallback = Some("opencode-go".to_string());
+    config.providers.models.insert(
+        "opencode-go".to_string(),
+        serde_json::from_value(serde_json::json!({"model": "active-model"})).unwrap(),
+    );
+    config.providers.models.insert(
+        "other".to_string(),
+        serde_json::from_value(serde_json::json!({"model": "other-default"})).unwrap(),
+    );
+    config.agents.insert(
+        "default".to_string(),
+        clawseed_config::schema::AgentEntryConfig {
+            provider: Some("other".to_string()),
+            model: Some("pinned-model".to_string()),
+            thinking_enabled: Some(true),
+            reasoning_effort: Some("low".to_string()),
+            vision: Some(clawseed_config::schema::VisionMode::Disabled),
+            allowed_tools: vec!["shell".to_string()],
+            ..Default::default()
+        },
+    );
+    let state = test_state(config);
+    let headers = axum::http::HeaderMap::new();
+    let response = handle_api_persona_get(
+        axum::extract::State(state),
+        headers,
+        axum::extract::Path("default".to_string()),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let detail = response_json(response).await;
+    assert_eq!(detail["provider"], "other");
+    assert_eq!(detail["model"], "pinned-model");
+    assert_eq!(detail["reasoning_effort"], "low");
+    assert_eq!(detail["vision"], "disabled");
+    assert_eq!(detail["thinking_enabled"], true);
+    assert_eq!(detail["uses_provider_defaults"], false);
+}
+
+#[tokio::test]
 async fn persona_api_round_trips_model_thinking_and_visuals() {
     let (config, _temp_dir) = config_with_temp_save_path();
     let state = test_state(config);

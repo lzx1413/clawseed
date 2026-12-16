@@ -373,8 +373,9 @@ private fun PersonaDetailView(
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
 ) {
-    val profile = providers.firstOrNull { it.id == detail.provider } ?: providers.firstOrNull { it.active }
-    val model = detail.model ?: profile?.model.orEmpty()
+    val profile = detail.effectiveProvider(providers)
+    val model = detail.effectiveModel(providers)
+    val providerLabel = detail.effectiveProviderLabel(providers)
     val effort = effectiveEffort(detail.reasoningEffort.takeUnless { detail.usesProviderDefaults },
         detail.thinkingEnabled.takeUnless { detail.usesProviderDefaults }, profile)
     val effortText = effortLabel(displayedEffort(model, effort))
@@ -385,7 +386,7 @@ private fun PersonaDetailView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            PersonaIdentityHeader(detail, effortText, tools)
+            PersonaIdentityHeader(detail, effortText, tools, model)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -415,12 +416,11 @@ private fun PersonaDetailView(
             PersonaSection(title = stringResource(R.string.persona_llm_section)) {
                 SettingLine(
                     label = stringResource(R.string.persona_provider_label),
-                    value = detail.provider?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.persona_not_configured),
+                    value = providerLabel ?: stringResource(R.string.persona_not_configured),
                 )
                 SettingLine(
                     label = stringResource(R.string.persona_model_label),
-                    value = detail.model?.takeIf { it.isNotBlank() }
+                    value = model.takeIf { it.isNotBlank() }
                         ?: stringResource(R.string.persona_model_not_configured),
                 )
                 SettingLine(
@@ -506,7 +506,12 @@ private fun ToolPermissionGroup(title: String, names: List<String>, tools: List<
 }
 
 @Composable
-private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String, tools: List<ToolInfo>) {
+private fun PersonaIdentityHeader(
+    detail: PersonaDetail,
+    effortText: String,
+    tools: List<ToolInfo>,
+    model: String,
+) {
     PersonaCard(
         name = detail.name,
         colorOverride = detail.color,
@@ -535,7 +540,7 @@ private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String, too
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    personaFeatureTags(detail, effortText, tools).forEach { tag ->
+                    personaFeatureTags(detail, effortText, tools, model).forEach { tag ->
                         ClawSeedChoiceChip(
                             selected = false,
                             onClick = {},
@@ -553,7 +558,12 @@ private fun PersonaIdentityHeader(detail: PersonaDetail, effortText: String, too
 }
 
 @Composable
-private fun personaFeatureTags(detail: PersonaDetail, effortText: String, tools: List<ToolInfo>): List<String> {
+private fun personaFeatureTags(
+    detail: PersonaDetail,
+    effortText: String,
+    tools: List<ToolInfo>,
+    model: String,
+): List<String> {
     return buildList {
         addAll(personaTypeTags(detail))
         add(
@@ -564,7 +574,7 @@ private fun personaFeatureTags(detail: PersonaDetail, effortText: String, tools:
             }
         )
         add(
-            detail.model?.takeIf { it.isNotBlank() }
+            model.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.persona_not_configured)
         )
         add(effortText)

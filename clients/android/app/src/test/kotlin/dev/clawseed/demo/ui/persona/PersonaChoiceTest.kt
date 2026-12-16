@@ -84,4 +84,27 @@ class PersonaChoiceTest {
         val blank = PersonaDraft(name = "default")
         assertNull(defaults.withChanges(blank, blank.copy(avatar = "y")).maxToolIterations)
     }
+
+    @Test fun inheritedProviderAndModelResolveToActiveChannel() {
+        val providers = listOf(
+            ProviderInfo(id = "other", name = "Other", model = "other-model"),
+            ProviderInfo(id = "opencode-go", name = "OpenCode Go", model = "deepseek-v4.1-flash", active = true),
+        )
+        val detail = PersonaDetail(name = "default")
+        assertEquals("opencode-go", detail.effectiveProvider(providers)?.id)
+        assertEquals("OpenCode Go", detail.effectiveProviderLabel(providers))
+        assertEquals("deepseek-v4.1-flash", detail.effectiveModel(providers))
+
+        val pinned = detail.copy(provider = "other", model = "pinned-model")
+        assertEquals("other", pinned.effectiveProvider(providers)?.id)
+        assertEquals("Other", pinned.effectiveProviderLabel(providers))
+        assertEquals("pinned-model", pinned.effectiveModel(providers))
+
+        val pinnedProvider = detail.copy(provider = "other")
+        assertEquals("other-model", pinnedProvider.effectiveModel(providers))
+
+        val unknown = detail.copy(provider = "missing")
+        assertEquals("opencode-go", unknown.effectiveProvider(providers)?.id)
+        assertEquals("deepseek-v4.1-flash", unknown.effectiveModel(providers))
+    }
 }

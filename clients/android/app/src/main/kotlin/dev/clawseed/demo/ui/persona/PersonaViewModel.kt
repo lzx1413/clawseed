@@ -306,16 +306,12 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
 
     private fun PersonaDetail.toDraft(tools: List<ToolInfo>, providers: List<ProviderInfo>): PersonaDraft {
         val ns = memoryNamespace.orEmpty()
-        val selectedProvider = providers.firstOrNull { it.id == provider }
-            ?: providers.firstOrNull { it.active }
-            ?: providers.firstOrNull()
+        val selectedProvider = effectiveProvider(providers)
         return PersonaDraft(
             originalName = name,
             name = name,
             systemPrompt = systemPrompt ?: identity?.takeIf { hasIdentity }?.toString().orEmpty(),
-            model = model?.takeIf(String::isNotBlank)
-                ?: selectedProvider?.model
-                ?: selectedProvider?.models?.firstOrNull().orEmpty(),
+            model = effectiveModel(providers),
             provider = provider?.takeIf(String::isNotBlank) ?: selectedProvider?.id.orEmpty(),
             thinkingEnabled = thinkingEnabled.takeUnless { usesProviderDefaults },
             reasoningEffort = reasoningEffort.takeUnless { usesProviderDefaults },
@@ -342,6 +338,29 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             || avatar.isNotBlank()
             || color.isNotBlank()
 
+}
+
+/** The persona's provider override, or the active channel when none is pinned. */
+internal fun PersonaDetail.effectiveProvider(providers: List<ProviderInfo>): ProviderInfo? =
+    provider?.trim()?.takeIf { it.isNotEmpty() }?.let { id -> providers.firstOrNull { it.id == id } }
+        ?: providers.firstOrNull { it.active }
+        ?: providers.firstOrNull()
+
+/** Human-readable provider label, resolving inherited channels to their display name. */
+internal fun PersonaDetail.effectiveProviderLabel(providers: List<ProviderInfo>): String? {
+    val profile = effectiveProvider(providers)
+    val requested = provider?.trim()?.takeIf { it.isNotEmpty() }
+    return profile?.name?.trim()?.takeIf { it.isNotEmpty() }
+        ?: profile?.id?.trim()?.takeIf { it.isNotEmpty() }
+        ?: requested
+}
+
+/** The persona's model override, or the effective provider's default model. */
+internal fun PersonaDetail.effectiveModel(providers: List<ProviderInfo>): String {
+    val profile = effectiveProvider(providers)
+    return model?.trim()?.takeIf { it.isNotEmpty() }
+        ?: profile?.model?.trim()?.takeIf { it.isNotEmpty() }
+        ?: profile?.models?.firstOrNull { it.isNotBlank() }.orEmpty()
 }
 
 internal const val PERSONA_NO_TOOLS = "__persona_no_tools__"

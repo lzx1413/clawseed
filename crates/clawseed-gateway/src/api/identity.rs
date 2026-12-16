@@ -156,14 +156,6 @@ pub async fn handle_api_persona_get(
 }
 
 fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json::Value {
-    if let Some(entry) = config
-        .agents
-        .get("default")
-        .filter(|entry| entry.has_persona_overrides())
-    {
-        return persona_entry_json("default", entry, true, config.agent.max_tool_iterations);
-    }
-
     let provider_id = config.providers.fallback.clone();
     let provider = provider_id
         .as_ref()
@@ -176,6 +168,69 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         .map(|kind| kind == "enabled")
         .or(config.providers.reasoning_enabled)
         .unwrap_or(false);
+
+    if let Some(entry) = config
+        .agents
+        .get("default")
+        .filter(|entry| entry.has_persona_overrides())
+    {
+        let mut value =
+            persona_entry_json("default", entry, true, config.agent.max_tool_iterations);
+        let provider_missing = entry
+            .provider
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty());
+        let model_missing = entry
+            .model
+            .as_deref()
+            .is_none_or(|model| model.trim().is_empty());
+        let effective_provider_id = if provider_missing {
+            provider_id.clone()
+        } else {
+            entry
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .map(ToString::to_string)
+        };
+        let effective_provider = effective_provider_id
+            .as_ref()
+            .and_then(|id| config.providers.models.get(id));
+        if provider_missing {
+            value["provider"] = serde_json::json!(effective_provider_id);
+        }
+        if model_missing {
+            value["model"] =
+                serde_json::json!(effective_provider.and_then(|entry| entry.model.clone()));
+        }
+        if entry.reasoning_effort.is_none() {
+            value["reasoning_effort"] = serde_json::json!(
+                effective_provider.and_then(|entry| entry.reasoning_effort.clone())
+            );
+        }
+        if entry.vision.is_none() {
+            value["vision"] = serde_json::json!(effective_provider.map(|entry| entry.vision));
+        }
+        if entry.thinking_enabled.is_none() {
+            let inherited_thinking = effective_provider
+                .and_then(|entry| entry.provider_extra.as_ref())
+                .and_then(|extra| extra.get("thinking"))
+                .and_then(|thinking| thinking.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .map(|kind| kind == "enabled")
+                .or(config.providers.reasoning_enabled)
+                .unwrap_or(false);
+            value["thinking_enabled"] = serde_json::json!(inherited_thinking);
+        }
+        value["uses_provider_defaults"] = serde_json::json!(
+            provider_missing
+                && model_missing
+                && entry.reasoning_effort.is_none()
+                && entry.thinking_enabled.is_none()
+                && entry.vision.is_none()
+        );
+        return value;
+    }
 
     serde_json::json!({
         "name": "default",
