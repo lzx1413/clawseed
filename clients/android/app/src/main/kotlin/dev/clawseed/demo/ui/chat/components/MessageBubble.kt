@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -166,14 +168,17 @@ private fun TurnActivityCard(
 
 @Composable
 private fun UserBubble(content: String, modifier: Modifier = Modifier) {
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.End,
     ) {
         Box(
             modifier = Modifier
+                .align(Alignment.CenterEnd)
+                // Keep the bubble hugging short prompts while giving long Markdown,
+                // code fences and formulas room to wrap instead of overflowing.
+                .widthIn(max = maxWidth * USER_BUBBLE_WIDTH_FRACTION)
                 .clip(ClawSeedShapes.UserBubble)
                 .background(MaterialTheme.clawSeed.userBubble)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -184,16 +189,21 @@ private fun UserBubble(content: String, modifier: Modifier = Modifier) {
             )
             CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                 SelectionContainer {
-                    Text(
-                        text = content,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyLarge,
+                    // User prompts may contain Markdown and LaTeX; render them with the
+                    // same pipeline as assistant replies instead of showing raw syntax.
+                    MarkdownContent(
+                        content = content,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        cacheDocument = true,
                     )
                 }
             }
         }
     }
 }
+
+/** Maximum share of the row width a user bubble may occupy. */
+private const val USER_BUBBLE_WIDTH_FRACTION = 0.86f
 
 @Composable
 private fun AssistantBubble(
