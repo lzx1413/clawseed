@@ -8,6 +8,7 @@ use base64::Engine as _;
 use clawseed_api::tool::ToolSpec;
 use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
+use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -26,6 +27,9 @@ pub struct AnthropicProvider {
     extra_headers: HashMap<String, String>,
     provider_extra: Option<serde_json::Value>,
     vision_override: Option<(String, bool)>,
+    user_agent: Option<String>,
+    session_header: Option<String>,
+    fallback_session_id: String,
 }
 
 #[cfg(test)]
@@ -311,13 +315,13 @@ impl AnthropicProvider {
                 "Background request exceeds cold-input budget"
             );
         }
+        let session_id = self.session_id_for(request.session_id, request.messages);
         let req = self
-            .http_client()
+            .http_client_for(session_id.as_deref())
             .post(format!("{}/v1/messages", self.base_url))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(&native_request);
-        let req = self.apply_extra_headers(req);
 
         let response = self.apply_auth(req, credential).send().await?;
         if !response.status().is_success() {
@@ -350,6 +354,9 @@ impl AnthropicProvider {
             extra_headers: HashMap::new(),
             provider_extra: None,
             vision_override: None,
+            user_agent: None,
+            session_header: None,
+            fallback_session_id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
         }
     }
 
@@ -382,6 +389,17 @@ impl AnthropicProvider {
         self
     }
 
+    pub fn with_user_agent(mut self, user_agent: &str) -> Self {
+        self.user_agent = Some(user_agent.to_string());
+        self
+    }
+
+    /// Send a stable per-conversation session id under `header` on every request.
+    pub fn with_session_header(mut self, header: &str) -> Self {
+        self.session_header = Some(header.to_string());
+        self
+    }
+
     fn merge_extra(&self, mut body: serde_json::Value) -> serde_json::Value {
         if let (Some(obj), Some(extra)) = (
             body.as_object_mut(),
@@ -396,11 +414,70 @@ impl AnthropicProvider {
         body
     }
 
-    fn apply_extra_headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        for (key, value) in &self.extra_headers {
-            request = request.header(key, value);
+    fn session_id_for(&self, explicit: Option<&str>, messages: &[ChatMessage]) -> Option<String> {
+        self.session_header.as_ref()?;
+        if let Some(id) = explicit.filter(|id| !id.trim().is_empty()) {
+            return Some(crate::compatible::normalize_session_id(id));
         }
-        request
+        Some(
+            crate::compatible::derive_session_id(messages)
+                .unwrap_or_else(|| self.fallback_session_id.clone()),
+        )
+    }
+
+    fn http_client_for(&self, session_id: Option<&str>) -> Client {
+        if self.user_agent.is_none()
+            && self.session_header.is_none()
+            && self.extra_headers.is_empty()
+        {
+            return self.http_client();
+        }
+        let mut headers = HeaderMap::new();
+        if let Some(user_agent) = self.user_agent.as_deref()
+            && let Ok(value) = HeaderValue::from_str(user_agent)
+        {
+            headers.insert(USER_AGENT, value);
+        }
+        if let Some(header) = self.session_header.as_deref() {
+            let value = session_id.unwrap_or(self.fallback_session_id.as_str());
+            match (
+                reqwest::header::HeaderName::from_bytes(header.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                (Ok(name), Ok(value)) => {
+                    headers.insert(name, value);
+                }
+                _ => {
+                    tracing::warn!(
+                        header,
+                        "Skipping invalid Anthropic session header name or value"
+                    );
+                }
+            }
+        }
+        for (key, value) in &self.extra_headers {
+            match (
+                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                (Ok(name), Ok(value)) => {
+                    headers.insert(name, value);
+                }
+                _ => {
+                    tracing::warn!(header = key, "Skipping invalid extra header name or value");
+                }
+            }
+        }
+        let builder = Client::builder()
+            .timeout(std::time::Duration::from_secs(self.timeout_secs))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .default_headers(headers);
+        let builder =
+            clawseed_config::schema::apply_runtime_proxy_to_builder(builder, "provider.anthropic");
+        builder.build().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Anthropic custom-header client failed; using default client");
+            self.http_client()
+        })
     }
 
     fn reasoning_payload(&self, mut body: serde_json::Value) -> serde_json::Value {
@@ -1176,16 +1253,23 @@ impl Provider for AnthropicProvider {
             stream: None,
         };
 
+        let session_messages = [
+            system_prompt.map(ChatMessage::system),
+            Some(ChatMessage::user(message)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        let session_id = self.session_id_for(None, &session_messages);
         let body = self.merge_extra(self.reasoning_payload(serde_json::to_value(&request)?));
-        let mut request = self
-            .http_client()
+        let request = self
+            .http_client_for(session_id.as_deref())
             .post(format!("{}/v1/messages", self.base_url))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(&body);
 
-        request = self.apply_extra_headers(request);
-        request = self.apply_auth(request, credential);
+        let request = self.apply_auth(request, credential);
 
         let response = request.send().await?;
 
@@ -1300,11 +1384,11 @@ impl Provider for AnthropicProvider {
 
     async fn warmup(&self) -> anyhow::Result<()> {
         if let Some(credential) = self.credential.as_ref() {
+            let session_id = self.session_id_for(None, &[]);
             let mut request = self
-                .http_client()
+                .http_client_for(session_id.as_deref())
                 .post(format!("{}/v1/messages", self.base_url))
                 .header("anthropic-version", "2023-06-01");
-            request = self.apply_extra_headers(request);
             request = self.apply_auth(request, credential);
             // Send a minimal request; the goal is TLS + HTTP/2 setup, not a valid response.
             // Anthropic has no lightweight GET endpoint, so we accept any non-network error.
@@ -1402,10 +1486,10 @@ impl Provider for AnthropicProvider {
 
         let body = self
             .merge_extra(self.reasoning_payload(Self::build_streaming_request(&native_request)));
-        let client = self.http_client();
+        let session_id = self.session_id_for(request.session_id, request.messages);
+        let client = self.http_client_for(session_id.as_deref());
         let url = format!("{}/v1/messages", self.base_url);
         let is_oauth = Self::is_setup_token(&credential);
-        let extra_headers = self.extra_headers.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamEvent>>(64);
 
@@ -1415,9 +1499,6 @@ impl Provider for AnthropicProvider {
                 .header("anthropic-version", "2023-06-01")
                 .header("content-type", "application/json")
                 .json(&body);
-            for (key, value) in &extra_headers {
-                req = req.header(key, value);
-            }
 
             if is_oauth {
                 req = req
@@ -2920,5 +3001,37 @@ mod tests {
             ]
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_and_user_agent_headers_are_sent() {
+        let (base, server) = spawn_capture_server(
+            r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        )
+        .await;
+        let provider = AnthropicProvider::with_base_url(Some("test-key"), Some(&base))
+            .with_user_agent("clawseed/test")
+            .with_session_header("x-opencode-session");
+        let messages = [ChatMessage::user("hi")];
+        provider
+            .chat(
+                ProviderChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_123"),
+                },
+                "claude-sonnet-4-6",
+                None,
+            )
+            .await
+            .unwrap();
+        let (headers, _) = server.await.unwrap();
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains("user-agent: clawseed/test"), "{headers}");
+        assert!(
+            headers.contains("x-opencode-session: ses_conv_123"),
+            "{headers}"
+        );
     }
 }

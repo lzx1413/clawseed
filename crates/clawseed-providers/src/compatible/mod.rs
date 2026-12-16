@@ -612,7 +612,7 @@ impl OpenAiCompatibleProvider {
 }
 
 /// Normalize a conversation id into a header-safe `ses_` value.
-fn normalize_session_id(raw: &str) -> String {
+pub(crate) fn normalize_session_id(raw: &str) -> String {
     let raw = raw.trim();
     let mut out = String::with_capacity(raw.len().min(120) + 4);
     if !raw.starts_with("ses_") {
@@ -631,7 +631,7 @@ fn normalize_session_id(raw: &str) -> String {
 /// Derive a deterministic session id from the stable conversation prefix.
 /// System messages plus the first user message identify a conversation across
 /// turns even when tool calls and results keep growing.
-fn derive_session_id(messages: &[ChatMessage]) -> Option<String> {
+pub(crate) fn derive_session_id(messages: &[ChatMessage]) -> Option<String> {
     fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
             *hash ^= u64::from(*byte);

@@ -14,6 +14,40 @@ pub const CLAWSEED_USER_AGENT: &str = concat!("clawseed/", env!("CARGO_PKG_VERSI
 
 /// Header OpenCode Go requires on every chat request.
 pub const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+/// OpenCode Go's Anthropic Messages base URL (the provider's default preset
+/// points at the OpenAI-compatible endpoint instead).
+pub(crate) const OPENCODE_GO_ANTHROPIC_BASE_URL: &str =
+    "https://opencode.ai/inference/go/anthropic";
+
+/// Resolve the base URL for an explicit `wire_api = "anthropic"` channel and
+/// whether OpenCode Go transport headers must be attached.
+pub(crate) fn resolve_anthropic_endpoint(
+    provider_name: &str,
+    base_url: Option<&str>,
+) -> (Option<String>, bool) {
+    let parsed = base_url.and_then(|raw| reqwest::Url::parse(raw).ok());
+    let is_opencode_host = parsed.as_ref().is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("opencode.ai"))
+    });
+    let is_opencode_go_url = parsed.as_ref().is_some_and(|url| {
+        is_opencode_host && {
+            let path = url.path();
+            path.contains("/inference/go") || path.contains("/zen/go")
+        }
+    });
+    let opencode_go = provider_name == "opencode-go"
+        || base_url.and_then(provider_hint_from_base_url) == Some("opencode-go")
+        || is_opencode_go_url;
+    if !opencode_go {
+        return (base_url.map(str::to_string), false);
+    }
+    let resolved = match base_url {
+        Some(raw) if !is_opencode_host => raw.to_string(),
+        _ => OPENCODE_GO_ANTHROPIC_BASE_URL.to_string(),
+    };
+    (Some(resolved), true)
+}
 
 /// Infer a built-in provider name from a configured base URL.
 ///

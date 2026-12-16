@@ -198,7 +198,10 @@ not part of the default OpenAI SDK behavior:
 The `/responses` fallback is disabled for both OpenCode providers. `opencode`
 (Zen) uses `https://opencode.ai/zen/v1` and only needs the ClawSeed User-Agent.
 Model listing for Go uses `https://opencode.ai/inference/go/v1/models`, not the
-chat base URL plus `/models`.
+chat base URL plus `/models`. With `wire_api = "anthropic"`, ClawSeed resolves
+the Go Anthropic Messages base URL `https://opencode.ai/inference/go/anthropic`
+and sends the same `User-Agent` and `x-opencode-session` headers, even when the
+profile still stores the OpenAI base URL.
 
 Free-tier chat models return 403 to third-party agents; use paid/Go models.
 Traffic is expected to look like a coding agent (stable session, custom user

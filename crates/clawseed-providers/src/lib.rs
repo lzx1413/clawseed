@@ -63,9 +63,18 @@ pub fn create_resilient_provider_with_registry(
             base_url, api_key, options,
         )?)
     } else if explicit_protocol == Some("anthropic") {
-        let url = base_url.map(|url| url.trim_end_matches('/').trim_end_matches("/v1"));
-        let provider =
+        let (resolved_base, opencode_go) =
+            factory::resolve_anthropic_endpoint(provider_name, base_url);
+        let url = resolved_base
+            .as_deref()
+            .map(|url| url.trim_end_matches('/').trim_end_matches("/v1"));
+        let mut provider =
             anthropic::AnthropicProvider::with_base_url(api_key, url).with_runtime_options(options);
+        if opencode_go {
+            provider = provider
+                .with_user_agent(factory::CLAWSEED_USER_AGENT)
+                .with_session_header(factory::OPENCODE_SESSION_HEADER);
+        }
         Box::new(provider)
     } else if explicit_protocol == Some("chat_completions") {
         // Prefer a known factory so provider-specific transport requirements
@@ -235,6 +244,115 @@ mod tests {
             )
             .await
             .unwrap();
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn anthropic_endpoint_maps_opencode_go_to_anthropic_base_url() {
+        let (url, headers) = factory::resolve_anthropic_endpoint(
+            "opencode-go",
+            Some("https://opencode.ai/inference/go/openai/v1"),
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(factory::OPENCODE_GO_ANTHROPIC_BASE_URL)
+        );
+        assert!(headers);
+
+        let (url, headers) = factory::resolve_anthropic_endpoint(
+            "channel-generated",
+            Some("https://opencode.ai/inference/go/openai/v1"),
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(factory::OPENCODE_GO_ANTHROPIC_BASE_URL)
+        );
+        assert!(headers);
+
+        let (url, headers) =
+            factory::resolve_anthropic_endpoint("opencode-go", Some("http://127.0.0.1:9/v1"));
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:9/v1"));
+        assert!(headers);
+
+        let (url, headers) =
+            factory::resolve_anthropic_endpoint("openai", Some("https://api.openai.com/v1"));
+        assert_eq!(url.as_deref(), Some("https://api.openai.com/v1"));
+        assert!(!headers);
+    }
+
+    #[tokio::test]
+    async fn explicit_anthropic_opencode_go_sends_session_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + content_length {
+                        assert!(headers.starts_with("post /v1/messages "), "{headers}");
+                        assert!(
+                            headers.contains("x-opencode-session: ses_conv_001"),
+                            "{headers}"
+                        );
+                        assert!(headers.contains("user-agent: clawseed/"), "{headers}");
+                        assert!(headers.contains("x-api-key: test-key"), "{headers}");
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let options = ProviderRuntimeOptions {
+            wire_api: Some("anthropic".to_string()),
+            ..ProviderRuntimeOptions::default()
+        };
+        let provider = create_resilient_provider_with_options(
+            "opencode-go",
+            Some("test-key"),
+            Some(&format!("http://{addr}/v1")),
+            &clawseed_config::schema::ReliabilityConfig::default(),
+            &options,
+        )
+        .unwrap();
+        let messages = [ChatMessage::user("hello")];
+        let response = provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_001"),
+                },
+                "claude-sonnet-4-6",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("ok"));
         server.await.unwrap();
     }
 }
