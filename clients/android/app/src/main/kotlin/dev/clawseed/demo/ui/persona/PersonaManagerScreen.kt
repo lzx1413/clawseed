@@ -161,7 +161,7 @@ fun PersonaManagerScreen(
             when {
                 uiState.editing != null -> PersonaEditor(
                     draft = uiState.editing!!,
-                    needsSave = uiState.editing?.originalName == null || uiState.editing != uiState.savedDraft,
+                    needsSave = uiState.editing?.needsSaveComparedTo(uiState.savedDraft) ?: false,
                     tools = uiState.tools,
                     skills = uiState.skills,
                     availableModels = uiState.availableModels,

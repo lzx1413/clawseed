@@ -340,6 +340,17 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
 
 }
 
+/**
+ * Only fields edited without immediate auto-save need the bottom Save button.
+ * Choice controls (provider, model picker, vision, reasoning, iterations,
+ * memory, tools, skills, avatar, color) persist on selection through
+ * [PersonaViewModel.applyChoice] and must not leave the button visible.
+ */
+internal fun PersonaDraft.needsSaveComparedTo(saved: PersonaDraft?): Boolean {
+    if (originalName == null || saved == null) return true
+    return name != saved.name || systemPrompt != saved.systemPrompt || model != saved.model
+}
+
 /** The persona's provider override, or the active channel when none is pinned. */
 internal fun PersonaDetail.effectiveProvider(providers: List<ProviderInfo>): ProviderInfo? =
     provider?.trim()?.takeIf { it.isNotEmpty() }?.let { id -> providers.firstOrNull { it.id == id } }

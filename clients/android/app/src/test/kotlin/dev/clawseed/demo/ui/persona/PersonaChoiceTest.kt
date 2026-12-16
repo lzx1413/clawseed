@@ -6,7 +6,9 @@ import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.PersonaDetail
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PersonaChoiceTest {
@@ -106,5 +108,20 @@ class PersonaChoiceTest {
         val unknown = detail.copy(provider = "missing")
         assertEquals("opencode-go", unknown.effectiveProvider(providers)?.id)
         assertEquals("deepseek-v4.1-flash", unknown.effectiveModel(providers))
+    }
+
+    @Test fun autoSavedChoicesDoNotRequireTheSaveButton() {
+        val saved = PersonaDraft(
+            originalName = "worker", name = "worker", systemPrompt = "soul",
+            model = "m1", maxToolIterations = "50", allowedTools = setOf("shell"),
+        )
+        assertFalse(saved.copy(maxToolIterations = "75").needsSaveComparedTo(saved))
+        assertFalse(saved.copy(vision = "enabled", reasoningEffort = "high").needsSaveComparedTo(saved))
+        assertFalse(saved.copy(provider = "p2", allowedTools = setOf("read")).needsSaveComparedTo(saved))
+
+        assertTrue(saved.copy(systemPrompt = "new soul").needsSaveComparedTo(saved))
+        assertTrue(saved.copy(model = "typed-model").needsSaveComparedTo(saved))
+        assertTrue(saved.copy(name = "renamed").needsSaveComparedTo(saved))
+        assertTrue(PersonaDraft(name = "new").needsSaveComparedTo(saved))
     }
 }
