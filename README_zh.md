@@ -49,7 +49,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 动态
 
-- **ClawSeed Android 2.4.3** — media v2 带来内容寻址的媒体存储，统一图片、音频、视频和文档，支持流式上传与 Range 读取。分身现在拥有自动生成的工作区，并掌管工具、技能与插件准入以及单分身工具循环上限；备份新增 Workspaces 分类，Rust runtime 升级至 0.7.3。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.4.4** — 聊天附件对齐 dsh-Go：图片统一缩到最长边 2560 并以 JPEG 质量 88 重编码，支持更多文本与代码格式，附件面板停靠输入框下方。设置新增统一的权限管理页，用户消息渲染 Markdown 与公式，回复操作旁显示耗时，TTS 支持流式回复与 MiMo 分段无缝播放，Rust runtime 升级至 0.7.4。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

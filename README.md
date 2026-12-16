@@ -49,7 +49,7 @@ Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachment
 
 ## News
 
-- **ClawSeed Android 2.4.3** — media v2 brings a content-addressed store for images, audio, video, and documents, with streamed uploads and range reads. Personas now own generated workspaces plus tool, skill, and plugin admission with per-persona tool-loop caps, and backups gain a Workspaces category, on Rust runtime 0.7.3. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.4** — chat attachments now align with dsh-Go: images normalize to a 2560px long side as JPEG quality 88, more text/code formats are accepted, and the attachment panel docks under the composer. Settings gains a centralized Permission management page, user messages render Markdown and formulas, reply durations appear beside actions, and TTS streams replies gaplessly, on Rust runtime 0.7.4. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.4.4 — 2026-12-16
+
+### Android
+
+- Chat attachments now align with dsh-Go: picked images are scaled to a 2560px long side and re-encoded as JPEG quality 88 (HEIC/HEIF decode and convert to JPEG, and PNG screenshots are no longer kept lossless). The file picker accepts all file types and the client opens up to common text, config, and code formats (Markdown, JSON/JSONL, YAML, TOML, INI, TSV, LOG, SQL, RST, and common source files) while still rejecting active markup, legacy DOC, office binaries, archives, and audio/video.
+- Added Settings > Permission management, unifying status, purpose, request actions, and system-settings fallbacks for location, photos and media, notifications, exact alarms, all-files access, installing unknown apps, and Android 16 nearby Wi-Fi/local network. The duplicate Storage access page was removed and the phone-wide storage switch moved into the all-files access card.
+- Removed the automatic location request when opening chat and the automatic notification request when opening scheduled tasks; the get_location tool now points to Permission management, and exact-alarm state refreshes when returning to the scheduled task screen.
+- User messages render Markdown, tables, and LaTeX formulas.
+- Reply duration appears beside message actions, and the session history shows a pulsing indicator for running sessions.
+- The chat attachment panel docks under the composer, the media album has its own label and icon, persona icons lose the white ring, persona avatars match the title glass surface, and chat image cards size from their aspect ratio.
+- TTS replies stream audio while text is generated and play MiMo segments gaplessly.
+- App update downloads resume after interruption and downloaded APK files are versioned in the cache.
+
+### Runtime and tools
+
+- Context compaction is now model-aware and recoverable from interrupted runs, with added agent state/history coverage.
+- Gateway media handling detects text MIME types case-insensitively, recognizes `.markdown`, tolerates a truncated multi-byte UTF-8 character in the detection window, and re-encodes normalized JPEG uploads at quality 88.
+- Bumped the Rust workspace and embedded SDK version to 0.7.4.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,820 workspace tests pass.
+- Android app unit tests and debug build pass; the signed release APK is produced by the Android APK workflow.
+- Emulator smoke tests covered JSON/YAML/PY/TSV/Markdown attachment uploads, HTML rejection, 4000×3000 JPEG and 128×64 PNG normalization to JPEG, permission management status refresh, and the notification request flow.
+
 ## 2.4.3 — 2026-12-13
 
 ### Android

@@ -63,11 +63,11 @@ android {
         }
         minSdk = 26
         targetSdk = 37
-        versionCode = 26
-        versionName = "2.4.3"
+        versionCode = 27
+        versionName = "2.4.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
-        buildConfigField("String", "SDK_VERSION", "\"0.7.3\"")
+        buildConfigField("String", "SDK_VERSION", "\"0.7.4\"")
         buildConfigField("String", "PROOT_RUNTIME_MANIFEST_URL", "\"$prootRuntimeManifestUrl\"")
         buildConfigField("String", "PROOT_RUNTIME_PUBLISHER_KEY_ID", "\"$prootRuntimePublisherKeyId\"")
         buildConfigField("String", "PROOT_RUNTIME_PUBLISHER_KEY", "\"$prootRuntimePublisherKey\"")
