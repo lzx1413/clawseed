@@ -256,6 +256,7 @@ impl Provider for ResponsesProvider {
             tool_calls: Vec::new(),
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: StopReason::EndTurn,
         };
         let mut stream = self.stream_chat(request, model, temperature, StreamOptions::new(true));

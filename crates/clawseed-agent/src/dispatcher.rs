@@ -214,6 +214,7 @@ impl ToolDispatcher for NativeToolDispatcher {
                     text,
                     tool_calls,
                     reasoning_content,
+                    reasoning_blocks,
                 } => {
                     let mut payload = serde_json::json!({
                         "content": text,
@@ -221,6 +222,9 @@ impl ToolDispatcher for NativeToolDispatcher {
                     });
                     if let Some(rc) = reasoning_content {
                         payload["reasoning_content"] = serde_json::json!(rc);
+                    }
+                    if !reasoning_blocks.is_empty() {
+                        payload["reasoning_blocks"] = serde_json::json!(reasoning_blocks);
                     }
                     vec![ChatMessage::assistant(payload.to_string())]
                 }
@@ -258,6 +262,7 @@ mod tests {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         };
         let dispatcher = XmlToolDispatcher;
@@ -276,6 +281,7 @@ mod tests {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
         stop_reason: clawseed_api::provider::StopReason::EndTurn,
         };
         let dispatcher = XmlToolDispatcher;
@@ -296,6 +302,7 @@ mod tests {
             }],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         };
         let dispatcher = NativeToolDispatcher;
@@ -335,5 +342,35 @@ mod tests {
         };
         assert!(rendered.contains("<tool_result"));
         assert!(rendered.contains("shell"));
+    }
+
+    #[test]
+    fn native_dispatcher_serializes_reasoning_blocks_for_replay() {
+        let dispatcher = NativeToolDispatcher;
+        let history = vec![ConversationMessage::AssistantToolCalls {
+            text: Some("checking".into()),
+            tool_calls: vec![clawseed_api::provider::ToolCall {
+                id: "tc1".into(),
+                name: "file_read".into(),
+                arguments: "{}".into(),
+            }],
+            reasoning_content: Some("plan".into()),
+            reasoning_blocks: vec![
+                clawseed_api::provider::ReasoningBlock::Thinking {
+                    thinking: "plan".into(),
+                    signature: "sig-1".into(),
+                },
+                clawseed_api::provider::ReasoningBlock::RedactedThinking {
+                    data: "opaque".into(),
+                },
+            ],
+        }];
+        let messages = dispatcher.to_provider_messages(&history);
+        let payload: serde_json::Value = serde_json::from_str(&messages[0].content).unwrap();
+        assert_eq!(payload["reasoning_content"], "plan");
+        assert_eq!(payload["reasoning_blocks"][0]["type"], "thinking");
+        assert_eq!(payload["reasoning_blocks"][0]["signature"], "sig-1");
+        assert_eq!(payload["reasoning_blocks"][1]["type"], "redacted_thinking");
+        assert_eq!(payload["reasoning_blocks"][1]["data"], "opaque");
     }
 }

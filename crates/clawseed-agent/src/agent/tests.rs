@@ -54,6 +54,7 @@ impl Provider for MockProvider {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             });
         }
@@ -132,6 +133,7 @@ impl Provider for ProfileInferenceProvider {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         })
     }
@@ -252,6 +254,7 @@ async fn turn_without_tools_returns_text() {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         }]),
     });
@@ -322,6 +325,7 @@ fn response(text: &str, stop_reason: clawseed_api::provider::StopReason) -> Chat
         tool_calls: vec![],
         usage: None,
         reasoning_content: None,
+        reasoning_blocks: Vec::new(),
         stop_reason,
     }
 }
@@ -438,6 +442,7 @@ async fn turn_with_native_dispatcher_handles_tool_results_variant() {
                 }],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
             ChatResponse {
@@ -445,6 +450,7 @@ async fn turn_with_native_dispatcher_handles_tool_results_variant() {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
         ]),
@@ -484,6 +490,7 @@ async fn streamed_turn_passes_current_attachments_to_tools() {
                 }],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
             response("done", clawseed_api::provider::StopReason::EndTurn),
@@ -811,6 +818,7 @@ description = "A test skill"
                 }],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
             ChatResponse {
@@ -818,6 +826,7 @@ description = "A test skill"
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
         ]),
@@ -886,6 +895,7 @@ async fn token_compaction_replaces_old_prefix_and_keeps_recent_tail() {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         }]),
     });
@@ -942,6 +952,7 @@ async fn token_compaction_runs_when_fixed_prompt_pushes_request_over_threshold()
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         }]),
     });
@@ -1061,6 +1072,7 @@ async fn oversized_tool_result_is_pruned_only_in_model_history() {
                 }],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::ToolUse,
             },
             ChatResponse {
@@ -1068,6 +1080,7 @@ async fn oversized_tool_result_is_pruned_only_in_model_history() {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
         ]),
@@ -1114,6 +1127,7 @@ async fn compaction_treats_xml_tool_results_as_part_of_the_previous_turn() {
             tool_calls: vec![],
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         }]),
     });
@@ -1171,6 +1185,7 @@ async fn compaction_keeps_current_turn_user_reference_valid() {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
             ChatResponse {
@@ -1178,6 +1193,7 @@ async fn compaction_keeps_current_turn_user_reference_valid() {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             },
         ]),

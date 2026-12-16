@@ -64,15 +64,9 @@ pub fn create_resilient_provider_with_registry(
         )?)
     } else if explicit_protocol == Some("anthropic") {
         let url = base_url.map(|url| url.trim_end_matches('/').trim_end_matches("/v1"));
-        let provider = anthropic::AnthropicProvider::with_base_url(api_key, url)
-            .with_reasoning_effort(options.reasoning_effort.clone());
-        Box::new(
-            provider.with_max_tokens(
-                options
-                    .provider_max_tokens
-                    .unwrap_or(clawseed_api::provider::BASELINE_MAX_TOKENS),
-            ),
-        )
+        let provider =
+            anthropic::AnthropicProvider::with_base_url(api_key, url).with_runtime_options(options);
+        Box::new(provider)
     } else if explicit_protocol == Some("chat_completions") {
         // Prefer a known factory so provider-specific transport requirements
         // (for example OpenCode Go's session and User-Agent headers) survive

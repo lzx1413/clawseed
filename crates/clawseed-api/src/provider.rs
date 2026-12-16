@@ -201,6 +201,15 @@ pub enum StopReason {
     ToolUse,
 }
 
+/// A provider-signed reasoning block that must be replayed verbatim in
+/// follow-up requests (for example Anthropic extended thinking with tools).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReasoningBlock {
+    Thinking { thinking: String, signature: String },
+    RedactedThinking { data: String },
+}
+
 /// An LLM response that may contain text, tool calls, or both.
 #[derive(Debug, Clone)]
 pub struct ChatResponse {
@@ -208,6 +217,8 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<TokenUsage>,
     pub reasoning_content: Option<String>,
+    /// Signed reasoning blocks to replay in the next history request.
+    pub reasoning_blocks: Vec<ReasoningBlock>,
     pub stop_reason: StopReason,
 }
 
@@ -258,6 +269,8 @@ pub enum ConversationMessage {
         text: Option<String>,
         tool_calls: Vec<ToolCall>,
         reasoning_content: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reasoning_blocks: Vec<ReasoningBlock>,
     },
     ToolResults(Vec<ToolResultMessage>),
 }
@@ -337,6 +350,8 @@ pub enum StreamEvent {
     /// The provider began generating tool arguments (before the completed ToolCall).
     OutputStarted,
     TextDelta(StreamChunk),
+    /// Complete signed reasoning block (emitted when the provider finishes it).
+    ReasoningBlock(ReasoningBlock),
     ToolCall(ToolCall),
     PreExecutedToolCall {
         name: String,
@@ -581,6 +596,7 @@ pub trait Provider: Send + Sync {
                 tool_calls: Vec::new(),
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: StopReason::EndTurn,
             });
         }
@@ -592,6 +608,7 @@ pub trait Provider: Send + Sync {
             tool_calls: Vec::new(),
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: StopReason::EndTurn,
         })
     }
@@ -631,6 +648,7 @@ pub trait Provider: Send + Sync {
             tool_calls: Vec::new(),
             usage: None,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: StopReason::EndTurn,
         })
     }

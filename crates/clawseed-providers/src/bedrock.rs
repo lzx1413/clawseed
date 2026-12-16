@@ -1019,6 +1019,7 @@ impl BedrockProvider {
             tool_calls,
             usage,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason,
         }
     }

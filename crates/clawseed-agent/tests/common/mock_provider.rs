@@ -50,6 +50,7 @@ impl Provider for MockProvider {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             });
         }
@@ -106,6 +107,7 @@ impl Provider for RecordingProvider {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             });
         }

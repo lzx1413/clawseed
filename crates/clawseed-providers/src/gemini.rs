@@ -1370,6 +1370,7 @@ impl Provider for GeminiProvider {
             tool_calls: Vec::new(),
             usage,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason,
         })
     }

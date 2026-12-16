@@ -102,6 +102,7 @@ impl OpenAiCompatibleProvider {
                     tool_calls: vec![],
                     usage: None,
                     reasoning_content: None,
+                    reasoning_blocks: Vec::new(),
                     stop_reason: clawseed_api::provider::StopReason::EndTurn,
                 });
             }
@@ -231,6 +232,7 @@ impl OpenAiCompatibleProvider {
             tool_calls: vec![],
             usage,
             reasoning_content: None,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         })
     }
@@ -501,6 +503,7 @@ impl OpenAiCompatibleProvider {
             tool_calls,
             usage: None,
             reasoning_content,
+            reasoning_blocks: Vec::new(),
             stop_reason: match finish_reason.as_deref() {
                 Some("length") => clawseed_api::provider::StopReason::MaxTokens,
                 Some("tool_calls") => clawseed_api::provider::StopReason::ToolUse,
@@ -879,6 +882,7 @@ impl Provider for OpenAiCompatibleProvider {
                     tool_calls: vec![],
                     usage: None,
                     reasoning_content: None,
+                    reasoning_blocks: Vec::new(),
                     stop_reason: clawseed_api::provider::StopReason::EndTurn,
                 });
             }
@@ -925,6 +929,7 @@ impl Provider for OpenAiCompatibleProvider {
             tool_calls,
             usage,
             reasoning_content,
+            reasoning_blocks: Vec::new(),
             stop_reason: clawseed_api::provider::StopReason::EndTurn,
         })
     }

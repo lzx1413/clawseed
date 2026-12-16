@@ -111,11 +111,8 @@ impl ProviderFactory for AnthropicFactory {
         base_url: Option<&str>,
         options: &crate::options::ProviderRuntimeOptions,
     ) -> anyhow::Result<Box<dyn clawseed_api::provider::Provider>> {
-        let mut provider = crate::anthropic::AnthropicProvider::with_base_url(api_key, base_url)
-            .with_reasoning_effort(options.reasoning_effort.clone());
-        if let Some(max_tokens) = options.provider_max_tokens {
-            provider = provider.with_max_tokens(max_tokens);
-        }
+        let provider = crate::anthropic::AnthropicProvider::with_base_url(api_key, base_url)
+            .with_runtime_options(options);
         Ok(Box::new(provider))
     }
 }
@@ -144,11 +141,8 @@ impl ProviderFactory for DeepSeekAnthropicFactory {
         options: &crate::options::ProviderRuntimeOptions,
     ) -> anyhow::Result<Box<dyn clawseed_api::provider::Provider>> {
         let url = base_url.unwrap_or(DEEPSEEK_ANTHROPIC_BASE_URL);
-        let mut provider = crate::anthropic::AnthropicProvider::with_base_url(api_key, Some(url))
-            .with_reasoning_effort(options.reasoning_effort.clone());
-        if let Some(max_tokens) = options.provider_max_tokens {
-            provider = provider.with_max_tokens(max_tokens);
-        }
+        let provider = crate::anthropic::AnthropicProvider::with_base_url(api_key, Some(url))
+            .with_runtime_options(options);
         Ok(Box::new(provider))
     }
 }

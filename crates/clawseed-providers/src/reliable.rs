@@ -2213,6 +2213,7 @@ mod tests {
                 tool_calls: self.tool_calls.clone(),
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             })
         }
@@ -2419,6 +2420,7 @@ mod tests {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             })
         }

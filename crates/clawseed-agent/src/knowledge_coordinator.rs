@@ -449,6 +449,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: StopReason::EndTurn,
             })
         }
@@ -591,6 +592,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: StopReason::EndTurn,
             })
         }
@@ -649,6 +651,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: StopReason::MaxTokens,
             })
         }

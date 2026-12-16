@@ -321,6 +321,7 @@ impl Agent {
                 text: response.text.clone(),
                 tool_calls: response.tool_calls.clone(),
                 reasoning_content: response.reasoning_content.clone(),
+                reasoning_blocks: response.reasoning_blocks.clone(),
             });
 
             let _results = self.process_tool_calls(&calls).await;
@@ -491,6 +492,8 @@ impl Agent {
             let mut proxy_calls = std::collections::VecDeque::new();
             let mut streamed_text = String::new();
             let mut streamed_reasoning = String::new();
+            let mut streamed_reasoning_blocks: Vec<clawseed_api::provider::ReasoningBlock> =
+                Vec::new();
             let mut streamed_tool_calls: Vec<clawseed_api::provider::ToolCall> = Vec::new();
             let mut streamed_stop_reason = clawseed_api::provider::StopReason::EndTurn;
             let mut got_stream = false;
@@ -540,6 +543,9 @@ impl Agent {
                                 let _ =
                                     event_tx.send(TurnEvent::Chunk { delta: chunk.delta }).await;
                             }
+                        }
+                        clawseed_api::provider::StreamEvent::ReasoningBlock(block) => {
+                            streamed_reasoning_blocks.push(block);
                         }
                         clawseed_api::provider::StreamEvent::ToolCall(tc) => {
                             got_stream = true;
@@ -605,6 +611,7 @@ impl Agent {
                     } else {
                         Some(streamed_reasoning)
                     },
+                    reasoning_blocks: streamed_reasoning_blocks,
                     stop_reason: streamed_stop_reason,
                 }
             } else {
@@ -700,6 +707,7 @@ impl Agent {
                 text: response.text.clone(),
                 tool_calls: response.tool_calls.clone(),
                 reasoning_content: response.reasoning_content.clone(),
+                reasoning_blocks: response.reasoning_blocks.clone(),
             });
 
             for call in &calls {

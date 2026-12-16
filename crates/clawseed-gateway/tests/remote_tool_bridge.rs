@@ -62,6 +62,7 @@ impl Provider for MockProvider {
                 tool_calls: vec![],
                 usage: None,
                 reasoning_content: None,
+                reasoning_blocks: Vec::new(),
                 stop_reason: clawseed_api::provider::StopReason::EndTurn,
             });
         }
@@ -75,6 +76,7 @@ fn text_response(text: &str) -> ChatResponse {
         tool_calls: vec![],
         usage: None,
         reasoning_content: None,
+        reasoning_blocks: Vec::new(),
         stop_reason: clawseed_api::provider::StopReason::EndTurn,
     }
 }
@@ -85,6 +87,7 @@ fn tool_response(calls: Vec<ToolCall>) -> ChatResponse {
         tool_calls: calls,
         usage: None,
         reasoning_content: None,
+        reasoning_blocks: Vec::new(),
         stop_reason: clawseed_api::provider::StopReason::EndTurn,
     }
 }

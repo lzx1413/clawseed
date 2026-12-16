@@ -15,6 +15,8 @@
 | AWS Bedrock | `bedrock.rs` | yes | ExplicitAnthropic |
 | DeepSeek (Anthropic API) | `factory.rs` → `anthropic.rs` | yes | ExplicitAnthropic |
 
+Anthropic 支持结构化图片附件（`ImageAttachment`）转 base64 图片块，应用渠道运行时配置（`extra_headers`、`timeout_secs`、`provider_extra`、`max_tokens`、`vision` 覆盖），并通过 `ReasoningBlock` 在多轮工具调用中回传带签名的 `thinking`/`redacted_thinking` 块。非流式响应也会将思考文本写入 `reasoning_content`。
+
 ### OpenAI 兼容协议
 
 | 提供商 | 文件 | 认证方式 | 缓存策略 |

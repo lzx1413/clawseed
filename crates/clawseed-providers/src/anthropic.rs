@@ -1,7 +1,7 @@
 use crate::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse,
-    Provider, ProviderCapabilities, StreamChunk, StreamError, StreamEvent, StreamOptions,
-    StreamResult, TokenUsage, ToolCall as ProviderToolCall,
+    Provider, ProviderCapabilities, ReasoningBlock, StreamChunk, StreamError, StreamEvent,
+    StreamOptions, StreamResult, TokenUsage, ToolCall as ProviderToolCall,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -9,17 +9,23 @@ use clawseed_api::tool::ToolSpec;
 use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Anthropic's API documentation lists 1.0 as the default sampling temperature.
 const TEMPERATURE_DEFAULT: f64 = 1.0;
 /// Anthropic's public API endpoint. Overrideable via `providers.models.<name>.base-url`.
 const BASE_URL: &str = "https://api.anthropic.com";
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 pub struct AnthropicProvider {
     reasoning_effort: Option<String>,
     credential: Option<String>,
     base_url: String,
     max_tokens: u32,
+    timeout_secs: u64,
+    extra_headers: HashMap<String, String>,
+    provider_extra: Option<serde_json::Value>,
+    vision_override: Option<(String, bool)>,
 }
 
 #[cfg(test)]
@@ -111,6 +117,10 @@ enum NativeContentOut {
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<CacheControl>,
     },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String, signature: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -201,6 +211,12 @@ struct NativeContentIn {
     name: Option<String>,
     #[serde(default)]
     input: Option<serde_json::Value>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
+    #[serde(default)]
+    data: Option<String>,
 }
 
 pub(crate) fn thinking_fields(model: &str, effort: &str, max_tokens: u32) -> serde_json::Value {
@@ -245,10 +261,14 @@ impl AnthropicProvider {
             )
         })?;
 
-        let (system_prompt, mut messages) = Self::convert_messages(request.messages);
+        let prepared = crate::multimodal::prepare_image_attachments(
+            request.messages,
+            self.supports_image_attachments(model),
+        )?;
+        let (system_prompt, mut messages) = Self::convert_messages(&prepared);
 
         // Auto-cache last message if conversation is long
-        if Self::should_cache_conversation(request.messages) {
+        if Self::should_cache_conversation(&prepared) {
             Self::apply_cache_to_last_message(&mut messages);
         }
 
@@ -283,7 +303,8 @@ impl AnthropicProvider {
             stream: None,
         };
 
-        let native_request = self.reasoning_payload(serde_json::to_value(native_request)?);
+        let native_request =
+            self.merge_extra(self.reasoning_payload(serde_json::to_value(native_request)?));
         if let Some(limits) = limits {
             anyhow::ensure!(
                 serde_json::to_vec(&native_request)?.len() <= limits.request_bytes,
@@ -296,6 +317,7 @@ impl AnthropicProvider {
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(&native_request);
+        let req = self.apply_extra_headers(req);
 
         let response = self.apply_auth(req, credential).send().await?;
         if !response.status().is_success() {
@@ -324,12 +346,61 @@ impl AnthropicProvider {
                 .map(ToString::to_string),
             base_url,
             max_tokens: clawseed_api::provider::BASELINE_MAX_TOKENS,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            extra_headers: HashMap::new(),
+            provider_extra: None,
+            vision_override: None,
         }
+    }
+
+    /// Apply shared runtime transport and request options from configuration.
+    pub fn with_runtime_options(mut self, options: &crate::ProviderRuntimeOptions) -> Self {
+        use clawseed_config::schema::VisionMode;
+        if let Some(timeout_secs) = options.provider_timeout_secs {
+            self.timeout_secs = timeout_secs;
+        }
+        self.extra_headers = options.extra_headers.clone();
+        self.provider_extra = options.provider_extra.clone();
+        self.reasoning_effort = options.reasoning_effort.clone();
+        if let Some(max_tokens) = options.provider_max_tokens {
+            self.max_tokens = max_tokens;
+        }
+        self.vision_override =
+            options
+                .vision_model
+                .as_ref()
+                .and_then(|model| match options.vision {
+                    VisionMode::Auto => None,
+                    VisionMode::Enabled => Some((model.clone(), true)),
+                    VisionMode::Disabled => Some((model.clone(), false)),
+                });
+        self
     }
 
     pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
         self.reasoning_effort = effort;
         self
+    }
+
+    fn merge_extra(&self, mut body: serde_json::Value) -> serde_json::Value {
+        if let (Some(obj), Some(extra)) = (
+            body.as_object_mut(),
+            self.provider_extra
+                .as_ref()
+                .and_then(serde_json::Value::as_object),
+        ) {
+            for (key, value) in extra {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
+        body
+    }
+
+    fn apply_extra_headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        for (key, value) in &self.extra_headers {
+            request = request.header(key, value);
+        }
+        request
     }
 
     fn reasoning_payload(&self, mut body: serde_json::Value) -> serde_json::Value {
@@ -426,7 +497,10 @@ impl AnthropicProvider {
                 | NativeContentOut::ToolResult { cache_control, .. } => {
                     *cache_control = Some(CacheControl::ephemeral());
                 }
-                NativeContentOut::ToolUse { .. } | NativeContentOut::Image { .. } => {}
+                NativeContentOut::ToolUse { .. }
+                | NativeContentOut::Image { .. }
+                | NativeContentOut::Thinking { .. }
+                | NativeContentOut::RedactedThinking { .. } => {}
             }
         }
     }
@@ -461,6 +535,25 @@ impl AnthropicProvider {
             .and_then(|v| serde_json::from_value::<Vec<ProviderToolCall>>(v.clone()).ok())?;
 
         let mut blocks = Vec::new();
+        if let Some(raw_blocks) = value.get("reasoning_blocks")
+            && let Ok(reasoning_blocks) =
+                serde_json::from_value::<Vec<ReasoningBlock>>(raw_blocks.clone())
+        {
+            for block in reasoning_blocks {
+                match block {
+                    ReasoningBlock::Thinking {
+                        thinking,
+                        signature,
+                    } => blocks.push(NativeContentOut::Thinking {
+                        thinking,
+                        signature,
+                    }),
+                    ReasoningBlock::RedactedThinking { data } => {
+                        blocks.push(NativeContentOut::RedactedThinking { data });
+                    }
+                }
+            }
+        }
         if let Some(text) = value
             .get("content")
             .and_then(serde_json::Value::as_str)
@@ -691,6 +784,8 @@ impl AnthropicProvider {
         stop_reason: Option<String>,
     ) -> ProviderChatResponse {
         let mut text_parts = Vec::new();
+        let mut reasoning_parts = Vec::new();
+        let mut reasoning_blocks = Vec::new();
         let mut tool_calls = Vec::new();
 
         let usage = response.usage.map(AnthropicUsage::into_token_usage);
@@ -702,6 +797,24 @@ impl AnthropicProvider {
                         && !text.is_empty()
                     {
                         text_parts.push(text);
+                    }
+                }
+                "thinking" => {
+                    let thinking = block.thinking.unwrap_or_default();
+                    let signature = block.signature.unwrap_or_default();
+                    if !thinking.trim().is_empty() {
+                        reasoning_parts.push(thinking.clone());
+                    }
+                    if !thinking.is_empty() || !signature.is_empty() {
+                        reasoning_blocks.push(ReasoningBlock::Thinking {
+                            thinking,
+                            signature,
+                        });
+                    }
+                }
+                "redacted_thinking" => {
+                    if let Some(data) = block.data {
+                        reasoning_blocks.push(ReasoningBlock::RedactedThinking { data });
                     }
                 }
                 "tool_use" => {
@@ -730,7 +843,12 @@ impl AnthropicProvider {
             },
             tool_calls,
             usage,
-            reasoning_content: None,
+            reasoning_content: if reasoning_parts.is_empty() {
+                None
+            } else {
+                Some(reasoning_parts.join("\n"))
+            },
+            reasoning_blocks,
             stop_reason: match stop_reason.as_deref() {
                 Some("max_tokens") => clawseed_api::provider::StopReason::MaxTokens,
                 Some("tool_use") => clawseed_api::provider::StopReason::ToolUse,
@@ -742,7 +860,7 @@ impl AnthropicProvider {
     fn http_client(&self) -> Client {
         clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
             "provider.anthropic",
-            120,
+            self.timeout_secs,
             10,
         )
     }
@@ -773,6 +891,9 @@ impl AnthropicProvider {
         let mut tool_id: Option<String> = None;
         let mut tool_name: Option<String> = None;
         let mut tool_input_json = String::new();
+        let mut thinking_text = String::new();
+        let mut thinking_signature = String::new();
+        let mut active_thinking = false;
         let mut last_stop_reason = clawseed_api::provider::StopReason::EndTurn;
 
         while let Ok(Some(line)) = lines.next_line().await {
@@ -847,6 +968,20 @@ impl AnthropicProvider {
                                 .and_then(|v| v.as_str())
                                 .map(ToString::to_string);
                             tool_input_json.clear();
+                        } else if block_type == "thinking" {
+                            active_thinking = true;
+                            thinking_text.clear();
+                            thinking_signature.clear();
+                        } else if block_type == "redacted_thinking"
+                            && let Some(data) = block.get("data").and_then(|v| v.as_str())
+                        {
+                            let _ = tx
+                                .send(Ok(StreamEvent::ReasoningBlock(
+                                    ReasoningBlock::RedactedThinking {
+                                        data: data.to_string(),
+                                    },
+                                )))
+                                .await;
                         }
                     }
                 }
@@ -872,11 +1007,19 @@ impl AnthropicProvider {
                             }
                             "thinking_delta" => {
                                 if let Some(text) = delta.get("thinking").and_then(|v| v.as_str()) {
+                                    thinking_text.push_str(text);
                                     let _ = tx
                                         .send(Ok(StreamEvent::TextDelta(StreamChunk::reasoning(
                                             text.to_owned(),
                                         ))))
                                         .await;
+                                }
+                            }
+                            "signature_delta" => {
+                                if let Some(signature) =
+                                    delta.get("signature").and_then(|v| v.as_str())
+                                {
+                                    thinking_signature.push_str(signature);
                                 }
                             }
                             "input_json_delta" => {
@@ -891,6 +1034,19 @@ impl AnthropicProvider {
                     }
                 }
                 "content_block_stop" => {
+                    if active_thinking {
+                        active_thinking = false;
+                        let thinking = std::mem::take(&mut thinking_text);
+                        let signature = std::mem::take(&mut thinking_signature);
+                        if !signature.is_empty() {
+                            let _ = tx
+                                .send(Ok(StreamEvent::ReasoningBlock(ReasoningBlock::Thinking {
+                                    thinking,
+                                    signature,
+                                })))
+                                .await;
+                        }
+                    }
                     if let Some(id) = tool_id.take() {
                         let name = tool_name.take().unwrap_or_default();
                         let input = std::mem::take(&mut tool_input_json);
@@ -1020,13 +1176,15 @@ impl Provider for AnthropicProvider {
             stream: None,
         };
 
+        let body = self.merge_extra(self.reasoning_payload(serde_json::to_value(&request)?));
         let mut request = self
             .http_client()
             .post(format!("{}/v1/messages", self.base_url))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
-            .json(&self.reasoning_payload(serde_json::to_value(&request)?));
+            .json(&body);
 
+        request = self.apply_extra_headers(request);
         request = self.apply_auth(request, credential);
 
         let response = request.send().await?;
@@ -1072,6 +1230,23 @@ impl Provider for AnthropicProvider {
 
     fn supports_native_tools(&self) -> bool {
         true
+    }
+
+    fn image_attachment_support(&self, model: &str) -> Option<bool> {
+        if let Some((configured_model, enabled)) = &self.vision_override
+            && configured_model == model
+        {
+            return Some(*enabled);
+        }
+        if model.to_ascii_lowercase().contains("claude") {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn supports_image_attachments(&self, model: &str) -> bool {
+        self.image_attachment_support(model).unwrap_or(false)
     }
 
     async fn chat_with_tools(
@@ -1129,6 +1304,7 @@ impl Provider for AnthropicProvider {
                 .http_client()
                 .post(format!("{}/v1/messages", self.base_url))
                 .header("anthropic-version", "2023-06-01");
+            request = self.apply_extra_headers(request);
             request = self.apply_auth(request, credential);
             // Send a minimal request; the goal is TLS + HTTP/2 setup, not a valid response.
             // Anthropic has no lightweight GET endpoint, so we accept any non-network error.
@@ -1180,8 +1356,18 @@ impl Provider for AnthropicProvider {
             }
         };
 
-        let (system_prompt, mut messages) = Self::convert_messages(request.messages);
-        if Self::should_cache_conversation(request.messages) {
+        let prepared = match crate::multimodal::prepare_image_attachments(
+            request.messages,
+            self.supports_image_attachments(model),
+        ) {
+            Ok(messages) => messages,
+            Err(error) => {
+                return stream::once(async move { Err(StreamError::Provider(error.to_string())) })
+                    .boxed();
+            }
+        };
+        let (system_prompt, mut messages) = Self::convert_messages(&prepared);
+        if Self::should_cache_conversation(&prepared) {
             Self::apply_cache_to_last_message(&mut messages);
         }
 
@@ -1214,10 +1400,12 @@ impl Provider for AnthropicProvider {
             stream: Some(true),
         };
 
-        let body = self.reasoning_payload(Self::build_streaming_request(&native_request));
+        let body = self
+            .merge_extra(self.reasoning_payload(Self::build_streaming_request(&native_request)));
         let client = self.http_client();
         let url = format!("{}/v1/messages", self.base_url);
         let is_oauth = Self::is_setup_token(&credential);
+        let extra_headers = self.extra_headers.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamEvent>>(64);
 
@@ -1227,6 +1415,9 @@ impl Provider for AnthropicProvider {
                 .header("anthropic-version", "2023-06-01")
                 .header("content-type", "application/json")
                 .json(&body);
+            for (key, value) in &extra_headers {
+                req = req.header(key, value);
+            }
 
             if is_oauth {
                 req = req
@@ -2447,5 +2638,287 @@ mod tests {
                 window[0].role
             );
         }
+    }
+
+    async fn spawn_capture_server(
+        response_json: &'static str,
+    ) -> (String, tokio::task::JoinHandle<(String, serde_json::Value)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let (head_end, content_len) = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                    let len = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap_or("0")
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap();
+                    if raw.len() >= end + 4 + len {
+                        break (end, len);
+                    }
+                }
+            };
+            let headers = String::from_utf8_lossy(&raw[..head_end]).to_string();
+            let body: serde_json::Value =
+                serde_json::from_slice(&raw[head_end + 4..head_end + 4 + content_len]).unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response_json.len(),
+                        response_json
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            (headers, body)
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn structured_image_attachments_are_sent_as_image_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        std::fs::write(&path, b"test-image").unwrap();
+        let (base, server) = spawn_capture_server(
+            r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        )
+        .await;
+        let provider = AnthropicProvider::with_base_url(Some("test-key"), Some(&base));
+        assert_eq!(
+            provider.image_attachment_support("claude-sonnet-4-6"),
+            Some(true)
+        );
+        assert!(provider.supports_image_attachments("claude-sonnet-4-6"));
+        assert!(!provider.supports_image_attachments("custom-text-model"));
+
+        let mut message = ChatMessage::user("describe");
+        message
+            .attachments
+            .push(clawseed_api::provider::ImageAttachment {
+                id: "att_1".into(),
+                mime_type: "image/png".into(),
+                size_bytes: 10,
+                width: 1,
+                height: 1,
+                resolved_path: Some(path),
+            });
+        let messages = [message];
+        let response = provider
+            .chat(
+                ProviderChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: None,
+                },
+                "claude-sonnet-4-6",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("ok"));
+
+        let (_, body) = server.await.unwrap();
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["type"], "base64");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[0]["source"]["data"], "dGVzdC1pbWFnZQ==");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "describe");
+    }
+
+    #[tokio::test]
+    async fn runtime_options_apply_headers_provider_extra_and_limits() {
+        let (base, server) = spawn_capture_server(
+            r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        )
+        .await;
+        let provider = AnthropicProvider::with_base_url(Some("test-key"), Some(&base))
+            .with_runtime_options(&crate::ProviderRuntimeOptions {
+                extra_headers: HashMap::from([("x-test-header".to_string(), "yes".to_string())]),
+                provider_extra: Some(serde_json::json!({"metadata": {"trace": "t1"}})),
+                provider_timeout_secs: Some(45),
+                provider_max_tokens: Some(4096),
+                vision: clawseed_config::schema::VisionMode::Disabled,
+                vision_model: Some("claude-sonnet-4-6".to_string()),
+                ..Default::default()
+            });
+        assert_eq!(provider.timeout_secs, 45);
+        assert_eq!(
+            provider.image_attachment_support("claude-sonnet-4-6"),
+            Some(false)
+        );
+
+        let messages = [ChatMessage::user("hi")];
+        provider
+            .chat(
+                ProviderChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: None,
+                },
+                "claude-sonnet-4-6",
+                Some(0.2),
+            )
+            .await
+            .unwrap();
+
+        let (headers, body) = server.await.unwrap();
+        assert!(
+            headers.to_ascii_lowercase().contains("x-test-header: yes"),
+            "missing extra header in {headers}"
+        );
+        assert_eq!(body["metadata"]["trace"], "t1");
+        assert_eq!(body["max_tokens"], 4096);
+    }
+
+    #[test]
+    fn native_response_parses_signed_thinking_blocks() {
+        let json = r#"{
+            "content": [
+                {"type": "thinking", "thinking": "plan", "signature": "sig-1"},
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "text", "text": "Answer"}
+            ]
+        }"#;
+        let response: NativeChatResponse = serde_json::from_str(json).unwrap();
+        let result = AnthropicProvider::parse_native_response(response, None);
+        assert_eq!(result.reasoning_content.as_deref(), Some("plan"));
+        assert_eq!(
+            result.reasoning_blocks,
+            vec![
+                ReasoningBlock::Thinking {
+                    thinking: "plan".to_string(),
+                    signature: "sig-1".to_string(),
+                },
+                ReasoningBlock::RedactedThinking {
+                    data: "opaque".to_string(),
+                },
+            ]
+        );
+        assert_eq!(result.text.as_deref(), Some("Answer"));
+    }
+
+    #[test]
+    fn assistant_tool_history_replays_signed_thinking_blocks() {
+        let assistant = ChatMessage::assistant(
+            serde_json::json!({
+                "content": "checking",
+                "tool_calls": [
+                    {"id": "call_1", "name": "lookup", "arguments": "{}"}
+                ],
+                "reasoning_content": "fallback text without signature",
+                "reasoning_blocks": [
+                    {"type": "thinking", "thinking": "plan", "signature": "sig-1"},
+                    {"type": "redacted_thinking", "data": "opaque"}
+                ]
+            })
+            .to_string(),
+        );
+        let messages = [
+            ChatMessage::user("go"),
+            assistant,
+            ChatMessage::tool(r#"{"tool_call_id":"call_1","content":"done"}"#),
+        ];
+        let (_, native) = AnthropicProvider::convert_messages(&messages);
+        let assistant = &native[1];
+        assert_eq!(assistant.role, "assistant");
+        assert_eq!(assistant.content.len(), 4);
+        let thinking = serde_json::to_value(&assistant.content[0]).unwrap();
+        assert_eq!(thinking["type"], "thinking");
+        assert_eq!(thinking["thinking"], "plan");
+        assert_eq!(thinking["signature"], "sig-1");
+        let redacted = serde_json::to_value(&assistant.content[1]).unwrap();
+        assert_eq!(redacted["type"], "redacted_thinking");
+        assert_eq!(redacted["data"], "opaque");
+        let text = serde_json::to_value(&assistant.content[2]).unwrap();
+        assert_eq!(text["type"], "text");
+        assert_eq!(text["text"], "checking");
+        let tool_use = serde_json::to_value(&assistant.content[3]).unwrap();
+        assert_eq!(tool_use["type"], "tool_use");
+        assert_eq!(tool_use["id"], "call_1");
+    }
+
+    #[tokio::test]
+    async fn streaming_emits_signed_thinking_and_redacted_blocks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-1\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        AnthropicProvider::parse_anthropic_sse(response, &tx).await;
+        drop(tx);
+        let mut blocks = Vec::new();
+        let mut reasoning = String::new();
+        while let Some(event) = rx.recv().await {
+            match event.unwrap() {
+                StreamEvent::ReasoningBlock(block) => blocks.push(block),
+                StreamEvent::TextDelta(chunk) => {
+                    reasoning.push_str(&chunk.reasoning.unwrap_or_default())
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(reasoning, "plan");
+        assert_eq!(
+            blocks,
+            vec![
+                ReasoningBlock::Thinking {
+                    thinking: "plan".to_string(),
+                    signature: "sig-1".to_string(),
+                },
+                ReasoningBlock::RedactedThinking {
+                    data: "opaque".to_string(),
+                },
+            ]
+        );
+        server.await.unwrap();
     }
 }

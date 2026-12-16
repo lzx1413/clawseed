@@ -15,6 +15,13 @@
 | AWS Bedrock | `bedrock.rs` | yes | ExplicitAnthropic |
 | DeepSeek (Anthropic API) | `factory.rs` → `anthropic.rs` | yes | ExplicitAnthropic |
 
+Anthropic supports structured image attachments (`ImageAttachment`) as base64
+image blocks, applies channel runtime options (`extra_headers`, `timeout_secs`,
+`provider_extra`, `max_tokens`, `vision` override), and replays signed
+`thinking`/`redacted_thinking` blocks across multi-turn tool calls through
+`ReasoningBlock`. Non-streaming responses also report thinking text as
+`reasoning_content`.
+
 ### OpenAI-Compatible Protocol
 
 | Provider | File | Auth Style | Cache Strategy |
