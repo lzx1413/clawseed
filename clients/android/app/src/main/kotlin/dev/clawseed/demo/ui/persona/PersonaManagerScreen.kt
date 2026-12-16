@@ -17,6 +17,7 @@ import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
 import dev.clawseed.demo.ui.components.ModelReasoningSelector
 import dev.clawseed.demo.ui.components.displayedEffort
+import dev.clawseed.demo.ui.components.normalizeReasoningEffort
 import dev.clawseed.demo.ui.components.effortLabel
 import dev.clawseed.sdk.core.model.ProviderInfo
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
@@ -378,7 +379,7 @@ private fun PersonaDetailView(
     val providerLabel = detail.effectiveProviderLabel(providers)
     val effort = effectiveEffort(detail.reasoningEffort.takeUnless { detail.usesProviderDefaults },
         detail.thinkingEnabled.takeUnless { detail.usesProviderDefaults }, profile)
-    val effortText = effortLabel(displayedEffort(model, effort))
+    val effortText = effortLabel(displayedEffort(model, effort, profile?.wireApi))
     val vision = detail.vision.takeUnless { detail.usesProviderDefaults } ?: inheritedVision(profile, model)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -790,16 +791,44 @@ private fun PersonaEditor(
         }
         item {
             PersonaSection(title = stringResource(R.string.persona_llm_section)) {
+                val profile = availableProviders.firstOrNull { it.id == draft.provider }
                 ProviderModelSelector(
                     providerId = draft.provider, modelName = draft.model,
                     availableProviders = availableProviders, availableModels = availableModels,
                     isFetchingModels = isFetchingModels, onFetchModels = onFetchModels,
-                    onProvider = { provider -> onChoice { it.copy(provider = provider.id,
-                        model = provider.model ?: provider.models.firstOrNull().orEmpty()) } },
-                    onModelEdit = { onDraftChange(draft.copy(model = it)) },
-                    onModelSelect = { model -> onChoice { it.copy(model = model) } },
+                    onProvider = { provider ->
+                        val nextModel = provider.model ?: provider.models.firstOrNull().orEmpty()
+                        onChoice {
+                            it.copy(
+                                provider = provider.id,
+                                model = nextModel,
+                                reasoningEffort = it.reasoningEffort?.let { value ->
+                                    normalizeReasoningEffort(nextModel, value, provider.wireApi)
+                                },
+                            )
+                        }
+                    },
+                    onModelEdit = { model ->
+                        onDraftChange(
+                            draft.copy(
+                                model = model,
+                                reasoningEffort = draft.reasoningEffort?.let { value ->
+                                    normalizeReasoningEffort(model, value, profile?.wireApi)
+                                },
+                            ),
+                        )
+                    },
+                    onModelSelect = { model ->
+                        onChoice {
+                            it.copy(
+                                model = model,
+                                reasoningEffort = it.reasoningEffort?.let { value ->
+                                    normalizeReasoningEffort(model, value, profile?.wireApi)
+                                },
+                            )
+                        }
+                    },
                 )
-                val profile = availableProviders.firstOrNull { it.id == draft.provider }
                 dev.clawseed.demo.ui.components.VisionModeSelector(
                     value = draft.vision ?: inheritedVision(profile, draft.model),
                     onChange = { value -> onChoice { it.copy(vision = value) } },
@@ -809,11 +838,14 @@ private fun PersonaEditor(
                         Text(stringResource(R.string.persona_reset_model_setting))
                     }
                 }
-                ModelReasoningSelector(
-                    model = draft.model,
-                    value = effectiveEffort(draft.reasoningEffort, draft.thinkingEnabled, profile),
-                    onChange = { value -> onChoice { it.copy(reasoningEffort = value, thinkingEnabled = null) } },
-                )
+                if (profile?.reasoningLevels?.isEmpty() != true) {
+                    ModelReasoningSelector(
+                        model = draft.model,
+                        value = effectiveEffort(draft.reasoningEffort, draft.thinkingEnabled, profile),
+                        onChange = { value -> onChoice { it.copy(reasoningEffort = value, thinkingEnabled = null) } },
+                        protocol = profile?.wireApi,
+                    )
+                }
                 if (draft.reasoningEffort != null || draft.thinkingEnabled != null) {
                     androidx.compose.material3.TextButton(onClick = { onChoice { it.copy(reasoningEffort = null, thinkingEnabled = null) } }) {
                         Text(stringResource(R.string.persona_reset_model_setting))

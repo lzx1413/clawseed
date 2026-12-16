@@ -386,7 +386,9 @@
     <string name="settings_server_has_key">Server already has the key saved, no need to re-enter</string>
     <string name="settings_thinking_mode">Thinking Mode</string>
     <string name="settings_thinking_desc">When enabled, the model will think before answering. Suitable for complex tasks</string>
+    <string name="settings_reasoning_supported">Supports reasoning effort</string>
     <string name="settings_reasoning_effort">Reasoning effort</string>
+    <string name="settings_reasoning_enabled">On</string>
     <string name="settings_reasoning_none">Off</string>
     <string name="settings_reasoning_minimal">Minimal</string>
     <string name="settings_reasoning_low">Low</string>
@@ -658,6 +660,8 @@
     <string name="settings_about_build_date">Build date: %1$s</string>
 
     <!-- ========== App Update ========== -->
+    <string name="update_auto_check">Check for updates automatically</string>
+    <string name="update_badge_desc">Update available</string>
     <string name="update_check">Check for Updates</string>
     <string name="update_checking">Checking…</string>
     <string name="update_up_to_date">Already up to date</string>

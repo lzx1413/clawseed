@@ -72,48 +72,93 @@ fun ReasoningEffortSlider(
     }
 }
 
-internal fun reasoningLevels(model: String): List<String> {
-    val id = model.lowercase().substringAfterLast('/')
+internal fun reasoningLevels(model: String, protocol: String? = null): List<String> {
+    val id = model.trim().lowercase().substringAfterLast('/')
+    val wire = protocol?.trim()?.lowercase().orEmpty()
+    if (NON_REASONING_MODEL_PREFIXES.any { id.startsWith(it) }) return emptyList()
     return when {
         id.startsWith("minimax-m2") || id == "minimax-m3" -> listOf("auto", "none", "enabled")
         id.startsWith("minimax-m4") || id.startsWith("minimax-m3.1") ->
             listOf("auto", "low", "medium", "high", "xhigh", "max")
         id.startsWith("deepseek") -> listOf("auto", "none", "low", "high", "max")
-        else -> listOf("auto", "none", "minimal", "low", "medium", "high", "xhigh")
+        id.contains("claude") || wire == "anthropic" -> listOf("auto", "none", "low", "medium", "high")
+        id.contains("gemini-2.5") -> listOf("auto", "none", "low", "medium", "high")
+        id.contains("gemini") -> listOf("auto", "minimal", "low", "medium", "high")
+        id.contains("gpt-5") || id.contains("codex") ||
+            id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") ->
+            listOf("auto", "none", "minimal", "low", "medium", "high")
+        else -> listOf("auto", "none", "low", "medium", "high")
     }
 }
 
-internal fun displayedEffort(model: String, value: String): String {
-    val levels = reasoningLevels(model)
-    return when {
-        value in levels -> value
-        "enabled" in levels -> "enabled"
-        model.contains("deepseek", true) -> if (value == "minimal") "low" else "high"
-        value == "minimal" -> "low"
+private val NON_REASONING_MODEL_PREFIXES = listOf(
+    "llama", "mistral", "mixtral", "gemma", "phi-", "phi3", "phi4",
+    "yi-", "falcon", "vicuna", "wizard", "orca", "command-r", "solar",
+)
+
+/** Clamp a stored or inherited effort value to the model's supported levels. */
+internal fun normalizeReasoningEffort(model: String, value: String, protocol: String? = null): String {
+    val levels = reasoningLevels(model, protocol)
+    val normalized = value.trim().lowercase()
+    if (levels.isEmpty()) return "auto"
+    if (normalized in levels) return normalized
+    if ("enabled" in levels) {
+        return if (normalized in setOf("none", "off", "disabled")) "none" else "enabled"
+    }
+    val alias = when (normalized) {
+        "off", "disabled" -> "none"
+        "min" -> "minimal"
+        "balanced" -> "medium"
+        "extra_high", "extra-high" -> "xhigh"
+        "enabled" -> "medium"
+        else -> normalized
+    }
+    if (alias in levels) return alias
+    return when (alias) {
+        "none" -> if ("none" in levels) "none" else if ("minimal" in levels) "minimal" else "auto"
+        "minimal" -> if ("minimal" in levels) "minimal" else if ("low" in levels) "low" else "auto"
+        "low" -> if ("low" in levels) "low" else if ("minimal" in levels) "minimal" else "auto"
+        "medium" -> if ("medium" in levels) "medium" else if ("high" in levels) "high" else if ("low" in levels) "low" else "auto"
+        "high" -> if ("high" in levels) "high" else if ("xhigh" in levels) "xhigh" else if ("medium" in levels) "medium" else "auto"
+        "xhigh" -> if ("xhigh" in levels) "xhigh" else if ("high" in levels) "high" else "auto"
+        "max" -> if ("max" in levels) "max" else if ("xhigh" in levels) "xhigh" else if ("high" in levels) "high" else "auto"
         else -> "auto"
     }
 }
 
-@Composable
-internal fun effortLabel(value: String): String = stringResource(when (value) {
-    "auto" -> R.string.settings_reasoning_default
-    "enabled" -> R.string.settings_vision_on
-    "none" -> R.string.settings_reasoning_none
-    "minimal" -> R.string.settings_reasoning_minimal
-    "low" -> R.string.settings_reasoning_low
-    "medium" -> R.string.settings_reasoning_medium
-    "high" -> R.string.settings_reasoning_high
-    "max" -> R.string.settings_reasoning_max
-    else -> R.string.settings_reasoning_xhigh
-})
+internal fun displayedEffort(model: String, value: String, protocol: String? = null): String =
+    normalizeReasoningEffort(model, value, protocol)
 
 @Composable
-internal fun ModelReasoningSelector(model: String, value: String, onChange: (String) -> Unit) {
-    val levels = reasoningLevels(model)
+internal fun effortLabel(value: String): String {
+    val res = when (value) {
+        "auto" -> R.string.settings_reasoning_default
+        "enabled" -> R.string.settings_reasoning_enabled
+        "none" -> R.string.settings_reasoning_none
+        "minimal" -> R.string.settings_reasoning_minimal
+        "low" -> R.string.settings_reasoning_low
+        "medium" -> R.string.settings_reasoning_medium
+        "high" -> R.string.settings_reasoning_high
+        "xhigh" -> R.string.settings_reasoning_xhigh
+        "max" -> R.string.settings_reasoning_max
+        else -> null
+    }
+    return if (res != null) stringResource(res) else value
+}
+
+@Composable
+internal fun ModelReasoningSelector(
+    model: String,
+    value: String,
+    onChange: (String) -> Unit,
+    protocol: String? = null,
+) {
+    val levels = reasoningLevels(model, protocol)
+    if (levels.isEmpty()) return
     ReasoningEffortSlider(
         title = stringResource(R.string.settings_reasoning_effort),
         labels = levels.map { effortLabel(it) },
-        selectedIndex = levels.indexOf(displayedEffort(model, value)),
+        selectedIndex = levels.indexOf(displayedEffort(model, value, protocol)).coerceAtLeast(0),
         onSelect = { onChange(levels[it]) },
         modifier = Modifier.fillMaxWidth(),
     )

@@ -296,6 +296,34 @@ class LocalStore(private val context: Context) {
         }
     }
 
+    // --- Automatic update checks (on by default) ---
+    private val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+
+    val autoCheckUpdates: Flow<Boolean> = store.data.map { it[KEY_AUTO_CHECK_UPDATES] ?: true }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        store.edit { prefs -> prefs[KEY_AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    private val KEY_LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
+
+    val lastUpdateCheckAt: Flow<Long> = store.data.map { it[KEY_LAST_UPDATE_CHECK_AT] ?: 0L }
+
+    suspend fun setLastUpdateCheckAt(timeMillis: Long) {
+        store.edit { prefs -> prefs[KEY_LAST_UPDATE_CHECK_AT] = timeMillis }
+    }
+
+    private val KEY_AVAILABLE_UPDATE_VERSION = stringPreferencesKey("available_update_version")
+
+    val availableUpdateVersion: Flow<String?> = store.data.map { it[KEY_AVAILABLE_UPDATE_VERSION] }
+
+    suspend fun setAvailableUpdateVersion(version: String?) {
+        store.edit { prefs ->
+            if (version != null) prefs[KEY_AVAILABLE_UPDATE_VERSION] = version
+            else prefs.remove(KEY_AVAILABLE_UPDATE_VERSION)
+        }
+    }
+
     // --- First-run Linux runtime prompt (one-shot, fresh installs only) ---
     private val KEY_RUNTIME_PROMPT_SHOWN = booleanPreferencesKey("runtime_prompt_shown")
 

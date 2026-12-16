@@ -386,7 +386,9 @@
     <string name="settings_server_has_key">服务器已保存密钥，无需重新输入</string>
     <string name="settings_thinking_mode">Thinking Mode</string>
     <string name="settings_thinking_desc">启用后模型会先推理思考再回答，适用于复杂任务</string>
+    <string name="settings_reasoning_supported">支持思考强度</string>
     <string name="settings_reasoning_effort">推理强度</string>
+    <string name="settings_reasoning_enabled">开启</string>
     <string name="settings_reasoning_none">关闭</string>
     <string name="settings_reasoning_minimal">极低</string>
     <string name="settings_reasoning_low">低</string>
@@ -658,6 +660,8 @@
     <string name="settings_about_build_date">编译日期: %1$s</string>
 
     <!-- ========== App Update ========== -->
+    <string name="update_auto_check">自动检查更新</string>
+    <string name="update_badge_desc">有新版本可用</string>
     <string name="update_check">检查更新</string>
     <string name="update_checking">检查中…</string>
     <string name="update_up_to_date">已是最新版本</string>

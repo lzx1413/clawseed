@@ -224,14 +224,16 @@ struct NativeContentIn {
 }
 
 pub(crate) fn thinking_fields(model: &str, effort: &str, max_tokens: u32) -> serde_json::Value {
-    if effort == "none" {
+    let level = match effort.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "disabled" => "none",
+        "minimal" | "min" | "low" => "low",
+        "medium" | "balanced" | "enabled" => "medium",
+        "high" | "xhigh" | "extra_high" | "extra-high" | "max" => "high",
+        _ => "medium",
+    };
+    if level == "none" {
         return serde_json::json!({"thinking":{"type":"disabled"}});
     }
-    let level = match effort {
-        "minimal" => "low",
-        "xhigh" => "high",
-        other => other,
-    };
     if model.contains("claude-3")
         || model.contains("-4-5")
         || model.contains("-4-1")

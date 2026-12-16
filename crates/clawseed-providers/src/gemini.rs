@@ -589,7 +589,20 @@ impl GeminiProvider {
 
     /// Override the maximum output tokens for API requests.
     fn thinking_config(&self, model: &str) -> Option<serde_json::Value> {
-        let effort = self.reasoning_effort.as_deref().filter(|e| *e != "auto")?;
+        let raw = self
+            .reasoning_effort
+            .as_deref()?
+            .trim()
+            .to_ascii_lowercase();
+        let effort = match raw.as_str() {
+            "" | "auto" => return None,
+            "off" | "disabled" => "none",
+            "min" => "minimal",
+            "balanced" | "enabled" => "medium",
+            "extra_high" | "extra-high" => "xhigh",
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => raw.as_str(),
+            _ => return None,
+        };
         if model.contains("gemini-2.5") {
             let budget = match effort {
                 "none" => 0,
@@ -1469,6 +1482,29 @@ mod tests {
         );
         assert_eq!(GeminiProvider::normalize_non_empty(""), None);
         assert_eq!(GeminiProvider::normalize_non_empty(" \t\n"), None);
+    }
+
+    #[test]
+    fn thinking_config_normalizes_and_clamps_efforts() {
+        let mut provider = test_provider(None);
+        provider.reasoning_effort = Some("auto".into());
+        assert!(provider.thinking_config("gemini-2.5-pro").is_none());
+        provider.reasoning_effort = Some("none".into());
+        assert_eq!(
+            provider.thinking_config("gemini-2.5-pro"),
+            Some(serde_json::json!({"thinkingBudget": 0}))
+        );
+        assert_eq!(
+            provider.thinking_config("gemini-3-pro"),
+            Some(serde_json::json!({"thinkingLevel": "minimal"}))
+        );
+        provider.reasoning_effort = Some("xhigh".into());
+        assert_eq!(
+            provider.thinking_config("gemini-3-pro"),
+            Some(serde_json::json!({"thinkingLevel": "high"}))
+        );
+        provider.reasoning_effort = Some("unknown".into());
+        assert!(provider.thinking_config("gemini-3-pro").is_none());
     }
 
     #[test]

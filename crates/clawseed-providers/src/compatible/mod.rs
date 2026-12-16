@@ -537,6 +537,27 @@ impl OpenAiCompatibleProvider {
     fn reasoning_effort_for_model(&self, model: &str) -> Option<String> {
         let effort = self.reasoning_effort.as_deref()?;
         let model = model.to_ascii_lowercase();
+        if [
+            "llama",
+            "mistral",
+            "mixtral",
+            "gemma",
+            "phi-",
+            "phi3",
+            "phi4",
+            "yi-",
+            "falcon",
+            "vicuna",
+            "wizard",
+            "orca",
+            "command-r",
+            "solar",
+        ]
+        .iter()
+        .any(|family| model.contains(family))
+        {
+            return None;
+        }
         if model.contains("minimax-m2") || model.ends_with("minimax-m3") {
             return None;
         }
@@ -544,7 +565,17 @@ impl OpenAiCompatibleProvider {
             return (!model.contains("deepseek") && !model.contains("minimax"))
                 .then(|| "none".to_owned());
         }
-        crate::options::normalize_reasoning_effort(Some(effort))
+        let level = crate::options::normalize_reasoning_effort(Some(effort))?;
+        let preserves_extended =
+            model.contains("minimax") || model.contains("gpt-5") || model.contains("codex");
+        if !preserves_extended {
+            return Some(match level.as_str() {
+                "minimal" => "low".to_owned(),
+                "xhigh" => "high".to_owned(),
+                _ => level,
+            });
+        }
+        Some(level)
     }
 
     /// Serialize a request and merge `provider_extra` fields into the top-level JSON object.
@@ -2633,6 +2664,51 @@ mod attachment_capability_tests {
             );
             assert_eq!(payload["other"], 17);
         }
+    }
+
+    #[test]
+    fn reasoning_effort_skips_non_reasoning_models_and_clamps_levels() {
+        let make = |effort: &str| {
+            make_provider("test", "https://example.com", None)
+                .with_reasoning_effort(Some(effort.to_string()))
+        };
+
+        assert_eq!(
+            make("high").reasoning_effort_for_model("llama-3.3-70b"),
+            None
+        );
+        assert_eq!(
+            make("high").reasoning_effort_for_model("mistral-large"),
+            None
+        );
+        assert_eq!(
+            make("high").reasoning_effort_for_model("gpt-5.3-codex"),
+            Some("high".to_string())
+        );
+        assert_eq!(
+            make("high").reasoning_effort_for_model("deepseek-flash"),
+            Some("high".to_string())
+        );
+        assert_eq!(
+            make("xhigh").reasoning_effort_for_model("custom-model"),
+            Some("high".to_string())
+        );
+        assert_eq!(
+            make("xhigh").reasoning_effort_for_model("gpt-5.2"),
+            Some("xhigh".to_string())
+        );
+        assert_eq!(
+            make("xhigh").reasoning_effort_for_model("MiniMax-M4"),
+            Some("xhigh".to_string())
+        );
+        assert_eq!(
+            make("minimal").reasoning_effort_for_model("custom-model"),
+            Some("low".to_string())
+        );
+        assert_eq!(
+            make("minimal").reasoning_effort_for_model("gpt-5.2"),
+            Some("minimal".to_string())
+        );
     }
 
     #[test]

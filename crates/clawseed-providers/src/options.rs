@@ -79,6 +79,26 @@ impl Default for ProviderRuntimeOptions {
     }
 }
 
+/// Restrict a configured effort to a channel's explicit level list.
+/// `Some([])` disables reasoning parameters; `None` keeps automatic detection.
+pub fn clamp_reasoning_effort(effort: Option<String>, levels: Option<&[String]>) -> Option<String> {
+    let effort = effort?;
+    let Some(levels) = levels else {
+        return Some(effort);
+    };
+    if levels.is_empty() {
+        return None;
+    }
+    let normalized = effort.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "auto" {
+        return None;
+    }
+    levels
+        .iter()
+        .any(|level| level.trim().eq_ignore_ascii_case(&normalized))
+        .then_some(normalized)
+}
+
 pub fn provider_runtime_options_from_config(
     config: &clawseed_config::schema::Config,
 ) -> ProviderRuntimeOptions {
@@ -112,9 +132,12 @@ pub fn provider_runtime_options_from_config(
         clawseed_dir: config.config_path.parent().map(PathBuf::from),
         secrets_encrypt: config.secrets.encrypt,
         reasoning_enabled: config.runtime.reasoning_enabled,
-        reasoning_effort: fallback
-            .and_then(|entry| entry.reasoning_effort.clone())
-            .or_else(|| config.runtime.reasoning_effort.clone()),
+        reasoning_effort: clamp_reasoning_effort(
+            fallback
+                .and_then(|entry| entry.reasoning_effort.clone())
+                .or_else(|| config.runtime.reasoning_effort.clone()),
+            fallback.and_then(|entry| entry.reasoning_levels.as_deref()),
+        ),
         provider_timeout_secs: Some(fallback.and_then(|e| e.timeout_secs).unwrap_or(120)),
         extra_headers: fallback
             .map(|e| e.extra_headers.clone())
@@ -445,5 +468,26 @@ mod tests {
         );
         assert_eq!(normalize_reasoning_effort(Some("none")), None);
         assert_eq!(normalize_reasoning_effort(Some(" auto ")), None);
+    }
+
+    #[test]
+    fn clamps_effort_to_channel_levels() {
+        let levels = vec!["auto".to_string(), "low".to_string(), "high".to_string()];
+        assert_eq!(
+            super::clamp_reasoning_effort(Some("HIGH".into()), Some(&levels)),
+            Some("high".to_string())
+        );
+        assert_eq!(
+            super::clamp_reasoning_effort(Some("medium".into()), Some(&levels)),
+            None
+        );
+        assert_eq!(
+            super::clamp_reasoning_effort(Some("high".into()), Some(&[])),
+            None
+        );
+        assert_eq!(
+            super::clamp_reasoning_effort(Some("high".into()), None),
+            Some("high".to_string())
+        );
     }
 }

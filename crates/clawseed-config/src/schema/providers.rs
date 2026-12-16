@@ -108,6 +108,11 @@ pub struct ModelProviderConfig {
     /// Supported values include none, minimal, low, medium, high, and xhigh.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Supported reasoning-effort levels for this channel.
+    /// `None` auto-detects by protocol/model; an empty list disables sending
+    /// reasoning parameters; a non-empty list restricts allowed custom levels.
+    #[serde(default)]
+    pub reasoning_levels: Option<Vec<String>>,
     #[serde(default)]
     pub provider_extra: Option<serde_json::Value>,
     /// When true, system messages are merged into the first user message.

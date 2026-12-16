@@ -491,6 +491,7 @@ mod tests {
                 context_window_tokens: None,
                 model_context_windows: std::collections::HashMap::new(),
                 reasoning_effort: None,
+                reasoning_levels: None,
                 provider_extra: Some(serde_json::json!({
                     "thinking": { "type": "enabled" },
                     "other": "kept"

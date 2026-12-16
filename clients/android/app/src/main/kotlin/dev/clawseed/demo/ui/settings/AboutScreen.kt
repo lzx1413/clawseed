@@ -22,9 +22,11 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.BuildConfig
+import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.chat.components.MarkdownContent
 import dev.clawseed.demo.ui.components.ClawSeedButton
@@ -33,6 +35,7 @@ import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
 import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.demo.ui.components.SettingsRow
+import dev.clawseed.demo.ui.components.SettingsSwitchRow
 
 @Composable
 internal fun AboutScreen(onBack: () -> Unit) {
@@ -40,6 +43,9 @@ internal fun AboutScreen(onBack: () -> Unit) {
     val viewModel: SettingsViewModel = viewModel(activity)
     val state by viewModel.uiState.collectAsState()
     val uriHandler = LocalUriHandler.current
+    val store = remember { LocalStore(activity.applicationContext) }
+    val autoCheckUpdates by store.autoCheckUpdates.collectAsState(initial = true)
+    val scope = rememberCoroutineScope()
     val icon = remember(activity) {
         activity.packageManager.getApplicationIcon(activity.applicationInfo).toBitmap().asImageBitmap()
     }
@@ -78,6 +84,11 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 SettingsRow("Agent SDK", trailing = { DetailValue(BuildConfig.SDK_VERSION) })
             }
             GroupCard(R.string.about_links) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.update_auto_check),
+                    checked = autoCheckUpdates,
+                    onCheckedChange = { enabled -> scope.launch { store.setAutoCheckUpdates(enabled) } },
+                )
                 SettingsRow(
                     title = stringResource(R.string.update_check),
                     onClick = viewModel::checkForUpdate,

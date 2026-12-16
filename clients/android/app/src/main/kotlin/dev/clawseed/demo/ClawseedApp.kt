@@ -10,6 +10,7 @@ import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -21,6 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.rememberNavController
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.scheduled.ScheduledTask
@@ -29,6 +33,7 @@ import dev.clawseed.demo.ui.drawer.SessionDrawer
 import dev.clawseed.demo.ui.navigation.ClawseedNavHost
 import dev.clawseed.demo.ui.navigation.Routes
 import dev.clawseed.demo.ui.onboarding.FirstRunRuntimePrompt
+import dev.clawseed.demo.updater.UpdateAutoCheck
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
@@ -47,6 +52,28 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
 
     val context = LocalContext.current
     val defaultPersonaName by localStore.defaultPersonaName.collectAsState(initial = null)
+    val autoCheckUpdates by localStore.autoCheckUpdates.collectAsState(initial = true)
+    val availableUpdateVersion by localStore.availableUpdateVersion.collectAsState(initial = null)
+    val skippedUpdateVersion by localStore.skippedUpdateVersion.collectAsState(initial = null)
+    val hasAvailableUpdate = UpdateAutoCheck.hasAvailableUpdate(
+        autoCheckEnabled = autoCheckUpdates,
+        availableVersion = availableUpdateVersion,
+        skippedVersion = skippedUpdateVersion,
+        currentVersion = BuildConfig.VERSION_NAME,
+    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(autoCheckUpdates) {
+        if (autoCheckUpdates) UpdateAutoCheck.checkIfDue(context.applicationContext, localStore)
+    }
+    DisposableEffect(lifecycleOwner, autoCheckUpdates) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && autoCheckUpdates) {
+                scope.launch { UpdateAutoCheck.checkIfDue(context.applicationContext, localStore) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Navigate to session from notification tap
     val notifSessionId = notificationSessionId.value
@@ -118,6 +145,7 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.ABOUT) { launchSingleTop = true }
                 },
+                hasUpdate = hasAvailableUpdate,
                 onScheduledTasks = {
                     scope.launch { drawerState.close() }
                     navController.navigate(Routes.SCHEDULED_TASKS)

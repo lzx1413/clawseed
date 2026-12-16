@@ -117,6 +117,7 @@ fun SessionDrawer(
     onDeleteCurrentSession: () -> Unit = {},
     onSettings: () -> Unit,
     onAbout: () -> Unit,
+    hasUpdate: Boolean = false,
     onScheduledTasks: () -> Unit = {},
     onPersonas: () -> Unit = {},
     onMemoryManagement: () -> Unit = {},
@@ -459,7 +460,20 @@ fun SessionDrawer(
             )
 
             ClawSeedNavigationRow(
-                label = { Text(stringResource(R.string.drawer_about)) },
+                label = {
+                    val badgeDescription = stringResource(R.string.update_badge_desc)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.drawer_about))
+                        if (hasUpdate) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier.size(8.dp)
+                                    .background(MaterialTheme.colorScheme.error, CircleShape)
+                                    .semantics { contentDescription = badgeDescription },
+                            )
+                        }
+                    }
+                },
                 selected = false,
                 onClick = onAbout,
                 icon = { Icon(Icons.Default.Info, contentDescription = null) },

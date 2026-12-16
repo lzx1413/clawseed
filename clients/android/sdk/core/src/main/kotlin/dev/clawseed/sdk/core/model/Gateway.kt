@@ -41,6 +41,8 @@ data class ProviderInfo(
     val models: List<String> = emptyList(),
     val active: Boolean = false,
     @SerialName("reasoning_effort") val reasoningEffort: String = "auto",
+    @SerialName("reasoning_levels") val reasoningLevels: List<String>? = null,
+    @SerialName("wire_api") val wireApi: String? = null,
     val vision: String = "auto",
 )
 

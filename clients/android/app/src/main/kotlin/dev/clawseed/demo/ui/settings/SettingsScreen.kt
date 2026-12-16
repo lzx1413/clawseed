@@ -254,6 +254,7 @@ fun SettingsScreen(
                             onSelectModel = viewModel::chooseModel,
                             onModelTextChange = viewModel::selectModel,
                             onReasoningEffortChange = viewModel::updateReasoningEffort,
+                            onReasoningSupportedChange = viewModel::updateReasoningSupported,
                             onVisionChange = viewModel::updateVision,
                             onUpdateMaxTokens = viewModel::updateMaxTokens,
                             onUpdateContextWindowTokens = viewModel::updateContextWindowTokens,
@@ -1015,6 +1016,7 @@ private fun ProviderFormEditor(
     onSelectModel: (String) -> Unit,
     onModelTextChange: (String) -> Unit,
     onReasoningEffortChange: (String) -> Unit,
+    onReasoningSupportedChange: (Boolean) -> Unit,
     onVisionChange: (String) -> Unit,
     onUpdateMaxTokens: (String) -> Unit,
     onUpdateContextWindowTokens: (String) -> Unit,
@@ -1256,7 +1258,19 @@ private fun ProviderFormEditor(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            ModelReasoningSelector(state.selectedModel, state.reasoningEffort, onReasoningEffortChange)
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_reasoning_supported),
+                checked = state.reasoningSupported,
+                onCheckedChange = onReasoningSupportedChange,
+            )
+            if (state.reasoningSupported) {
+                ModelReasoningSelector(
+                    state.selectedModel,
+                    state.reasoningEffort,
+                    onReasoningEffortChange,
+                    protocol = state.wireApi,
+                )
+            }
 
             ClawSeedTextField(
                 value = state.maxTokens,

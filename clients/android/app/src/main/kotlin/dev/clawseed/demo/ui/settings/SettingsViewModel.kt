@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.components.normalizeReasoningEffort
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.updater.ApkDownloader
 import dev.clawseed.demo.updater.ApkInstaller
@@ -74,6 +75,7 @@ data class SettingsUiState(
     val connectionOk: Boolean? = null,
     val thinkingEnabled: Boolean = false,
     val reasoningEffort: String = "auto",
+    val reasoningSupported: Boolean = true,
     val vision: String = "auto",
     val maxTokens: String = "262144",
     val contextWindowTokens: String = "128000",
@@ -181,6 +183,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val currentModel = extractProviderModel(toml, status)
             val thinking = extractProviderThinking(toml)
             val reasoningEffort = extractProviderReasoningEffort(toml)
+            val reasoningConfig = extractProviderReasoningConfig(toml)
             val maxTokens = extractProviderMaxTokens(toml)
             val contextWindowTokens = extractContextWindowTokens(toml)
             val contextCompactionEnabled = extractContextCompactionEnabled(toml)
@@ -215,7 +218,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 selectedModel = currentModel,
                 availableModels = extractProviderModels(toml),
                 thinkingEnabled = thinking,
-                reasoningEffort = reasoningEffort,
+                reasoningEffort = if (!reasoningConfig) "auto"
+                else normalizeReasoningEffort(currentModel, reasoningEffort, channel?.protocol.orEmpty()),
+                reasoningSupported = reasoningConfig,
                 vision = extractProviderVision(toml),
                 maxTokens = maxTokens,
                 contextWindowTokens = contextWindowTokens,
@@ -272,12 +277,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val saved = findSavedProviderSettings(state.configToml, id)
         val key = saved?.apiKey.orEmpty()
+        val protocol = channel?.protocol ?: "chat_completions"
+        val model = saved?.model.orEmpty()
+        val reasoningSupported = extractProviderReasoningConfig(state.configToml, id)
         _uiState.value = state.copy(channelId = id, channelName = channel?.name.orEmpty(),
-            wireApi = channel?.protocol ?: "chat_completions", baseUrl = channel?.url.orEmpty(),
+            wireApi = protocol, baseUrl = channel?.url.orEmpty(),
             apiKey = if (key.contains("***")) MASKED_KEY_PLACEHOLDER else key,
-            hasServerApiKey = key.isNotEmpty(), selectedModel = saved?.model.orEmpty(),
+            hasServerApiKey = key.isNotEmpty(), selectedModel = model,
             discoveredModels = emptyList(), availableModels = saved?.models.orEmpty(), thinkingEnabled = saved?.thinking ?: false,
-            reasoningEffort = saved?.reasoningEffort ?: "auto", vision = saved?.vision ?: "auto",
+            reasoningEffort = if (!reasoningSupported) "auto"
+            else normalizeReasoningEffort(model, saved?.reasoningEffort ?: "auto", protocol),
+            reasoningSupported = reasoningSupported,
+            vision = saved?.vision ?: "auto",
             maxTokens = saved?.maxTokens ?: "262144", connectionOk = null, isFetchingModels = false)
             .clearDirty(R.string.settings_llm_config)
     }
@@ -317,8 +328,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(channelName = value).markDirty(R.string.settings_llm_config)
     }
     fun updateWireApi(value: String) {
-        _uiState.value = _uiState.value.copy(wireApi = value, connectionOk = null, discoveredModels = emptyList(), isFetchingModels = false)
-            .markDirty(R.string.settings_llm_config)
+        val state = _uiState.value
+        _uiState.value = state.copy(
+            wireApi = value,
+            reasoningEffort = normalizeReasoningEffort(state.selectedModel, state.reasoningEffort, value),
+            connectionOk = null, discoveredModels = emptyList(), isFetchingModels = false,
+        ).markDirty(R.string.settings_llm_config)
     }
 
     fun updateBaseUrl(url: String) {
@@ -347,20 +362,42 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectModel(model: String) {
-        _uiState.value = _uiState.value.copy(selectedModel = model, vision = if (model == _uiState.value.selectedModel) _uiState.value.vision else "auto", successMessage = null)
-            .markDirty(R.string.settings_llm_config)
+        val state = _uiState.value
+        _uiState.value = state.copy(
+            selectedModel = model,
+            vision = if (model == state.selectedModel) state.vision else "auto",
+            reasoningEffort = normalizeReasoningEffort(model, state.reasoningEffort, state.wireApi),
+            successMessage = null,
+        ).markDirty(R.string.settings_llm_config)
     }
 
     fun chooseModel(model: String) {
-        _uiState.value = _uiState.value.copy(selectedModel = model, vision = "auto")
-            .markDirty(R.string.settings_llm_config)
+        val state = _uiState.value
+        _uiState.value = state.copy(
+            selectedModel = model,
+            vision = "auto",
+            reasoningEffort = normalizeReasoningEffort(model, state.reasoningEffort, state.wireApi),
+        ).markDirty(R.string.settings_llm_config)
     }
     fun updateVision(value: String) {
         _uiState.value = _uiState.value.copy(vision = value).markDirty(R.string.settings_llm_config)
     }
     fun updateReasoningEffort(value: String) {
-        _uiState.value = _uiState.value.copy(reasoningEffort = value, thinkingEnabled = value != "none")
-            .markDirty(R.string.settings_llm_config)
+        val state = _uiState.value
+        val normalized = normalizeReasoningEffort(state.selectedModel, value, state.wireApi)
+        _uiState.value = state.copy(
+            reasoningEffort = normalized,
+            thinkingEnabled = normalized != "none",
+        ).markDirty(R.string.settings_llm_config)
+    }
+
+    fun updateReasoningSupported(enabled: Boolean) {
+        val state = _uiState.value
+        _uiState.value = state.copy(
+            reasoningSupported = enabled,
+            reasoningEffort = if (enabled) normalizeReasoningEffort(state.selectedModel, state.reasoningEffort, state.wireApi)
+            else "auto",
+        ).markDirty(R.string.settings_llm_config)
     }
 
     fun updateSessionTtlHours(value: String) {
@@ -660,6 +697,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val currentModel = extractProviderModel(toml, null)
         val thinking = extractProviderThinking(toml)
         val reasoningEffort = extractProviderReasoningEffort(toml)
+        val reasoningConfig = extractProviderReasoningConfig(toml)
         val maxTokens = extractProviderMaxTokens(toml)
 
         val userModelAutoInfer = UserModelConfigToml.extractAutoInfer(toml)
@@ -692,7 +730,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             selectedModel = currentModel,
             availableModels = extractProviderModels(toml),
             thinkingEnabled = thinking,
-            reasoningEffort = reasoningEffort,
+            reasoningEffort = if (!reasoningConfig) "auto"
+            else normalizeReasoningEffort(currentModel, reasoningEffort, channel?.protocol.orEmpty()),
+            reasoningSupported = reasoningConfig,
             vision = extractProviderVision(toml),
             maxTokens = maxTokens,
             contextWindowTokens = contextWindowTokens,
@@ -847,6 +887,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             url.fragment == null && url.query == null || (baseUrl.isEmpty() && state.wireApi.isEmpty())) { "Invalid channel URL" }
         var toml = setValue(state.configToml, "[providers]", "fallback", tomlString(newProviderId))
         val window = state.contextWindowTokens.toLongOrNull()?.coerceIn(1_000L, 10_000_000L) ?: 128_000L
+        val effectiveReasoningEffort = if (!state.reasoningSupported) "auto"
+        else normalizeReasoningEffort(state.selectedModel, state.reasoningEffort, state.wireApi)
 
         val sectionHeader = providerSectionHeader(toml, newProviderId)
         if (toml.contains(sectionHeader)) {
@@ -864,7 +906,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
             toml = replaceInIntSection(toml, sectionHeader, "max_tokens", state.maxTokens)
             toml = replaceInIntSection(toml, sectionHeader, "context_window_tokens", window.toString())
-            toml = replaceInSection(toml, sectionHeader, "reasoning_effort", state.reasoningEffort)
+            toml = replaceInSection(toml, sectionHeader, "reasoning_effort", effectiveReasoningEffort)
         } else {
             val section = buildString {
                 appendLine()
@@ -883,7 +925,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 appendLine("vision = ${tomlString(state.vision)}")
                 appendLine("max_tokens = ${state.maxTokens}")
                 appendLine("context_window_tokens = $window")
-                appendLine("reasoning_effort = ${tomlString(state.reasoningEffort)}")
+                appendLine("reasoning_effort = ${tomlString(effectiveReasoningEffort)}")
 
             }
             val agentIdx = toml.indexOf("\n[agent]")
@@ -894,6 +936,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        toml = if (!state.reasoningSupported) {
+            updateTomlArray(toml, sectionHeader, "reasoning_levels", emptyList())
+        } else {
+            removeFromSection(toml, sectionHeader, "reasoning_levels")
+        }
         toml = replaceInSection(toml, sectionHeader, "name", state.channelName.ifBlank { java.net.URI(baseUrl).host ?: newProviderId })
         if (state.wireApi.isNotBlank()) toml = replaceInSection(toml, sectionHeader, "wire_api", state.wireApi)
         return toml
@@ -1078,6 +1125,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             )
             try {
                 val info = updateChecker.checkUpdate()
+                localStore.setLastUpdateCheckAt(System.currentTimeMillis())
+                localStore.setAvailableUpdateVersion(info?.versionName)
                 if (info != null) {
                     val skippedVersion = localStore.skippedUpdateVersion.first()
                     if (skippedVersion == info.versionName) {
@@ -1278,6 +1327,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         private fun extractProviderReasoningEffort(toml: String): String {
             val fallback = activeProviderKey(toml) ?: return "auto"
             return findSavedProviderSettings(toml, fallback)?.reasoningEffort ?: "auto"
+        }
+
+        private fun extractProviderReasoningConfig(
+            toml: String,
+            providerKey: String? = activeProviderKey(toml),
+        ): Boolean {
+            if (providerKey.isNullOrBlank()) return true
+            val section = findSection(toml, "[providers.models.${tomlKey(providerKey)}]")
+            if (section.isEmpty()) return true
+            val hasKey = section.lines().any { line ->
+                val trimmed = line.trim()
+                trimmed.startsWith("reasoning_levels ") || trimmed.startsWith("reasoning_levels=")
+            }
+            if (!hasKey) return true
+            return parseTomlArray(section, "", "reasoning_levels").isNotEmpty()
         }
 
         private fun extractProviderMaxTokens(toml: String): String {
@@ -1488,9 +1552,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val before = toml.substring(0, afterHeader)
             val section = toml.substring(afterHeader, nextSection)
             val after = toml.substring(nextSection)
-            val filtered = section.lines().filterNot { line ->
-                val trimmed = line.trim()
-                trimmed.startsWith("$key ") || trimmed.startsWith("$key=")
+            val lines = section.lines()
+            val filtered = mutableListOf<String>()
+            var i = 0
+            while (i < lines.size) {
+                val trimmed = lines[i].trim()
+                if (trimmed.startsWith("$key ") || trimmed.startsWith("$key=")) {
+                    i = tomlArrayEndLine(lines, i) + 1
+                    continue
+                }
+                filtered.add(lines[i])
+                i++
             }
             return before + filtered.joinToString("\n") + after
         }
