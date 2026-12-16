@@ -518,6 +518,7 @@ fun ChatScreen(
                                 onQuote = { quoted ->
                                     viewModel.updateDraft(draftKey, appendQuote(input, quoted))
                                 },
+                                elapsedMs = (entry as? ChatEntry.AssistantMessage)?.metrics?.elapsedMs,
                             )
                         }
                     }

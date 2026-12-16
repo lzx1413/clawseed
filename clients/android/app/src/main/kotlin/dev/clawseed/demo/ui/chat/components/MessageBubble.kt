@@ -80,6 +80,7 @@ fun MessageBubble(
     onPresentationAction: ((String) -> Unit)? = null,
     isSpeakingThis: Boolean = false,
     onQuote: ((String) -> Unit)? = null,
+    elapsedMs: Long? = null,
 ) {
     when (entry) {
         is ChatEntry.UserMessage -> Column(
@@ -111,6 +112,7 @@ fun MessageBubble(
             onPresentationAction = onPresentationAction,
             isSpeakingThis = isSpeakingThis,
             onQuote = onQuote,
+            elapsedMs = elapsedMs ?: entry.metrics?.elapsedMs,
             modifier = modifier,
         )
         is ChatEntry.ToolInvocations -> ToolInvocationsCard(entry, modifier)
@@ -220,6 +222,7 @@ private fun AssistantBubble(
     onPresentationAction: ((String) -> Unit)?,
     isSpeakingThis: Boolean,
     onQuote: ((String) -> Unit)?,
+    elapsedMs: Long?,
     modifier: Modifier = Modifier,
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -236,11 +239,8 @@ private fun AssistantBubble(
         if (!isStreaming && (metrics != null || estimatedTokens != null || estimatedToolTokens != null)) {
             val unavailable = stringResource(R.string.metrics_unavailable)
             val locale = java.util.Locale.getDefault()
-            // One quiet footnote, close to dsh-Go's: time · steps · tokens · cache · speed.
+            // One quiet footnote, close to dsh-Go's: steps · tokens · cache · speed.
             val parts = buildList {
-                metrics?.elapsedMs?.takeIf { it >= 0 }?.let {
-                    add(String.format(locale, "%.2f s", it / 1000.0))
-                }
                 stepCount?.takeIf { it > 0 }?.let {
                     add(stringResource(R.string.msg_footnote_steps, it))
                 }
@@ -295,26 +295,41 @@ private fun AssistantBubble(
         }
         if (!isStreaming && content.isNotBlank()) {
             Row(
-                modifier = Modifier.padding(start = 16.dp, top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onSpeak != null && onStop != null) {
-                    SpeakButton(
-                        content = content,
-                        isSpeaking = isSpeakingThis,
-                        onSpeak = onSpeak,
-                        onStop = onStop,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onSpeak != null && onStop != null) {
+                        SpeakButton(
+                            content = content,
+                            isSpeaking = isSpeakingThis,
+                            onSpeak = onSpeak,
+                            onStop = onStop,
+                        )
+                    }
+                    CopyButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(content))
+                            Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                        },
                     )
+                    if (onRegenerate != null) {
+                        RegenerateButton(onClick = onRegenerate)
+                    }
                 }
-                CopyButton(
-                    onClick = {
-                        clipboardManager.setText(AnnotatedString(content))
-                        Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
-                    },
-                )
-                if (onRegenerate != null) {
-                    RegenerateButton(onClick = onRegenerate)
+                Spacer(Modifier.weight(1f))
+                elapsedMs?.takeIf { it >= 0 }?.let {
+                    Text(
+                        text = String.format(java.util.Locale.getDefault(), "%.2f s", it / 1000.0),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
         }
