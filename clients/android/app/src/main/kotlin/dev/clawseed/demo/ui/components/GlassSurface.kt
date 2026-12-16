@@ -99,6 +99,7 @@ fun GlassContainer(
     shape: Shape = ClawSeedShapes.Medium,
     interactive: Boolean = false,
     shadowElevation: Dp = 0.dp,
+    showBorder: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -161,7 +162,7 @@ fun GlassContainer(
         contentColor = colors.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = shadowElevation,
-        border = androidx.compose.foundation.BorderStroke(1.dp, border),
+        border = if (showBorder) androidx.compose.foundation.BorderStroke(1.dp, border) else null,
     ) {
         content()
     }

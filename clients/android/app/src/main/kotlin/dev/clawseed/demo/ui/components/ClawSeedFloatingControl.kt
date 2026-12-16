@@ -17,6 +17,7 @@ import dev.clawseed.demo.ui.theme.ClawSeedSizes
 @Composable
 fun ClawSeedFloatingSurface(
     modifier: Modifier = Modifier,
+    showBorder: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     GlassContainer(
@@ -24,6 +25,7 @@ fun ClawSeedFloatingSurface(
             .dropShadow(ClawSeedShapes.Pill, ClawSeedShadows.FloatingControl),
         level = GlassLevel.Pill,
         shape = ClawSeedShapes.Pill,
+        showBorder = showBorder,
         content = content,
     )
 }

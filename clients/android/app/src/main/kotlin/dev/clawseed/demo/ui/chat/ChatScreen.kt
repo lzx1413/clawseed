@@ -669,6 +669,7 @@ fun ChatScreen(
                             .clip(CircleShape)
                             .semantics { contentDescription = personaName }
                             .clickable(onClick = { onOpenPersona(personaName) }),
+                        showBorder = false,
                     ) {
                         PersonaDot(
                             name = personaName,
