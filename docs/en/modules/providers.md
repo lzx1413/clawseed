@@ -201,7 +201,11 @@ Model listing for Go uses `https://opencode.ai/inference/go/v1/models`, not the
 chat base URL plus `/models`. With `wire_api = "anthropic"`, ClawSeed resolves
 the Go Anthropic Messages base URL `https://opencode.ai/inference/go/anthropic`
 and sends the same `User-Agent` and `x-opencode-session` headers, even when the
-profile still stores the OpenAI base URL.
+profile still stores the OpenAI base URL. With `wire_api = "responses"`, Go
+uses `https://opencode.ai/inference/go/openai/v1/responses` with those same
+headers. The native Responses provider supports structured image attachments
+(and legacy `[IMAGE:...]` markers) by emitting `input_image` content parts, and
+reports model-scoped vision capability through the channel's `vision` override.
 
 Free-tier chat models return 403 to third-party agents; use paid/Go models.
 Traffic is expected to look like a coding agent (stable session, custom user

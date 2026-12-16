@@ -194,6 +194,10 @@ pub fn create_resilient_provider_with_registry(
 当 `wire_api = "anthropic"` 时，ClawSeed 会自动解析为 Go 的 Anthropic Messages 地址
 `https://opencode.ai/inference/go/anthropic` 并发送相同的 `User-Agent` 与
 `x-opencode-session` 请求头，即使配置里仍保存的是 OpenAI 协议的 base URL。
+当 `wire_api = "responses"` 时，Go 使用 `https://opencode.ai/inference/go/openai/v1/responses`
+并同样发送这两个请求头。原生 Responses provider 支持结构化图片附件（及旧式
+`[IMAGE:...]` 标记），会构造 `input_image` 内容块，并通过渠道的 `vision` 覆盖项
+上报模型级视觉能力。
 
 免费档聊天模型对第三方 agent 返回 403，请使用付费/Go 模型。流量需要表现为编程
 agent（稳定 session、自定义 UA、编码请求），不要把 Go 端点用于通用聊天/RAG 流量。

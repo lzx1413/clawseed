@@ -59,9 +59,16 @@ pub fn create_resilient_provider_with_registry(
     {
         Box::new(responses::ResponsesProvider::subscription(options)?)
     } else if explicit_protocol == Some("responses") {
-        Box::new(responses::ResponsesProvider::new(
-            base_url, api_key, options,
-        )?)
+        let (resolved_base, opencode_go) =
+            factory::resolve_responses_endpoint(provider_name, base_url);
+        let mut provider =
+            responses::ResponsesProvider::new(resolved_base.as_deref(), api_key, options)?;
+        if opencode_go {
+            provider = provider
+                .with_user_agent(factory::CLAWSEED_USER_AGENT)
+                .with_session_header(factory::OPENCODE_SESSION_HEADER);
+        }
+        Box::new(provider)
     } else if explicit_protocol == Some("anthropic") {
         let (resolved_base, opencode_go) =
             factory::resolve_anthropic_endpoint(provider_name, base_url);
@@ -348,6 +355,121 @@ mod tests {
                     session_id: Some("conv_001"),
                 },
                 "claude-sonnet-4-6",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("ok"));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn responses_endpoint_maps_opencode_go_to_openai_base_url() {
+        let (url, headers) = factory::resolve_responses_endpoint(
+            "opencode-go",
+            Some("https://opencode.ai/inference/go/openai/v1"),
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(factory::OPENCODE_GO_RESPONSES_BASE_URL)
+        );
+        assert!(headers);
+
+        let (url, headers) = factory::resolve_responses_endpoint(
+            "channel-generated",
+            Some("https://opencode.ai/inference/go/anthropic"),
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(factory::OPENCODE_GO_RESPONSES_BASE_URL)
+        );
+        assert!(headers);
+
+        let (url, headers) =
+            factory::resolve_responses_endpoint("opencode-go", Some("http://127.0.0.1:9/v1"));
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:9/v1"));
+        assert!(headers);
+
+        let (url, headers) =
+            factory::resolve_responses_endpoint("openai", Some("https://api.openai.com/v1"));
+        assert_eq!(url.as_deref(), Some("https://api.openai.com/v1"));
+        assert!(!headers);
+    }
+
+    #[tokio::test]
+    async fn explicit_responses_opencode_go_sends_session_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + content_length {
+                        assert!(headers.starts_with("post /v1/responses "), "{headers}");
+                        assert!(
+                            headers.contains("x-opencode-session: ses_conv_001"),
+                            "{headers}"
+                        );
+                        assert!(headers.contains("user-agent: clawseed/"), "{headers}");
+                        assert!(
+                            headers.contains("authorization: bearer test-key"),
+                            "{headers}"
+                        );
+                        break;
+                    }
+                }
+            }
+            let body = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+            );
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let options = ProviderRuntimeOptions {
+            wire_api: Some("responses".to_string()),
+            ..ProviderRuntimeOptions::default()
+        };
+        let provider = create_resilient_provider_with_options(
+            "opencode-go",
+            Some("test-key"),
+            Some(&format!("http://{addr}/v1")),
+            &clawseed_config::schema::ReliabilityConfig::default(),
+            &options,
+        )
+        .unwrap();
+        let messages = [ChatMessage::user("hello")];
+        let response = provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: Some("conv_001"),
+                },
+                "gpt-5",
                 None,
             )
             .await

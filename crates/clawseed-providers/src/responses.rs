@@ -1,5 +1,6 @@
 use clawseed_api::provider::*;
 use futures_util::{StreamExt, stream};
+use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -9,6 +10,9 @@ pub(crate) struct ResponsesProvider {
     key: Option<String>,
     options: crate::ProviderRuntimeOptions,
     subscription_dir: Option<std::path::PathBuf>,
+    user_agent: Option<String>,
+    session_header: Option<String>,
+    fallback_session_id: String,
 }
 
 impl ResponsesProvider {
@@ -35,6 +39,87 @@ impl ResponsesProvider {
                 options.provider_timeout_secs.unwrap_or(120),
                 10,
             ),
+            user_agent: None,
+            session_header: None,
+            fallback_session_id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
+        })
+    }
+
+    pub(crate) fn with_user_agent(mut self, user_agent: &str) -> Self {
+        self.user_agent = Some(user_agent.to_string());
+        self
+    }
+
+    /// Send a stable per-conversation session id under `header` on every request.
+    pub(crate) fn with_session_header(mut self, header: &str) -> Self {
+        self.session_header = Some(header.to_string());
+        self
+    }
+
+    fn session_id_for(&self, explicit: Option<&str>, messages: &[ChatMessage]) -> Option<String> {
+        self.session_header.as_ref()?;
+        if let Some(id) = explicit.filter(|id| !id.trim().is_empty()) {
+            return Some(crate::compatible::normalize_session_id(id));
+        }
+        Some(
+            crate::compatible::derive_session_id(messages)
+                .unwrap_or_else(|| self.fallback_session_id.clone()),
+        )
+    }
+
+    fn http_client_for(&self, session_id: Option<&str>) -> reqwest::Client {
+        if self.user_agent.is_none()
+            && self.session_header.is_none()
+            && self.options.extra_headers.is_empty()
+        {
+            return self.client.clone();
+        }
+        let mut headers = HeaderMap::new();
+        if let Some(user_agent) = self.user_agent.as_deref()
+            && let Ok(value) = HeaderValue::from_str(user_agent)
+        {
+            headers.insert(USER_AGENT, value);
+        }
+        if let Some(header) = self.session_header.as_deref() {
+            let value = session_id.unwrap_or(self.fallback_session_id.as_str());
+            match (
+                reqwest::header::HeaderName::from_bytes(header.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                (Ok(name), Ok(value)) => {
+                    headers.insert(name, value);
+                }
+                _ => {
+                    tracing::warn!(
+                        header,
+                        "Skipping invalid Responses session header name or value"
+                    );
+                }
+            }
+        }
+        for (key, value) in &self.options.extra_headers {
+            match (
+                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                (Ok(name), Ok(value)) => {
+                    headers.insert(name, value);
+                }
+                _ => {
+                    tracing::warn!(header = key, "Skipping invalid extra header name or value");
+                }
+            }
+        }
+        let builder = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(
+                self.options.provider_timeout_secs.unwrap_or(120),
+            ))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .default_headers(headers);
+        let builder = clawseed_config::schema::apply_runtime_proxy_to_builder(builder, "responses");
+        builder.build().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Responses custom-header client failed; using default client");
+            self.client.clone()
         })
     }
 
@@ -52,9 +137,13 @@ impl ResponsesProvider {
     }
 
     fn payload(&self, request: ChatRequest<'_>, model: &str) -> anyhow::Result<Value> {
+        let prepared = crate::multimodal::prepare_image_attachments(
+            request.messages,
+            self.supports_image_attachments(model),
+        )?;
         let mut input = Vec::new();
         let mut instructions = Vec::new();
-        for msg in request.messages {
+        for msg in &prepared {
             match msg.role.as_str() {
                 "system" => instructions.push(msg.content.as_str()),
                 "tool" => {
@@ -76,11 +165,22 @@ impl ResponsesProvider {
                     }
                 }
                 _ => {
-                    anyhow::ensure!(
-                        msg.attachments.is_empty(),
-                        "Image input is unavailable for this Responses channel"
-                    );
-                    input.push(json!({"role":"user","content":msg.with_media_context().content}));
+                    let message = msg.with_media_context();
+                    let (cleaned_text, image_refs) =
+                        crate::multimodal::parse_image_markers(&message.content);
+                    if image_refs.is_empty() {
+                        input.push(json!({"role":"user","content":message.content}));
+                    } else {
+                        let mut parts = Vec::with_capacity(image_refs.len() + 1);
+                        let trimmed = cleaned_text.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(json!({"type":"input_text","text":trimmed}));
+                        }
+                        for image_ref in image_refs {
+                            parts.push(json!({"type":"input_image","image_url":image_ref}));
+                        }
+                        input.push(json!({"role":"user","content":parts}));
+                    }
                 }
             }
         }
@@ -178,8 +278,32 @@ impl Provider for ResponsesProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             native_tool_calling: true,
+            vision: true,
             ..Default::default()
         }
+    }
+
+    fn image_attachment_support(&self, model: &str) -> Option<bool> {
+        if self.options.vision_model.as_deref() == Some(model) {
+            match self.options.vision {
+                clawseed_config::schema::VisionMode::Auto => {}
+                clawseed_config::schema::VisionMode::Enabled => return Some(true),
+                clawseed_config::schema::VisionMode::Disabled => return Some(false),
+            }
+        }
+        let lower = model.to_ascii_lowercase();
+        let known_vision = lower.starts_with("gpt-")
+            || lower.starts_with("o1")
+            || lower.starts_with("o3")
+            || lower.starts_with("o4")
+            || lower.contains("vision")
+            || lower.contains("claude")
+            || lower.contains("gemini");
+        known_vision.then_some(true)
+    }
+
+    fn supports_image_attachments(&self, model: &str) -> bool {
+        self.image_attachment_support(model) == Some(true)
     }
     fn supports_streaming(&self) -> bool {
         true
@@ -196,10 +320,9 @@ impl Provider for ResponsesProvider {
         _options: StreamOptions,
     ) -> stream::BoxStream<'static, StreamResult<StreamEvent>> {
         let body = self.payload(request, model);
-        let mut http = self.client.post(&self.url);
-        for (key, value) in &self.options.extra_headers {
-            http = http.header(key, value);
-        }
+        let session_id = self.session_id_for(request.session_id, request.messages);
+        let client = self.http_client_for(session_id.as_deref());
+        let mut http = client.post(&self.url);
         if let Some(key) = &self.key {
             http = http.bearer_auth(key);
         }
@@ -354,6 +477,7 @@ mod tests {
                     assert!(headers.contains("authorization: bearer test-only"));
                     let payload: Value = serde_json::from_slice(&request[end + 4..]).unwrap();
                     assert_eq!(payload["model"], "shared-model");
+                    assert_eq!(payload["input"][0]["content"], "lookup");
                     assert_eq!(payload["tools"][0]["name"], "lookup");
                     assert_eq!(payload["input"][1]["type"], "function_call_output");
                     assert_eq!(payload["input"][1]["call_id"], "first");
@@ -395,5 +519,139 @@ mod tests {
         assert_eq!(response.tool_calls[0].id, "next");
         assert_eq!(response.stop_reason, StopReason::ToolUse);
         server.await.unwrap();
+    }
+
+    async fn spawn_capture_server() -> (String, tokio::task::JoinHandle<(String, Value)>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 2048];
+            let (head_end, size) = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let size: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + size {
+                        break (end, size);
+                    }
+                }
+            };
+            let headers = String::from_utf8_lossy(&request[..head_end]).to_string();
+            let payload: Value =
+                serde_json::from_slice(&request[head_end + 4..head_end + 4 + size]).unwrap();
+            let body = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+            );
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            (headers, payload)
+        });
+        (format!("http://{addr}/v1"), server)
+    }
+
+    #[tokio::test]
+    async fn structured_image_attachment_sends_input_image_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        std::fs::write(&path, b"test-image").unwrap();
+        let (base, server) = spawn_capture_server().await;
+        let options = crate::ProviderRuntimeOptions {
+            vision: clawseed_config::schema::VisionMode::Enabled,
+            vision_model: Some("vision-model".to_string()),
+            ..Default::default()
+        };
+        let provider = ResponsesProvider::new(Some(&base), Some("test-only"), &options).unwrap();
+        let mut message = ChatMessage::user("describe");
+        message
+            .attachments
+            .push(clawseed_api::provider::ImageAttachment {
+                id: "att_1".into(),
+                mime_type: "image/png".into(),
+                size_bytes: 10,
+                width: 1,
+                height: 1,
+                resolved_path: Some(path),
+            });
+        let messages = [message];
+        let response = provider
+            .chat(
+                ChatRequest {
+                    messages: &messages,
+                    tools: None,
+                    provider_extra: None,
+                    session_id: None,
+                },
+                "vision-model",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("hello"));
+        let (_, payload) = server.await.unwrap();
+        let content = payload["input"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[0]["text"], "describe");
+        assert_eq!(content[1]["type"], "input_image");
+        assert_eq!(
+            content[1]["image_url"],
+            "data:image/png;base64,dGVzdC1pbWFnZQ=="
+        );
+    }
+
+    #[test]
+    fn image_capability_respects_vision_override() {
+        let enabled = ResponsesProvider::new(
+            Some("http://127.0.0.1:9/v1"),
+            None,
+            &crate::ProviderRuntimeOptions {
+                vision: clawseed_config::schema::VisionMode::Enabled,
+                vision_model: Some("vision-model".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(enabled.image_attachment_support("vision-model"), Some(true));
+        assert!(enabled.supports_image_attachments("vision-model"));
+
+        let disabled = ResponsesProvider::new(
+            Some("http://127.0.0.1:9/v1"),
+            None,
+            &crate::ProviderRuntimeOptions {
+                vision: clawseed_config::schema::VisionMode::Disabled,
+                vision_model: Some("vision-model".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            disabled.image_attachment_support("vision-model"),
+            Some(false)
+        );
+        assert!(!disabled.supports_image_attachments("vision-model"));
+
+        let auto = ResponsesProvider::new(Some("http://127.0.0.1:9/v1"), None, &Default::default())
+            .unwrap();
+        assert_eq!(auto.image_attachment_support("gpt-5"), Some(true));
+        assert_eq!(auto.image_attachment_support("unknown-model"), None);
+        assert!(!auto.supports_image_attachments("unknown-model"));
     }
 }
