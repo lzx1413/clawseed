@@ -25,6 +25,8 @@ pub mod vector;
 
 #[cfg(feature = "local-embedding")]
 pub mod model_cache;
+#[cfg(feature = "local-embedding")]
+pub(crate) mod platform;
 
 use clawseed_api::memory_traits::Memory;
 use clawseed_config::schema::MemoryConfig;

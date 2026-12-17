@@ -372,11 +372,10 @@ impl LazyOnnxEmbedding {
             .get_or_try_init(|| async move {
                 let model_dir =
                     crate::model_cache::ensure_model_available(&model_name, &model_dir).await?;
-                #[cfg(not(target_os = "android"))]
-                crate::model_cache::ensure_ort_lib_available(&model_dir).await?;
-                let ort_lib_path = model_dir.join("libonnxruntime.so");
-                if ort_lib_path.exists() {
-                    ort::util::preload_dylib(&ort_lib_path)
+                if let Some(runtime_lib) =
+                    crate::model_cache::ensure_runtime_available(&model_dir).await?
+                {
+                    ort::util::preload_dylib(&runtime_lib)
                         .map_err(|e| anyhow::anyhow!("Failed to preload ONNX Runtime: {e}"))?;
                 }
                 let loaded = tokio::task::spawn_blocking(move || {

@@ -35,6 +35,7 @@ ndarray = { version = "0.17", optional = true }
 
 [features]
 default = []
+android = []
 local-embedding = ["ort", "tokenizers", "ndarray", "lzma-rust2", "tar"]
 
 [dev-dependencies]

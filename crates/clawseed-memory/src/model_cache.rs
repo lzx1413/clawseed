@@ -1,15 +1,29 @@
 //! Model download and cache for local ONNX embedding models.
 //!
 //! Models are stored in `{workspace_dir}/models/{model_name}/`.
-//! If missing, the default INT8 model is downloaded from ModelScope.
-//! ONNX Runtime shared library (`libonnxruntime.so`) is also cached here on desktop,
-//! downloaded from the ort-sys CDN. On Android, the .so is bundled in jniLibs.
+//! Core verification and download helpers are platform-neutral; concrete
+//! provisioning (desktop download vs Android bundled runtime) is delegated to
+//! the active [`LocalEmbeddingProvisioner`] platform adapter.
 
 use anyhow::Context;
+use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Platform adapter for provisioning local embedding model assets and the
+/// native ONNX Runtime library.
+#[async_trait]
+pub trait LocalEmbeddingProvisioner: Send + Sync {
+    /// Provision missing model/tokenizer files into `model_dir`.
+    async fn provision_model(&self, model_name: &str, model_dir: &Path) -> anyhow::Result<()>;
+
+    /// Ensure the ONNX Runtime dynamic library is available. Returns a path to
+    /// preload, or `None` when the platform provides it through dynamic loading.
+    async fn provision_runtime(&self, model_dir: &Path) -> anyhow::Result<Option<PathBuf>>;
+}
+
 /// Known model configurations: download URLs and file names.
+#[allow(dead_code)]
 struct ModelSpec {
     /// Remote URL for the ONNX model file.
     onnx_url: &'static str,
@@ -65,8 +79,8 @@ pub(crate) fn is_supported_model(model_name: &str) -> bool {
 
 /// Ensure model files are available in `model_dir`.
 ///
-/// If the model directory doesn't exist or is missing files, downloads them
-/// from the model's configured source. Returns the model directory path on success.
+/// Existing verified files are reused; missing files are provisioned through
+/// the active platform adapter.
 pub async fn ensure_model_available(model_name: &str, model_dir: &Path) -> anyhow::Result<PathBuf> {
     let spec = model_spec(model_name).with_context(|| {
         format!("Unknown local embedding model '{model_name}'. Supported: gte-multilingual-base, gte-multilingual-base-full")
@@ -88,161 +102,67 @@ pub async fn ensure_model_available(model_name: &str, model_dir: &Path) -> anyho
         return Ok(model_dir.to_path_buf());
     }
 
-    #[cfg(target_os = "android")]
-    anyhow::bail!(
-        "Local embedding model is missing or invalid at {}. Download it from the Android app's memory settings.",
-        model_dir.display()
-    );
-
-    #[cfg(not(target_os = "android"))]
-    {
-        // Create model directory
-        std::fs::create_dir_all(model_dir)?;
-
-        tracing::info!(
-            "Downloading local embedding model '{}' to {}",
-            model_name,
-            model_dir.display()
-        );
-
-        let client = clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
-            "model-download",
-            300, // 5 min timeout for large model downloads
-            30,
-        );
-
-        // Download ONNX model
-        download_file(
-            &client,
-            spec.onnx_url,
-            &onnx_path,
-            spec.onnx_size,
-            spec.onnx_sha256,
-        )
+    crate::platform::local_embedding_provisioner()
+        .provision_model(model_name, model_dir)
         .await?;
-
-        // Download tokenizer
-        download_file(
-            &client,
-            spec.tokenizer_url,
-            &tokenizer_path,
-            spec.tokenizer_size,
-            spec.tokenizer_sha256,
-        )
-        .await?;
-
-        tracing::info!(
-            "Local embedding model downloaded successfully ({} bytes)",
-            onnx_path.metadata().map(|m| m.len()).unwrap_or(0)
-        );
-
-        Ok(model_dir.to_path_buf())
-    }
+    Ok(model_dir.to_path_buf())
 }
 
-/// Platform-specific ONNX Runtime download URL from ort-sys CDN.
-#[cfg(not(target_os = "android"))]
-fn ort_dist_url() -> &'static str {
-    // URLs from ort-sys v2.0.0-rc.12 dist.txt (ONNX Runtime 1.24.2)
-    match () {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        () => "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/x86_64-unknown-linux-gnu.tar.lzma2",
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        () => "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/aarch64-unknown-linux-gnu.tar.lzma2",
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        () => "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/aarch64-apple-darwin.tar.lzma2",
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        () => "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/x86_64-apple-darwin+wgpu.tar.lzma2",
-    }
+/// Ensure the ONNX Runtime native library needed by `local-embedding` is
+/// available, returning a path to preload when the platform requires it.
+pub async fn ensure_runtime_available(model_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    crate::platform::local_embedding_provisioner()
+        .provision_runtime(model_dir)
+        .await
 }
 
-/// Ensure ONNX Runtime shared library is available in `model_dir`.
-///
-/// On desktop: downloads the ort-sys CDN archive and extracts `libonnxruntime.so`.
-/// On Android: skipped (the .so is bundled in nativeLibraryDir by the build system).
-/// The .so is needed for ort's `load-dynamic` feature to work at runtime.
-#[cfg(not(target_os = "android"))]
-pub async fn ensure_ort_lib_available(model_dir: &Path) -> anyhow::Result<PathBuf> {
-    let ort_lib_path = model_dir.join("libonnxruntime.so");
-    if ort_lib_path.exists() {
-        tracing::info!(
-            "ONNX Runtime .so already available at {}",
-            ort_lib_path.display()
-        );
-        return Ok(ort_lib_path);
-    }
+/// Download the configured model files into `model_dir` (used by desktop adapter).
+#[allow(dead_code)]
+pub(crate) async fn download_model_files(model_name: &str, model_dir: &Path) -> anyhow::Result<()> {
+    let spec = model_spec(model_name).with_context(|| {
+        format!("Unknown local embedding model '{model_name}'. Supported: gte-multilingual-base, gte-multilingual-base-full")
+    })?;
+    let onnx_path = model_dir.join(spec.onnx_file);
+    let tokenizer_path = model_dir.join(spec.tokenizer_file);
 
     std::fs::create_dir_all(model_dir)?;
 
     tracing::info!(
-        "Downloading ONNX Runtime shared library to {}",
+        "Downloading local embedding model '{}' to {}",
+        model_name,
         model_dir.display()
     );
 
-    let client =
-        clawseed_config::schema::build_runtime_proxy_client_with_timeouts("ort-download", 300, 30);
+    let client = clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
+        "model-download",
+        300, // 5 min timeout for large model downloads
+        30,
+    );
 
-    let url = ort_dist_url();
-    let resp = client.get(url).send().await?;
+    download_file(
+        &client,
+        spec.onnx_url,
+        &onnx_path,
+        spec.onnx_size,
+        spec.onnx_sha256,
+    )
+    .await?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        anyhow::bail!("Failed to download ONNX Runtime from {url}: HTTP {status} — {text}");
-    }
+    download_file(
+        &client,
+        spec.tokenizer_url,
+        &tokenizer_path,
+        spec.tokenizer_size,
+        spec.tokenizer_sha256,
+    )
+    .await?;
 
-    let compressed = resp.bytes().await?;
+    tracing::info!(
+        "Local embedding model downloaded successfully ({} bytes)",
+        onnx_path.metadata().map(|m| m.len()).unwrap_or(0)
+    );
 
-    // Decompress lzma2 and extract tar archive.
-    // lzma_rust2::Lzma2Reader implements std::io::Read for lzma2 streams.
-    let mut decompressed = Vec::new();
-    {
-        let mut reader = lzma_rust2::Lzma2Reader::new(&compressed[..], 1 << 26, None);
-        std::io::Read::read_to_end(&mut reader, &mut decompressed)?;
-    }
-    let mut archive = tar::Archive::new(decompressed.as_slice());
-    archive.unpack(model_dir)?;
-
-    // Verify .so exists after extraction
-    if !ort_lib_path.exists() {
-        // Walk subdirectories recursively
-        let found = find_file_recursive(model_dir, "libonnxruntime.so");
-        if let Some(found_path) = found {
-            std::fs::copy(&found_path, &ort_lib_path)?;
-        } else {
-            tracing::warn!(
-                "libonnxruntime.so not found in extracted archive at {}. \
-                 ONNX Runtime will attempt to load from system paths.",
-                model_dir.display()
-            );
-        }
-    }
-
-    if ort_lib_path.exists() {
-        tracing::info!(
-            "ONNX Runtime .so available at {} ({} bytes)",
-            ort_lib_path.display(),
-            ort_lib_path.metadata().map(|m| m.len()).unwrap_or(0)
-        );
-    }
-
-    Ok(ort_lib_path)
-}
-
-#[cfg(not(target_os = "android"))]
-fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
-    for entry in std::fs::read_dir(dir).ok()? {
-        let entry = entry.ok()?;
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_file_recursive(&path, filename) {
-                return Some(found);
-            }
-        } else if path.file_name().map(|n| n == filename).unwrap_or(false) {
-            return Some(path);
-        }
-    }
-    None
+    Ok(())
 }
 
 fn verify_file(
@@ -295,6 +215,7 @@ fn sha256_file(path: &Path) -> anyhow::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+#[allow(dead_code)]
 async fn download_file(
     client: &reqwest::Client,
     url: &str,
