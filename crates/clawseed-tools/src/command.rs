@@ -1,11 +1,13 @@
-//! Command options and execution shared by synchronous and background tools.
+//! Platform-neutral command execution protocol, executor registry, and tool plumbing.
 
-use crate::shell::{CommandOutput, CommandTermination};
+use async_trait::async_trait;
 use clawseed_api::tool::ToolResult;
-use clawseed_api::tool_context::ToolContext;
+use clawseed_api::tool_context::{BindMount, ToolContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -14,33 +16,176 @@ pub const MAX_BACKGROUND_TIMEOUT_SECS: u64 = 3600;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_048_576;
 const MAX_OUTPUT_BYTES: usize = 4 * 1_024 * 1_024;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandBackend {
-    #[default]
-    #[serde(alias = "android")]
-    Host,
-    Linux,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandTermination {
+    Exited,
+    TimedOut,
+    Cancelled,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub termination: CommandTermination,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Opaque command backend identifier.
+///
+/// Backends are supplied by registered [`CommandExecutor`] adapters, so the
+/// protocol does not enumerate platform-specific runtime names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommandBackend(String);
+
+impl CommandBackend {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Default native workspace shell backend.
+    pub fn host() -> Self {
+        Self::new("host")
+    }
+
+    /// User-space Linux runtime backend when registered by the host adapter.
+    pub fn linux() -> Self {
+        Self::new("linux")
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for CommandBackend {
+    fn default() -> Self {
+        Self::host()
+    }
+}
+
+impl fmt::Display for CommandBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CommandOptions {
     pub backend: CommandBackend,
     pub timeout: Duration,
     pub max_output_bytes: usize,
 }
 
+/// Platform-neutral command execution request.
+pub struct CommandRequest<'a> {
+    pub command: &'a str,
+    pub workspace: &'a Path,
+    pub timeout: Duration,
+    pub max_output_bytes: usize,
+    pub cancel_rx: Option<watch::Receiver<bool>>,
+    pub runtime_dir: Option<PathBuf>,
+    pub mounts: &'a [BindMount],
+}
+
+/// Concrete execution backend adapter (host shell, container runtime, etc.).
+#[async_trait]
+pub trait CommandExecutor: Send + Sync {
+    /// Canonical backend id exposed in tool schemas.
+    fn id(&self) -> &str;
+
+    /// Optional legacy aliases accepted but not advertised in schemas.
+    fn aliases(&self) -> &[&str] {
+        &[]
+    }
+
+    /// Human-readable capability description for tool schemas.
+    fn description(&self) -> &str;
+
+    async fn execute(&self, request: CommandRequest<'_>) -> anyhow::Result<CommandOutput>;
+}
+
+/// Registry of command executor adapters for one runtime instance.
+pub struct CommandRuntime {
+    executors: Vec<Arc<dyn CommandExecutor>>,
+    default_backend: CommandBackend,
+}
+
+impl CommandRuntime {
+    pub fn new(executors: Vec<Arc<dyn CommandExecutor>>, default_backend: CommandBackend) -> Self {
+        Self {
+            executors,
+            default_backend,
+        }
+    }
+
+    /// Default runtime assembled by the active platform adapter.
+    pub fn standard() -> Arc<Self> {
+        crate::platform::command_runtime()
+    }
+
+    pub fn default_backend(&self) -> &CommandBackend {
+        &self.default_backend
+    }
+
+    pub fn executors(&self) -> &[Arc<dyn CommandExecutor>] {
+        &self.executors
+    }
+
+    /// Whether an executor for this canonical backend id is registered.
+    pub fn has_backend(&self, backend_id: &str) -> bool {
+        self.resolve_backend(backend_id).is_some()
+    }
+
+    /// Resolve a canonical backend id or adapter alias to the canonical id.
+    pub fn resolve_backend(&self, raw: &str) -> Option<CommandBackend> {
+        self.executors
+            .iter()
+            .find(|executor| executor.id() == raw || executor.aliases().contains(&raw))
+            .map(|executor| CommandBackend::new(executor.id()))
+    }
+
+    fn backend_list(&self) -> String {
+        self.executors
+            .iter()
+            .map(|executor| executor.id().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    async fn execute(
+        &self,
+        backend: &CommandBackend,
+        request: CommandRequest<'_>,
+    ) -> anyhow::Result<CommandOutput> {
+        let executor = self
+            .executors
+            .iter()
+            .find(|executor| executor.id() == backend.as_str())
+            .ok_or_else(|| anyhow::anyhow!("unknown command backend: {backend}"))?;
+        executor.execute(request).await
+    }
+}
+
 impl CommandOptions {
     pub(crate) fn from_args(
         args: &Value,
-        default_backend: CommandBackend,
+        runtime: &CommandRuntime,
+        default_backend: &CommandBackend,
         default_timeout_secs: u64,
         max_timeout_secs: u64,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, String> {
         let backend = match args.get("backend") {
-            None => default_backend,
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|_| "backend must be host, android, or linux")?,
+            None => default_backend.clone(),
+            Some(value) => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| format!("backend must be one of: {}", runtime.backend_list()))?;
+                runtime
+                    .resolve_backend(raw)
+                    .ok_or_else(|| format!("backend must be one of: {}", runtime.backend_list()))?
+            }
         };
         let timeout = match args.get("timeout_secs") {
             None => default_timeout_secs,
@@ -65,19 +210,34 @@ impl CommandOptions {
     }
 }
 
-pub(crate) fn command_schema(max_timeout_secs: u64) -> Value {
+pub(crate) fn command_schema(runtime: &CommandRuntime, max_timeout_secs: u64) -> Value {
+    let backends: Vec<&str> = runtime
+        .executors()
+        .iter()
+        .map(|executor| executor.id())
+        .collect();
+    let backend_details = runtime
+        .executors()
+        .iter()
+        .map(|executor| format!("{}: {}", executor.id(), executor.description()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let default_backend = runtime.default_backend().as_str();
     json!({
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": "Shell command to run in the workspace"},
             "backend": {
-                "type": "string", "enum": ["host", "android", "linux"], "default": "host",
-                "description": "Use host or android for the native shell. Use linux for the installed Linux runtime. Query runtime_status to check readiness and bundled components. An unavailable Linux runtime returns an error."
+                "type": "string",
+                "enum": backends,
+                "default": default_backend,
+                "description": format!("Command backend. {backend_details}. Default: {default_backend}.")
             },
             "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_timeout_secs},
             "max_output_bytes": {"type": "integer", "minimum": 1024, "maximum": MAX_OUTPUT_BYTES}
         },
-        "required": ["command"], "additionalProperties": false
+        "required": ["command"],
+        "additionalProperties": false
     })
 }
 
@@ -94,7 +254,8 @@ pub(crate) fn failure(message: impl Into<String>) -> ToolResult {
 pub(crate) async fn execute_sync(
     args: Value,
     ctx: &dyn ToolContext,
-    default_backend: CommandBackend,
+    runtime: &CommandRuntime,
+    default_backend: &CommandBackend,
     default_timeout_secs: u64,
     runtime_dir: Option<PathBuf>,
 ) -> anyhow::Result<ToolResult> {
@@ -107,6 +268,7 @@ pub(crate) async fn execute_sync(
     };
     let options = match CommandOptions::from_args(
         &args,
+        runtime,
         default_backend,
         default_timeout_secs,
         MAX_SYNC_TIMEOUT_SECS,
@@ -114,7 +276,9 @@ pub(crate) async fn execute_sync(
         Ok(options) => options,
         Err(error) => return Ok(failure(error)),
     };
+    let timeout_secs = options.timeout.as_secs();
     let result = match run_workspace_command(
+        runtime,
         command,
         ctx.workspace_dir(),
         options,
@@ -128,10 +292,9 @@ pub(crate) async fn execute_sync(
         Err(error) => return Ok(failure(error.to_string())),
     };
     let error = match result.termination {
-        CommandTermination::TimedOut => Some(format!(
-            "Command timed out after {} seconds",
-            options.timeout.as_secs()
-        )),
+        CommandTermination::TimedOut => {
+            Some(format!("Command timed out after {timeout_secs} seconds"))
+        }
         CommandTermination::Cancelled => Some("Command was cancelled".into()),
         CommandTermination::Exited if result.exit_code != Some(0) => {
             Some(if result.stderr.is_empty() {
@@ -152,12 +315,13 @@ pub(crate) async fn execute_sync(
 }
 
 pub(crate) async fn run_workspace_command(
+    runtime: &CommandRuntime,
     command: &str,
     workspace: &Path,
     options: CommandOptions,
     cancel_rx: Option<watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
-    mounts: &[clawseed_api::tool_context::BindMount],
+    mounts: &[BindMount],
 ) -> anyhow::Result<CommandOutput> {
     if cancel_rx.as_ref().is_some_and(|cancel| *cancel.borrow()) {
         return Ok(CommandOutput {
@@ -172,36 +336,20 @@ pub(crate) async fn run_workspace_command(
         "workspace is not a directory: {}",
         workspace.display()
     );
-    #[cfg(unix)]
-    match options.backend {
-        CommandBackend::Host => {
-            crate::shell::run_shell_command(
+    runtime
+        .execute(
+            &options.backend,
+            CommandRequest {
                 command,
                 workspace,
-                options.timeout,
-                options.max_output_bytes,
-                cancel_rx,
-            )
-            .await
-        }
-        CommandBackend::Linux => {
-            crate::linux_exec::run_linux_command(
-                command,
-                workspace,
-                options.timeout,
-                options.max_output_bytes,
+                timeout: options.timeout,
+                max_output_bytes: options.max_output_bytes,
                 cancel_rx,
                 runtime_dir,
                 mounts,
-            )
-            .await
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (command, options, cancel_rx, runtime_dir, mounts);
-        anyhow::bail!("command execution is only supported on Unix platforms")
-    }
+            },
+        )
+        .await
 }
 
 #[cfg(test)]
@@ -210,15 +358,17 @@ mod tests {
 
     #[test]
     fn validates_backend_and_limits_without_falling_back() {
-        let parse = |args| CommandOptions::from_args(&args, CommandBackend::Host, 30, 300);
-        assert_eq!(parse(json!({})).unwrap().backend, CommandBackend::Host);
+        let runtime = CommandRuntime::standard();
+        let default = CommandBackend::host();
+        let parse = |args| CommandOptions::from_args(&args, &runtime, &default, 30, 300);
+        assert_eq!(parse(json!({})).unwrap().backend, CommandBackend::host());
         assert_eq!(
             parse(json!({"backend":"android"})).unwrap().backend,
-            CommandBackend::Host
+            CommandBackend::host()
         );
         assert_eq!(
             parse(json!({"backend":"linux"})).unwrap().backend,
-            CommandBackend::Linux
+            CommandBackend::linux()
         );
         for args in [
             json!({"backend":"unknown"}),
@@ -231,11 +381,27 @@ mod tests {
             assert!(parse(args).is_err());
         }
     }
+
+    #[test]
+    fn schema_advertises_registered_backends_only() {
+        let runtime = CommandRuntime::new(
+            vec![Arc::new(crate::shell::HostShellExecutor)],
+            CommandBackend::host(),
+        );
+        let schema = command_schema(&runtime, 30);
+        assert_eq!(
+            schema["properties"]["backend"]["enum"],
+            json!(["host"]),
+            "android is an accepted alias, not an advertised backend"
+        );
+        assert_eq!(schema["properties"]["backend"]["default"], "host");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn synchronous_tools_share_backend_routing_and_do_not_fall_back() {
         use clawseed_api::tool::Tool;
-        let (runtime, context) = crate::linux_exec::tests::fake_runtime();
+        let (runtime, context) = crate::platform::linux::tests::fake_runtime();
         let shell = crate::shell::ShellTool::new();
         for backend in [None, Some("host"), Some("android")] {
             let mut args = json!({"command":"printf host"});
@@ -247,10 +413,12 @@ mod tests {
             assert_eq!(result.output, "host");
             assert!(!runtime.path().join("launched").exists());
         }
+        let command_runtime = CommandRuntime::standard();
         let result = execute_sync(
             json!({"command":"printf linux", "backend":"linux"}),
             &context,
-            CommandBackend::Host,
+            &command_runtime,
+            &CommandBackend::host(),
             30,
             Some(runtime.path().into()),
         )
@@ -263,7 +431,8 @@ mod tests {
         let result = execute_sync(
             json!({"command":"touch should-not-run", "backend":"linux"}),
             &context,
-            CommandBackend::Host,
+            &command_runtime,
+            &CommandBackend::host(),
             30,
             Some(missing.path().into()),
         )
@@ -277,9 +446,11 @@ mod tests {
     #[tokio::test]
     async fn cancellation_before_dispatch_never_starts_a_process() {
         let workspace = tempfile::tempdir().unwrap();
-        for backend in [CommandBackend::Host, CommandBackend::Linux] {
+        let runtime = CommandRuntime::standard();
+        for backend in [CommandBackend::host(), CommandBackend::linux()] {
             let (_sender, receiver) = watch::channel(true);
             let output = run_workspace_command(
+                &runtime,
                 "touch should-not-run",
                 workspace.path(),
                 CommandOptions {

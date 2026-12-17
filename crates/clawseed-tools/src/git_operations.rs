@@ -10,11 +10,20 @@ pub struct GitOperationsTool {
     /// Execution resolves against `ctx.workspace_dir()` (the session tool cwd).
     #[allow(dead_code)]
     workspace_dir: std::path::PathBuf,
+    git_executable: Option<std::path::PathBuf>,
 }
 
 impl GitOperationsTool {
     pub fn new(workspace_dir: std::path::PathBuf) -> Self {
-        Self { workspace_dir }
+        Self {
+            workspace_dir,
+            git_executable: crate::platform::capabilities::git_executable(),
+        }
+    }
+
+    /// Whether the git executable is available on this host.
+    pub fn is_available() -> bool {
+        crate::platform::capabilities::git_executable().is_some()
     }
 
     /// Sanitize git arguments to prevent injection attacks
@@ -107,7 +116,11 @@ impl GitOperationsTool {
         args: &[&str],
         working_dir: &std::path::Path,
     ) -> anyhow::Result<String> {
-        let output = tokio::process::Command::new("git")
+        let git = self
+            .git_executable
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("git executable is not available on PATH"))?;
+        let output = tokio::process::Command::new(git)
             .args(args)
             .current_dir(working_dir)
             .output()

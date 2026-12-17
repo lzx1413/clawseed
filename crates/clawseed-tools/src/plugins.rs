@@ -358,7 +358,7 @@ struct PluginSession {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    runtime_guard: Option<crate::linux_exec::LinuxPluginGuard>,
+    runtime_guard: Option<crate::platform::plugins::PluginRuntimeGuard>,
 }
 
 struct PluginClient {
@@ -510,7 +510,10 @@ impl PluginClient {
             .runtime_guard
             .as_ref()
             .ok_or_else(|| anyhow!("plugin runtime guard is unavailable"))?;
-        let out_root = runtime.out_dir().to_path_buf();
+        let out_root = runtime
+            .out_dir()
+            .ok_or_else(|| anyhow!("plugin runtime output directory is unavailable"))?
+            .to_path_buf();
         let workspace_mount = runtime.workspace_mount().map(Path::to_path_buf);
         let admitter = ctx.media_admitter();
         // Every scoped directory (outputs, media inputs, fetched workspace
@@ -581,41 +584,36 @@ impl PluginClient {
     }
 
     async fn spawn(&self) -> Result<PluginSession> {
-        #[cfg(unix)]
-        {
-            let permissions = crate::linux_exec::LinuxPluginPermissions {
-                workspace: &self.manifest.permissions.workspace,
-                network: &self.manifest.permissions.network,
-                environment: &self.manifest.permissions.environment,
-            };
-            let (child, runtime_guard) = crate::linux_exec::spawn_linux_plugin(
-                &self.manifest.runtime.language,
-                &self.entry,
-                &self.root,
-                &self.workspace,
-                None,
-                &self.manifest.plugin_id,
-                &permissions,
-                &self.mounts,
-            )
+        let permissions = crate::platform::plugins::PluginPermissions {
+            workspace: &self.manifest.permissions.workspace,
+            network: &self.manifest.permissions.network,
+            environment: &self.manifest.permissions.environment,
+        };
+        let (child, runtime_guard) = crate::platform::plugin_runtime()
+            .spawn(crate::platform::plugins::PluginSpawnRequest {
+                language: &self.manifest.runtime.language,
+                entry: &self.entry,
+                plugin_root: &self.root,
+                workspace: &self.workspace,
+                runtime_dir: None,
+                plugin_id: &self.manifest.plugin_id,
+                permissions: &permissions,
+                mounts: &self.mounts,
+            })
             .await
             .with_context(|| {
                 format!(
-                    "Linux runtime is required for plugin {}",
+                    "plugin runtime is required for plugin {}",
                     self.manifest.plugin_id
                 )
             })?;
-            self.take_session(child, Some(runtime_guard))
-        }
-
-        #[cfg(not(unix))]
-        bail!("Linux runtime plugins require a Unix host");
+        self.take_session(child, Some(runtime_guard))
     }
 
     fn take_session(
         &self,
         mut child: Child,
-        runtime_guard: Option<crate::linux_exec::LinuxPluginGuard>,
+        runtime_guard: Option<crate::platform::plugins::PluginRuntimeGuard>,
     ) -> Result<PluginSession> {
         let stdin = child
             .stdin
@@ -1585,7 +1583,7 @@ pub async fn load_plugin_tools_with_mounts(
     // Sessions that died with the process (app update, force stop, crash) leave
     // their task directory behind, including a full workspace snapshot. Reclaim
     // them once per process, even when no plugin is installed any more.
-    crate::linux_exec::sweep_stale_task_dirs_once(None);
+    crate::platform::linux::sweep_stale_task_dirs_once(None);
     // Installed plugins always load. Which persona may use them is decided
     // by per-persona tool admission, not by a global master switch.
     if config.max_loaded == 0 {

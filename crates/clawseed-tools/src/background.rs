@@ -1,5 +1,6 @@
-use crate::command::{CommandBackend, CommandOptions, run_workspace_command};
-use crate::shell::CommandTermination;
+use crate::command::{
+    CommandBackend, CommandOptions, CommandRuntime, CommandTermination, run_workspace_command,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use clawseed_api::tool::{Tool, ToolResult};
@@ -102,6 +103,7 @@ pub struct BackgroundJobManager {
     permits: Arc<Semaphore>,
     limits: BackgroundLimits,
     event_sink: Option<BackgroundEventSink>,
+    runtime: Arc<CommandRuntime>,
     store: Option<JobStore>,
     storage_error: bool,
 }
@@ -117,9 +119,14 @@ impl BackgroundJobManager {
             permits: Arc::new(Semaphore::new(limits.max_running)),
             limits,
             event_sink,
+            runtime: CommandRuntime::standard(),
             store: None,
             storage_error: false,
         })
+    }
+
+    pub fn command_runtime(&self) -> &Arc<CommandRuntime> {
+        &self.runtime
     }
 
     /// Keep bounded results across gateway restarts. Never replay commands.
@@ -221,7 +228,7 @@ impl BackgroundJobManager {
             command,
             workspace,
             CommandOptions {
-                backend: CommandBackend::Host,
+                backend: CommandBackend::host(),
                 timeout: self.limits.timeout,
                 max_output_bytes: self.limits.max_output_bytes,
             },
@@ -267,7 +274,7 @@ impl BackgroundJobManager {
         let job_id = Uuid::new_v4().to_string();
         let snapshot = BackgroundJobSnapshot {
             job_id: job_id.clone(),
-            backend: options.backend,
+            backend: options.backend.clone(),
             status: BackgroundJobStatus::Queued,
             created_at: Utc::now(),
             started_at: None,
@@ -398,6 +405,7 @@ impl BackgroundJobManager {
         }
 
         let result = run_workspace_command(
+            &self.runtime,
             &command,
             &workspace,
             options,
@@ -458,7 +466,7 @@ impl BackgroundJobManager {
         if let Some(sink) = &self.event_sink {
             sink(BackgroundJobEvent {
                 job_id: snapshot.job_id.clone(),
-                backend: snapshot.backend,
+                backend: snapshot.backend.clone(),
                 status: snapshot.status,
                 exit_code: snapshot.exit_code,
                 error: snapshot.error.clone(),
@@ -515,11 +523,14 @@ impl Tool for BackgroundRunTool {
     }
 
     fn description(&self) -> &str {
-        "Start a workspace command on host (Android/native shell) or linux (PRoot) and return its job ID immediately; defaults to host. Use background_status/background_cancel to manage it."
+        "Start a workspace command on the selected backend and return its job ID immediately; defaults to host. Use background_status/background_cancel to manage it."
     }
 
     fn parameters_schema(&self) -> Value {
-        crate::command::command_schema(crate::command::MAX_BACKGROUND_TIMEOUT_SECS)
+        crate::command::command_schema(
+            self.manager.command_runtime(),
+            crate::command::MAX_BACKGROUND_TIMEOUT_SECS,
+        )
     }
 
     async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
@@ -528,12 +539,13 @@ impl Tool for BackgroundRunTool {
         };
         let options = match CommandOptions::from_args(
             &args,
-            CommandBackend::Host,
+            self.manager.command_runtime(),
+            &CommandBackend::host(),
             DEFAULT_TIMEOUT_SECS,
             crate::command::MAX_BACKGROUND_TIMEOUT_SECS,
         ) {
             Ok(options) => options,
-            Err(error) => return Ok(failure(error)),
+            Err(error) => return Ok(failure(&error)),
         };
         match self.manager.start_with_runtime_and_mounts(
             command.to_string(),
@@ -647,7 +659,7 @@ mod tests {
     fn snapshot(status: BackgroundJobStatus) -> BackgroundJobSnapshot {
         BackgroundJobSnapshot {
             job_id: Uuid::new_v4().to_string(),
-            backend: CommandBackend::Linux,
+            backend: CommandBackend::linux(),
             status,
             created_at: Utc::now(),
             started_at: None,
@@ -917,7 +929,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn linux_jobs_use_shared_runner_and_report_backend_in_events() {
-        let (runtime, context) = crate::linux_exec::tests::fake_runtime();
+        let (runtime, context) = crate::platform::linux::tests::fake_runtime();
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let sink: BackgroundEventSink = Arc::new(move |event| {
             let _ = sender.send(event);
@@ -928,14 +940,14 @@ mod tests {
                 "printf out; printf err >&2; exit 7".into(),
                 context.workspace_dir().into(),
                 CommandOptions {
-                    backend: CommandBackend::Linux,
+                    backend: CommandBackend::linux(),
                     timeout: Duration::from_secs(2),
                     max_output_bytes: 1024,
                 },
                 Some(runtime.path().into()),
             )
             .unwrap();
-        assert_eq!(started.backend, CommandBackend::Linux);
+        assert_eq!(started.backend, CommandBackend::linux());
         let completed = wait_terminal(&manager, &started.job_id).await;
         assert_eq!(completed.status, BackgroundJobStatus::Failed);
         assert_eq!(completed.exit_code, Some(7));
@@ -946,7 +958,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(event.backend, CommandBackend::Linux);
+        assert_eq!(event.backend, CommandBackend::linux());
         assert_eq!(event.job_id, started.job_id);
         assert!(receiver.try_recv().is_err());
     }
@@ -954,10 +966,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn linux_jobs_can_be_cancelled_while_running_or_queued() {
-        let (runtime, context) = crate::linux_exec::tests::fake_runtime();
+        let (runtime, context) = crate::platform::linux::tests::fake_runtime();
         let manager = test_manager(1, 2, Duration::from_secs(30), 1024);
         let options = CommandOptions {
-            backend: CommandBackend::Linux,
+            backend: CommandBackend::linux(),
             timeout: Duration::from_secs(30),
             max_output_bytes: 1024,
         };
@@ -965,7 +977,7 @@ mod tests {
             .start_with_runtime(
                 "sleep 30".into(),
                 context.workspace_dir().into(),
-                options,
+                options.clone(),
                 Some(runtime.path().into()),
             )
             .unwrap();
@@ -1012,10 +1024,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn linux_timeout_captures_bounded_output() {
-        let (runtime, context) = crate::linux_exec::tests::fake_runtime();
+        let (runtime, context) = crate::platform::linux::tests::fake_runtime();
         let manager = test_manager(1, 1, Duration::from_secs(5), 1024);
         let options = CommandOptions {
-            backend: CommandBackend::Linux,
+            backend: CommandBackend::linux(),
             timeout: Duration::from_secs(5),
             max_output_bytes: 4,
         };
@@ -1023,7 +1035,7 @@ mod tests {
             .start_with_runtime(
                 "printf 123456".into(),
                 context.workspace_dir().into(),
-                options,
+                options.clone(),
                 Some(runtime.path().into()),
             )
             .unwrap();
@@ -1049,7 +1061,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn rejects_invalid_backend_before_queuing() {
-        let (_, context) = crate::linux_exec::tests::fake_runtime();
+        let (_, context) = crate::platform::linux::tests::fake_runtime();
         let manager = BackgroundJobManager::new(None);
         let tool = BackgroundRunTool::new(manager.clone());
         let result = tool

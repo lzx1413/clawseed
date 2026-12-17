@@ -1,0 +1,71 @@
+//! Platform command adapter selection.
+//!
+//! The neutral command protocol lives in [`crate::command`]. This module wires
+//! concrete execution adapters for the active target so protocol code never
+//! branches on the host OS.
+
+use std::sync::Arc;
+
+use crate::command::{CommandBackend, CommandExecutor, CommandRuntime};
+
+pub(crate) mod capabilities;
+pub(crate) mod fs;
+pub(crate) mod linux;
+pub(crate) mod plugins;
+#[cfg(unix)]
+pub(crate) mod unix;
+
+/// Active plugin runtime adapter for this target.
+pub(crate) fn plugin_runtime() -> &'static dyn plugins::PluginRuntime {
+    #[cfg(unix)]
+    {
+        &linux::LinuxPluginRuntime
+    }
+    #[cfg(not(unix))]
+    {
+        &plugins::UnsupportedPluginRuntime
+    }
+}
+
+/// Whether the active platform provides a native host shell executor.
+pub(crate) fn host_command_available() -> bool {
+    command_runtime().has_backend("host")
+}
+
+/// Platform-specific tool adapters available for the active runtime.
+pub(crate) fn supplemental_tools() -> Vec<Box<dyn clawseed_api::tool::Tool>> {
+    let runtime = command_runtime();
+    let mut tools: Vec<Box<dyn clawseed_api::tool::Tool>> = Vec::new();
+    if runtime.has_backend("linux") {
+        tools.push(Box::new(crate::linux_exec::LinuxExecTool::new()));
+        tools.push(Box::new(crate::linux_exec::RuntimeStatusTool::new()));
+    }
+    tools
+}
+
+/// Append platform system bind mounts required inside Linux guest runtimes.
+pub(crate) fn append_linux_guest_system_mounts(cmd: &mut tokio::process::Command, tawcroot: bool) {
+    #[cfg(any(target_os = "android", feature = "android"))]
+    {
+        if tawcroot {
+            cmd.args(["-b", "/system:/system", "-b", "/apex:/apex"]);
+        } else {
+            cmd.args(["-b", "/system", "-b", "/apex"]);
+        }
+    }
+    #[cfg(not(any(target_os = "android", feature = "android")))]
+    {
+        let _ = (cmd, tawcroot);
+    }
+}
+
+/// Build the default command runtime from the adapters available on this target.
+pub(crate) fn command_runtime() -> Arc<CommandRuntime> {
+    let mut executors: Vec<Arc<dyn CommandExecutor>> = Vec::new();
+    #[cfg(unix)]
+    {
+        executors.push(Arc::new(crate::shell::HostShellExecutor));
+        executors.push(Arc::new(linux::LinuxCommandExecutor));
+    }
+    Arc::new(CommandRuntime::new(executors, CommandBackend::host()))
+}

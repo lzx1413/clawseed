@@ -13,29 +13,14 @@ pub(super) struct JobStore {
 impl JobStore {
     pub(super) fn open(directory: PathBuf) -> io::Result<Self> {
         std::fs::create_dir_all(&directory)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-        }
+        crate::platform::fs::secure_directory(&directory)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(directory.join("store.lock"))?;
-        // Rust's File::try_lock still returns Unsupported on Android. Use the
-        // native flock operation there, matching std's Linux locking semantics.
-        #[cfg(target_os = "android")]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor remains open for the store's lifetime.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        #[cfg(not(target_os = "android"))]
-        lock.try_lock().map_err(io::Error::other)?;
+        crate::platform::fs::try_lock_exclusive(&lock)?;
         Ok(Self {
             directory,
             _lock: lock,

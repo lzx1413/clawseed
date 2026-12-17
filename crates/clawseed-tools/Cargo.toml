@@ -49,4 +49,4 @@ rquickjs-sys = { workspace = true, features = ["bindgen"] }
 
 [features]
 rag-pdf = ["pdf-extract"]
-android = []
+android = ["clawseed-config/android", "clawseed-memory/android"]

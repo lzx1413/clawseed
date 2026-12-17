@@ -12,16 +12,23 @@ const TIMEOUT_SECS: u64 = 30;
 
 /// Search file contents by regex pattern within the workspace.
 ///
-/// Uses ripgrep (`rg`) when available, falling back to `grep -rn -E`.
-/// All searches are confined to the workspace directory.
+/// Uses ripgrep (`rg`) when available, falling back to `grep`. Capability
+/// detection lives in the platform adapter; when neither executable exists the
+/// tool reports a clear error and is skipped by the registry.
 pub struct ContentSearchTool {
-    has_rg: bool,
+    backend: Option<crate::platform::capabilities::SearchBackend>,
 }
 
 impl ContentSearchTool {
     pub fn new() -> Self {
-        let has_rg = which::which("rg").is_ok();
-        Self { has_rg }
+        Self {
+            backend: crate::platform::capabilities::search_backend(),
+        }
+    }
+
+    /// Whether a supported content-search executable is available.
+    pub fn is_available() -> bool {
+        crate::platform::capabilities::search_backend().is_some()
     }
 }
 
@@ -39,7 +46,7 @@ impl Tool for ContentSearchTool {
 
     fn description(&self) -> &str {
         "Search file contents by regex pattern within the workspace. \
-         Supports ripgrep (rg) with grep fallback. \
+         Uses the available ripgrep (rg) or grep executable. \
          Output modes: 'content' (matching lines with context), \
          'files_with_matches' (file paths only), 'count' (match counts per file). \
          Example: pattern='fn main', include='*.rs', output_mode='content'."
@@ -206,8 +213,19 @@ impl Tool for ContentSearchTool {
             }
         };
 
+        // --- Capability check ---
+        let Some(backend) = self.backend.as_ref() else {
+            return Ok(ToolResult {
+                media: Vec::new(),
+                success: false,
+                output: String::new(),
+                error: Some("No supported content search executable found (rg or grep).".into()),
+                presentation: None,
+            });
+        };
+
         // --- Multiline check for grep fallback ---
-        if multiline && !self.has_rg {
+        if multiline && !backend.is_ripgrep() {
             return Ok(ToolResult {
                 media: Vec::new(),
                 success: false,
@@ -220,8 +238,9 @@ impl Tool for ContentSearchTool {
         }
 
         // --- Build and execute command ---
-        let mut cmd = if self.has_rg {
+        let mut cmd = if backend.is_ripgrep() {
             build_rg_command(
+                backend.program(),
                 pattern,
                 &resolved_canon,
                 output_mode,
@@ -233,6 +252,7 @@ impl Tool for ContentSearchTool {
             )
         } else {
             build_grep_command(
+                backend.program(),
                 pattern,
                 &resolved_canon,
                 output_mode,
@@ -300,7 +320,7 @@ impl Tool for ContentSearchTool {
             .unwrap_or_else(|_| ctx.workspace_dir().to_path_buf());
 
         // --- Parse and format output ---
-        let formatted = if self.has_rg {
+        let formatted = if backend.is_ripgrep() {
             format_rg_output(&raw_stdout, &workspace_canon, output_mode, max_results)
         } else {
             format_grep_output(&raw_stdout, &workspace_canon, output_mode, max_results)
@@ -327,6 +347,7 @@ impl Tool for ContentSearchTool {
 
 #[allow(clippy::too_many_arguments)]
 fn build_rg_command(
+    program: &std::path::Path,
     pattern: &str,
     search_path: &std::path::Path,
     output_mode: &str,
@@ -336,7 +357,7 @@ fn build_rg_command(
     context_after: usize,
     multiline: bool,
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new("rg");
+    let mut cmd = std::process::Command::new(program);
 
     // Use line-based output for structured parsing
     cmd.arg("--no-heading");
@@ -382,7 +403,9 @@ fn build_rg_command(
     cmd
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_grep_command(
+    program: &std::path::Path,
     pattern: &str,
     search_path: &std::path::Path,
     output_mode: &str,
@@ -391,7 +414,7 @@ fn build_grep_command(
     context_before: usize,
     context_after: usize,
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new("grep");
+    let mut cmd = std::process::Command::new(program);
 
     cmd.arg("-r"); // recursive
     cmd.arg("-n"); // line numbers

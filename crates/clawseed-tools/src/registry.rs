@@ -109,33 +109,24 @@ use crate::background::{
     BackgroundCancelTool, BackgroundEventSink, BackgroundJobManager, BackgroundRunTool,
     BackgroundStatusTool,
 };
-#[cfg(not(feature = "android"))]
 use crate::backup_tool::BackupTool;
 use crate::calculator::CalculatorTool;
 use crate::content_search::ContentSearchTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_add::CronAddTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_list::CronListTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_remove::CronRemoveTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_run::CronRunTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_runs::CronRunsTool;
-#[cfg(not(feature = "android"))]
 use crate::cron_update::CronUpdateTool;
 use crate::csv_process::CsvProcessTool;
 use crate::file_edit::FileEditTool;
 use crate::file_read::FileReadTool;
 use crate::file_write::FileWriteTool;
-#[cfg(not(feature = "android"))]
 use crate::git_operations::GitOperationsTool;
 use crate::glob_search::GlobSearchTool;
 use crate::http_request::HttpRequestTool;
 use crate::javascript::JavaScriptTool;
 use crate::knowledge_tool::KnowledgeTool;
-use crate::linux_exec::{LinuxExecTool, RuntimeStatusTool};
 use crate::media_read::MediaReadTool;
 use crate::memory_export::MemoryExportTool;
 use crate::memory_forget::MemoryForgetTool;
@@ -167,7 +158,7 @@ use crate::web_search_tool::WebSearchTool;
 /// when their `enabled` flag is set in the config. When `allowed_domains`
 /// is empty and the tool is enabled, all domains are permitted.
 pub fn all_tools(
-    #[cfg_attr(feature = "android", allow(unused))] workspace_dir: PathBuf,
+    workspace_dir: PathBuf,
     config: &Config,
     memory: Arc<dyn clawseed_api::memory_traits::Memory>,
 ) -> Vec<Box<dyn Tool>> {
@@ -176,7 +167,7 @@ pub fn all_tools(
 
 /// Return all built-in tools and optionally publish terminal background-job events.
 pub fn all_tools_with_background_events(
-    #[cfg_attr(feature = "android", allow(unused))] workspace_dir: PathBuf,
+    workspace_dir: PathBuf,
     config: &Config,
     memory: Arc<dyn clawseed_api::memory_traits::Memory>,
     background_event_sink: Option<BackgroundEventSink>,
@@ -186,7 +177,7 @@ pub fn all_tools_with_background_events(
 
 /// Return all built-ins with transport-specific runtime handlers.
 pub fn all_tools_with_runtime(
-    #[cfg_attr(feature = "android", allow(unused))] workspace_dir: PathBuf,
+    workspace_dir: PathBuf,
     config: &Config,
     memory: Arc<dyn clawseed_api::memory_traits::Memory>,
     background_event_sink: Option<BackgroundEventSink>,
@@ -205,10 +196,8 @@ pub fn all_tools_with_runtime(
             ask_user_handler.unwrap_or_else(|| Arc::new(CliAskUserHandler)),
         )),
         Box::new(BackgroundCancelTool::new(background_manager.clone())),
-        Box::new(BackgroundRunTool::new(background_manager.clone())),
-        Box::new(BackgroundStatusTool::new(background_manager)),
+        Box::new(BackgroundStatusTool::new(background_manager.clone())),
         Box::new(CalculatorTool::new()),
-        Box::new(ContentSearchTool::new()),
         Box::new(CsvProcessTool::new()),
         Box::new(FileEditTool::new()),
         Box::new(FileReadTool::new()),
@@ -216,20 +205,25 @@ pub fn all_tools_with_runtime(
         Box::new(GlobSearchTool::new()),
         Box::new(JavaScriptTool::new()),
     ];
+    if crate::platform::host_command_available() {
+        tools.push(Box::new(BackgroundRunTool::new(background_manager.clone())));
+    }
+    if ContentSearchTool::is_available() {
+        tools.push(Box::new(ContentSearchTool::new()));
+    }
 
-    #[cfg(not(feature = "android"))]
-    {
-        tools.push(Box::new(BackupTool::new(
-            workspace_dir.clone(),
-            Vec::new(),
-            10,
-        )));
-        tools.push(Box::new(CronAddTool::new()));
-        tools.push(Box::new(CronListTool::new()));
-        tools.push(Box::new(CronRemoveTool::new()));
-        tools.push(Box::new(CronRunTool::new()));
-        tools.push(Box::new(CronRunsTool::new()));
-        tools.push(Box::new(CronUpdateTool::new()));
+    tools.push(Box::new(BackupTool::new(
+        workspace_dir.clone(),
+        Vec::new(),
+        10,
+    )));
+    tools.push(Box::new(CronAddTool::new()));
+    tools.push(Box::new(CronListTool::new()));
+    tools.push(Box::new(CronRemoveTool::new()));
+    tools.push(Box::new(CronRunTool::new()));
+    tools.push(Box::new(CronRunsTool::new()));
+    tools.push(Box::new(CronUpdateTool::new()));
+    if GitOperationsTool::is_available() {
         tools.push(Box::new(GitOperationsTool::new(workspace_dir.clone())));
     }
 
@@ -250,7 +244,6 @@ pub fn all_tools_with_runtime(
     tools.push(Box::new(KnowledgeTool::new(Arc::new(
         clawseed_memory::knowledge::SqliteKnowledgeStore::new(&workspace_dir),
     ))));
-    tools.push(Box::new(LinuxExecTool::new()));
     // NOTE: LlmTaskTool and ModelRoutingConfigTool are intentionally NOT
     // registered: their execute() paths are stubs that always fail. Register
     // them here once real implementations land, so the model never sees
@@ -264,8 +257,10 @@ pub fn all_tools_with_runtime(
     tools.push(Box::new(MediaReadTool::new()));
     tools.push(Box::new(PdfReadTool::new()));
     tools.push(Box::new(ReadImageTool::new()));
-    tools.push(Box::new(ShellTool::new()));
-    tools.push(Box::new(RuntimeStatusTool::new()));
+    if crate::platform::host_command_available() {
+        tools.push(Box::new(ShellTool::new()));
+    }
+    tools.extend(crate::platform::supplemental_tools());
     tools.push(Box::new(PluginCreateTool::new()));
     tools.push(Box::new(PluginListTool::new(
         workspace_dir.clone(),

@@ -6,29 +6,21 @@
 
 pub mod ask_user;
 pub mod background;
-#[cfg(not(feature = "android"))]
 pub mod backup_tool;
 pub mod calculator;
 pub mod canvas;
 pub mod command;
 pub mod content_search;
-#[cfg(not(feature = "android"))]
 pub mod cron_add;
-#[cfg(not(feature = "android"))]
 pub mod cron_list;
-#[cfg(not(feature = "android"))]
 pub mod cron_remove;
-#[cfg(not(feature = "android"))]
 pub mod cron_run;
-#[cfg(not(feature = "android"))]
 pub mod cron_runs;
-#[cfg(not(feature = "android"))]
 pub mod cron_update;
 pub mod csv_process;
 pub mod file_edit;
 pub mod file_read;
 pub mod file_write;
-#[cfg(not(feature = "android"))]
 pub mod git_operations;
 pub mod glob_search;
 pub mod http_request;
@@ -46,6 +38,7 @@ pub mod memory_store;
 pub mod memory_update;
 pub mod model_routing_config;
 pub mod pdf_read;
+pub(crate) mod platform;
 pub mod plugin_create;
 pub mod plugins;
 pub mod read_image;
