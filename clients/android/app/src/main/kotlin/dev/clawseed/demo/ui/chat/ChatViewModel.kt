@@ -20,8 +20,10 @@ import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.data.ToolCallInfo
 import dev.clawseed.demo.data.TurnState
 import dev.clawseed.demo.data.fileChangesOf
+import dev.clawseed.demo.scheduled.ManualTaskRunRequest
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.TaskSessionMode
+import dev.clawseed.demo.scheduled.TaskStatus
 import dev.clawseed.demo.ui.chat.markdown.StreamingSpeakableExtractor
 import dev.clawseed.demo.ui.chat.markdown.toSpeakableText
 import dev.clawseed.demo.scheduled.ScheduledTaskManager
@@ -39,8 +41,12 @@ import dev.clawseed.sdk.core.model.SessionMessage
 import dev.clawseed.sdk.core.model.ToolPresentation
 import dev.clawseed.sdk.core.model.parseToolPresentation
 import dev.clawseed.sdk.core.tool.ToolResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -154,7 +160,7 @@ internal data class SessionSlot(
 
     fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
-    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()): Boolean {
+    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(), runId: String? = null): Boolean {
         if ((content.isBlank() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
         if (expectedSessionId != null && session.sessionInfo.value?.sessionId != expectedSessionId) return false
         accumulator.addUserMessage(content, media)
@@ -162,7 +168,13 @@ internal data class SessionSlot(
         // the background immediately after sendMessage(), the foreground service
         // must already know that it has work to keep alive.
         onGenerationStateChanged(true)
-        return runCatching { session.sendMessage(content, debug, mediaIds = media.map { it.mediaId }) }
+        return runCatching {
+            if (runId != null) {
+                session.sendMessageWithRunId(content, runId, debug)
+            } else {
+                session.sendMessage(content, debug, mediaIds = media.map { it.mediaId })
+            }
+        }
             .onFailure {
                 onGenerationStateChanged(false)
                 accumulator.failTurn(it.message ?: "Failed to send message")
@@ -1817,6 +1829,102 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
 
     fun sendMessage(content: String, expectedSessionId: String? = null): Boolean =
         currentSlot?.sendMessage(content, debugEnabled, expectedSessionId) ?: false
+
+    /** Execute a scheduled task "Run now" inside the session the user just opened. */
+    fun startManualTaskRun(request: ManualTaskRunRequest) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val store = ScheduledTaskStore(app)
+            val defaultPersona = localStore.defaultPersonaName.first() ?: "default"
+            val claimed = store.claim(
+                taskId = request.taskId,
+                planned = null,
+                sessionOverride = request.sessionId,
+                defaultPersona = defaultPersona,
+            )
+            if (claimed == null) {
+                _uiState.value = _uiState.value.copy(error = app.getString(R.string.svc_execution_failed))
+                return@launch
+            }
+            val run = claimed.runs.last()
+            val slot = currentSlot
+            val session = slot?.session
+            if (slot == null || session == null || run.sessionId != session.sessionInfo.value?.sessionId) {
+                val message = app.getString(R.string.svc_task_session_missing)
+                store.finishRun(request.taskId, run.id, TaskStatus.FAILED, message)
+                _uiState.value = _uiState.value.copy(error = message)
+                return@launch
+            }
+
+            val result = CompletableDeferred<Result<String>>()
+            val collector = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                session.events.collect { event ->
+                    when (event) {
+                        is ChatEvent.Done -> {
+                            if (event.runId == null || event.runId == run.id) {
+                                result.complete(Result.success(event.fullResponse))
+                            }
+                        }
+                        is ChatEvent.Error -> result.complete(Result.failure(IllegalStateException(event.message)))
+                        else -> Unit
+                    }
+                }
+            }
+            try {
+                val sent = slot.sendMessage(
+                    content = claimed.message,
+                    debug = debugEnabled,
+                    expectedSessionId = run.sessionId,
+                    runId = run.id,
+                )
+                if (!sent) {
+                    val message = app.getString(R.string.svc_execution_failed)
+                    store.finishRun(request.taskId, run.id, TaskStatus.FAILED, message)
+                    _uiState.value = _uiState.value.copy(error = message)
+                    return@launch
+                }
+                store.markDispatched(request.taskId, run.id)
+                val completed = withTimeoutOrNull(300_000L) { result.await() }
+                when {
+                    completed == null -> {
+                        val message = app.getString(R.string.svc_no_response)
+                        store.finishRun(request.taskId, run.id, TaskStatus.FAILED, message)
+                        _uiState.value = _uiState.value.copy(error = message)
+                    }
+                    completed.isSuccess -> {
+                        val response = completed.getOrNull().orEmpty()
+                        if (response.isBlank()) {
+                            val message = app.getString(R.string.svc_no_response)
+                            store.finishRun(request.taskId, run.id, TaskStatus.FAILED, message)
+                            _uiState.value = _uiState.value.copy(error = message)
+                        } else {
+                            store.finishRun(request.taskId, run.id, TaskStatus.SUCCESS, response)
+                        }
+                    }
+                    else -> {
+                        val message = completed.exceptionOrNull()?.message
+                            ?: app.getString(R.string.svc_execution_failed)
+                        store.finishRun(request.taskId, run.id, TaskStatus.FAILED, message)
+                        _uiState.value = _uiState.value.copy(error = message)
+                    }
+                }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        store.finishRun(
+                            request.taskId,
+                            run.id,
+                            TaskStatus.FAILED,
+                            app.getString(R.string.task_error_interrupted),
+                        )
+                    }
+                }
+                throw e
+            } finally {
+                collector.cancel()
+            }
+        }
+    }
 
     fun selectChatModel(sessionId: String, provider: String, model: String) {
         val session = currentSlot?.session ?: return

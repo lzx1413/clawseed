@@ -12,6 +12,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import dev.clawseed.demo.data.LocalStore
+import dev.clawseed.demo.scheduled.ManualTaskRunRequest
 import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.ui.chat.ChatScreen
 import dev.clawseed.demo.ui.persona.PersonaManagerScreen
@@ -52,6 +53,8 @@ fun ClawseedNavHost(
     newSessionPersona: String? = null,
     hasNewSessionPersona: Boolean = false,
     onNewSessionPersonaConsumed: () -> Unit = {},
+    pendingTaskRun: ManualTaskRunRequest? = null,
+    onPendingTaskRunConsumed: () -> Unit = {},
     localStore: LocalStore? = null,
     onRunTask: (ScheduledTask) -> Unit = {},
     onOpenTaskSession: (String) -> Unit = {},
@@ -73,6 +76,8 @@ fun ClawseedNavHost(
                 newSessionPersona = newSessionPersona,
                 hasNewSessionPersona = hasNewSessionPersona,
                 onNewSessionPersonaConsumed = onNewSessionPersonaConsumed,
+                pendingTaskRun = pendingTaskRun,
+                onPendingTaskRunConsumed = onPendingTaskRunConsumed,
                 onOpenPersona = { persona -> navController.navigate(Routes.personaDetail(persona)) },
             )
         }

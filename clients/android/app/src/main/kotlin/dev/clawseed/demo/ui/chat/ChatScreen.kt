@@ -3,6 +3,7 @@ package dev.clawseed.demo.ui.chat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
+import dev.clawseed.demo.scheduled.ManualTaskRunRequest
 import dev.clawseed.demo.ui.feel.Haptic
 import dev.clawseed.demo.ui.feel.LocalFeel
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -127,6 +128,8 @@ fun ChatScreen(
     newSessionPersona: String? = null,
     hasNewSessionPersona: Boolean = false,
     onNewSessionPersonaConsumed: () -> Unit = {},
+    pendingTaskRun: ManualTaskRunRequest? = null,
+    onPendingTaskRunConsumed: () -> Unit = {},
     onOpenPersona: (String) -> Unit = {},
 ) {
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
@@ -402,6 +405,15 @@ fun ChatScreen(
         if (!ready) {
             viewModel.reportConnectionTimeout()
         }
+    }
+
+    LaunchedEffect(sessionSwitchReady, pendingTaskRun?.requestId) {
+        val request = pendingTaskRun ?: return@LaunchedEffect
+        if (!sessionSwitchReady || uiState.connState != ConnectionState.CONNECTED ||
+            uiState.currentSessionId != request.sessionId
+        ) return@LaunchedEffect
+        viewModel.startManualTaskRun(request)
+        onPendingTaskRunConsumed()
     }
 
     LaunchedEffect(sessionSwitchReady, imageTarget?.key, imageDraftsReady, fileDraftsReady) {

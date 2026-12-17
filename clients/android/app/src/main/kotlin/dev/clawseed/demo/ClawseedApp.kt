@@ -27,7 +27,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.rememberNavController
 import dev.clawseed.demo.data.LocalStore
+import dev.clawseed.demo.scheduled.ManualTaskRunRequest
 import dev.clawseed.demo.scheduled.ScheduledTask
+import dev.clawseed.demo.scheduled.TaskSessionMode
+import dev.clawseed.demo.scheduled.isAi
 import dev.clawseed.demo.ui.components.LocalTwoPaneLayout
 import dev.clawseed.demo.ui.drawer.SessionDrawer
 import dev.clawseed.demo.ui.navigation.ClawseedNavHost
@@ -48,6 +51,7 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     var sessionVersion by rememberSaveable { mutableStateOf(0) }
     var pendingNewSessionPersona by rememberSaveable { mutableStateOf<String?>(null) }
     var hasPendingNewSessionPersona by rememberSaveable { mutableStateOf(false) }
+    var pendingTaskRun by remember { mutableStateOf<ManualTaskRunRequest?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
 
     val context = LocalContext.current
@@ -83,6 +87,7 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
         currentSessionId = target
         pendingNewSessionPersona = null
         hasPendingNewSessionPersona = false
+        pendingTaskRun = null
         sessionVersion++
         refreshKey++
         localStore.setActiveSessionId(target)
@@ -102,6 +107,7 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
         currentSessionId = sessionId
         pendingNewSessionPersona = persona
         hasPendingNewSessionPersona = hasPersona
+        pendingTaskRun = null
         sessionVersion++
         refreshKey++
         scope.launch {
@@ -115,9 +121,40 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
     }
 
     fun onRunTask(task: ScheduledTask) {
-        val intent = Intent(context, ClawseedService::class.java)
-            .putExtra(ClawseedService.EXTRA_TASK_ID, task.id)
-        ContextCompat.startForegroundService(context, intent)
+        if (!task.isAi) {
+            val intent = Intent(context, ClawseedService::class.java)
+                .putExtra(ClawseedService.EXTRA_TASK_ID, task.id)
+            ContextCompat.startForegroundService(context, intent)
+            return
+        }
+        val mode = task.sessionMode ?: TaskSessionMode.NEW
+        val existingSessionId = task.sessionId?.takeIf { it.isNotBlank() }
+        val targetSessionId = when (mode) {
+            TaskSessionMode.NEW -> java.util.UUID.randomUUID().toString()
+            TaskSessionMode.DEDICATED -> existingSessionId ?: java.util.UUID.randomUUID().toString()
+            TaskSessionMode.EXISTING -> existingSessionId
+        }
+        if (targetSessionId == null) {
+            // Legacy EXISTING task without a bound chat: let the service report the failure.
+            val intent = Intent(context, ClawseedService::class.java)
+                .putExtra(ClawseedService.EXTRA_TASK_ID, task.id)
+            ContextCompat.startForegroundService(context, intent)
+            return
+        }
+        val isNewSession = mode == TaskSessionMode.NEW ||
+            (mode == TaskSessionMode.DEDICATED && existingSessionId == null)
+        val resolvedPersona = task.persona?.takeIf { it.isNotBlank() && it != "default" }
+            ?: defaultPersonaName ?: "default"
+        switchSession(
+            sessionId = targetSessionId,
+            persona = if (isNewSession) resolvedPersona else null,
+            hasPersona = isNewSession,
+        )
+        pendingTaskRun = ManualTaskRunRequest(
+            taskId = task.id,
+            sessionId = targetSessionId,
+            persona = resolvedPersona,
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -194,6 +231,8 @@ fun ClawseedApp(localStore: LocalStore, notificationSessionId: androidx.compose.
                         pendingNewSessionPersona = null
                         hasPendingNewSessionPersona = false
                     },
+                    pendingTaskRun = pendingTaskRun,
+                    onPendingTaskRunConsumed = { pendingTaskRun = null },
                     localStore = localStore,
                     onRunTask = { task -> onRunTask(task) },
                     onOpenTaskSession = { sessionId -> switchSession(sessionId) },
