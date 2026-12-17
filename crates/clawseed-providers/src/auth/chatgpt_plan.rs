@@ -66,8 +66,7 @@ pub async fn access_token(config_dir: &Path) -> anyhow::Result<String> {
         let temp = dir.join(uuid::Uuid::new_v4().to_string());
         let mut opts = tokio::fs::OpenOptions::new();
         opts.create_new(true).write(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
+        crate::platform::fs::apply_private_file_mode(&mut opts);
         let mut file = opts.open(&temp).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, &serde_json::to_vec(&session)?).await?;
         file.sync_all().await?;

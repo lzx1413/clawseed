@@ -17,6 +17,7 @@ pub mod gemini;
 pub mod models_dev;
 pub mod multimodal;
 pub mod options;
+pub(crate) mod platform;
 pub mod registry;
 pub mod reliable;
 mod responses;

@@ -432,12 +432,14 @@ impl AuthProfilesStore {
         );
         let tmp_path = self.path.with_file_name(tmp_name);
 
-        fs::write(&tmp_path, &json).await.with_context(|| {
-            format!(
-                "Failed to write temporary auth profile file at {}",
-                tmp_path.display()
-            )
-        })?;
+        crate::platform::fs::write_private_file(&tmp_path, &json)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to write temporary auth profile file at {}",
+                    tmp_path.display()
+                )
+            })?;
 
         fs::rename(&tmp_path, &self.path).await.with_context(|| {
             format!(
