@@ -12,6 +12,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import dev.clawseed.sdk.android.ClawSeedAndroid
+import dev.clawseed.sdk.core.client.GatewayApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -566,6 +567,45 @@ class TtsController(context: Context) {
     }
 }
 
+internal const val MAX_TTS_SYNTHESIS_ATTEMPTS = 3
+internal const val INITIAL_TTS_RETRY_DELAY_MS = 400L
+
+/** Wraps a corrupt WAV response so segment retry treats it as a transient synthesis failure. */
+internal class InvalidTtsAudioException(cause: Throwable) :
+    Exception("MiMo TTS returned invalid audio", cause)
+
+internal fun isRetryableTtsError(error: Throwable): Boolean = when (error) {
+    is GatewayApiException -> error.httpCode == 408 || error.httpCode == 429 || error.httpCode >= 500
+    is IllegalArgumentException, is CancellationException -> false
+    else -> true
+}
+
+/** Retries a transient TTS failure with exponential backoff before giving up. */
+internal suspend fun <T> retryTtsAttempts(
+    maxAttempts: Int,
+    initialDelayMs: Long,
+    isRetryable: (Throwable) -> Boolean,
+    onRetry: (attempt: Int, error: Throwable, delayMs: Long) -> Unit = { _, _, _ -> },
+    block: suspend () -> Result<T>,
+): Result<T> {
+    var lastError: Throwable? = null
+    var delayMs = initialDelayMs
+    for (attempt in 1..maxAttempts) {
+        currentCoroutineContext().ensureActive()
+        val result = block()
+        if (result.isSuccess) return result
+        val error = result.exceptionOrNull() ?: IllegalStateException("TTS attempt failed")
+        lastError = error
+        if (!isRetryable(error)) return result
+        if (attempt < maxAttempts) {
+            onRetry(attempt, error, delayMs)
+            delay(delayMs)
+            delayMs *= 2
+        }
+    }
+    return Result.failure(lastError ?: IllegalStateException("TTS failed"))
+}
+
 /**
  * MiMo cloud player. Requests short WAV segments through the gateway and streams their PCM into a
  * single [AudioTrack], prefetching upcoming segments so consecutive sentences play back-to-back
@@ -650,7 +690,7 @@ private class MiMoTtsPlayer(
                         val text = channel.receiveCatching().getOrNull()
                         if (text == null) break
                         segments.send(
-                            Segment(text, async { synthesize(text, model, voice, instructions) }),
+                            Segment(text, async { synthesizeSegment(text, model, voice, instructions) }),
                         )
                     }
                     segments.close()
@@ -678,19 +718,18 @@ private class MiMoTtsPlayer(
                         continue
                     }
                     val segment = segments.receiveCatching().getOrNull() ?: break
-                    val result = try {
+                    val wavResult = try {
                         segment.audio.await()
                     } finally {
                         synthesisSlots.release()
                     }
-                    val bytes = result.getOrNull()
-                    val wav = bytes?.let { raw -> runCatching { WavPcm.parse(raw) }.getOrNull() }
-                    if (wav == null) {
-                        Log.w(TAG, "MiMo TTS segment failed", result.exceptionOrNull())
+                    if (wavResult.isFailure) {
+                        Log.w(TAG, "MiMo TTS segment failed", wavResult.exceptionOrNull())
                         enterFallback(segment.text)
                         continue
                     }
-                    val format = wav.sampleRate to wav.channelCount
+                    val audio = wavResult.getOrThrow()
+                    val format = audio.sampleRate to audio.channelCount
                     if (audioFormat == null) {
                         audioFormat = format
                     } else if (audioFormat != format) {
@@ -702,7 +741,7 @@ private class MiMoTtsPlayer(
                         audioStarted = true
                         onPlaybackStart()
                     }
-                    writeQueue.send(wav)
+                    writeQueue.send(audio)
                 }
                 if (!usingFallback) {
                     writeQueue.close()
@@ -736,6 +775,38 @@ private class MiMoTtsPlayer(
         )
     }
 
+    private suspend fun synthesizeSegment(
+        text: String,
+        model: String,
+        voice: String,
+        instructions: String,
+    ): Result<WavPcm> {
+        return retryTtsAttempts(
+            maxAttempts = MAX_TTS_SYNTHESIS_ATTEMPTS,
+            initialDelayMs = INITIAL_TTS_RETRY_DELAY_MS,
+            isRetryable = ::isRetryableTtsError,
+            onRetry = { attempt, error, delayMs ->
+                Log.w(
+                    TAG,
+                    "MiMo TTS attempt $attempt/$MAX_TTS_SYNTHESIS_ATTEMPTS failed; retrying in ${delayMs}ms",
+                    error,
+                )
+            },
+        ) {
+            val raw = synthesize(text, model, voice, instructions)
+            val bytes = raw.getOrNull()
+            if (bytes == null) {
+                Result.failure(raw.exceptionOrNull() ?: IllegalStateException("MiMo TTS failed"))
+            } else {
+                try {
+                    Result.success(WavPcm.parse(bytes))
+                } catch (error: Exception) {
+                    Result.failure(InvalidTtsAudioException(error))
+                }
+            }
+        }
+    }
+
     private fun speechChunks(text: String): List<String> {
         val normalized = text.replace(Regex("\\s+"), " ").trim()
         if (normalized.length <= MAX_SEGMENT_CHARS) return listOf(normalized)
@@ -753,7 +824,7 @@ private class MiMoTtsPlayer(
         return chunks.ifEmpty { listOf(normalized.take(8_000)) }
     }
 
-    private class Segment(val text: String, val audio: kotlinx.coroutines.Deferred<Result<ByteArray>>)
+    private class Segment(val text: String, val audio: kotlinx.coroutines.Deferred<Result<WavPcm>>)
 
     private companion object {
         const val TAG = "ClawSeedMiMoTts"

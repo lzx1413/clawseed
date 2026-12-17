@@ -48,7 +48,9 @@ import dev.clawseed.sdk.core.model.PluginInfo
 import dev.clawseed.sdk.core.model.ProfileImportStrategy
 import dev.clawseed.sdk.core.model.WebhookResponse
 import dev.clawseed.sdk.core.model.WorkspaceInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -56,11 +58,17 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private const val CLAWSEED_USER_AGENT = "clawseed-android/1.0"
 
@@ -1019,39 +1027,68 @@ class GatewayClient(
         voice: String = "Chloe",
         instructions: String? = null,
         format: String = "wav",
-    ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(text.isNotBlank()) { "TTS text must not be blank" }
-            val payload = buildJsonObject {
-                put("text", JsonPrimitive(text))
-                put("model", JsonPrimitive(model))
-                put("voice", JsonPrimitive(voice))
-                put("format", JsonPrimitive(format))
-                instructions?.takeIf { it.isNotBlank() }?.let {
-                    put("instructions", JsonPrimitive(it))
-                }
-            }
-            val request = Request.Builder()
-                .url("$baseUrl/api/tts")
-                .addAuth()
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            val longClient = client.newBuilder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            longClient.newCall(request).execute().use { response ->
-                val body = response.body ?: throw Exception("TTS response is empty")
-                val bytes = body.bytes()
-                if (!response.isSuccessful) {
-                    val detail = bytes.toString(Charsets.UTF_8).take(300)
-                    throw Exception("HTTP ${response.code}: $detail")
-                }
-                require(bytes.isNotEmpty()) { "TTS response is empty" }
-                require(bytes.size <= 16 * 1024 * 1024) { "TTS response is too large" }
-                bytes
+    ): Result<ByteArray> = try {
+        require(text.isNotBlank()) { "TTS text must not be blank" }
+        val payload = buildJsonObject {
+            put("text", JsonPrimitive(text))
+            put("model", JsonPrimitive(model))
+            put("voice", JsonPrimitive(voice))
+            put("format", JsonPrimitive(format))
+            instructions?.takeIf { it.isNotBlank() }?.let {
+                put("instructions", JsonPrimitive(it))
             }
         }
+        val request = Request.Builder()
+            .url("$baseUrl/api/tts")
+            .addAuth()
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        val longClient = client.newBuilder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val bytes = suspendCancellableCoroutine<ByteArray> { continuation ->
+            val call = longClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { resp ->
+                            val body = resp.body ?: throw IllegalStateException("TTS response is empty")
+                            val bytes = body.bytes()
+                            if (!resp.isSuccessful) {
+                                val detail = bytes.toString(Charsets.UTF_8).take(300)
+                                throw GatewayApiException(
+                                    resp.code,
+                                    GatewayApiException.parseErrorCode(detail),
+                                    "HTTP ${resp.code}: $detail",
+                                )
+                            }
+                            if (bytes.isEmpty()) throw IllegalStateException("TTS response is empty")
+                            if (bytes.size > 16 * 1024 * 1024) {
+                                throw IllegalStateException("TTS response is too large")
+                            }
+                            bytes
+                        }
+                    }
+                    if (continuation.isActive) {
+                        result.fold(
+                            onSuccess = { continuation.resume(it) },
+                            onFailure = { continuation.resumeWithException(it) },
+                        )
+                    }
+                }
+            })
+        }
+        Result.success(bytes)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
     }
 
     /** Sends a message to the `/webhook` synchronous execution endpoint. */
