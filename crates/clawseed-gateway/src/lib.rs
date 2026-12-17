@@ -13,6 +13,7 @@ pub mod auth_rate_limit;
 pub mod handlers;
 pub mod media;
 pub mod memory_maintenance;
+pub(crate) mod platform;
 pub mod ratelimit;
 pub mod remote_tool;
 mod session_attachments;

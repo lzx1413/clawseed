@@ -51,7 +51,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = []
-android = ["clawseed-agent/android", "clawseed-tools/android"]
+android = ["clawseed-agent/android", "clawseed-tools/android", "clawseed-memory/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-memory/local-embedding"]
 channel-nostr = []
 observability-prometheus = []
