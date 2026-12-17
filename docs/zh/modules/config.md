@@ -173,13 +173,14 @@ pub struct GatewayConfig {
 
 ```rust
 pub struct FilesystemConfig {
-    pub phone_access: bool,          // Android：用户显式授权共享存储后置 true；其它平台忽略
     pub extra_roots: Vec<PathBuf>,   // 额外可见根，默认只读
     pub writable_roots: Vec<PathBuf>,// extra_roots 的子集，允许文件工具写入
+    #[serde(flatten)]
+    pub platform: toml::Table,       // 平台适配器设置（Android：phone_access）
 }
 ```
 
-整个 `[filesystem]` 节可缺省，默认全为空/false。这些设置只扩大**文件工具**的访问范围，不是 shell 命令的沙箱。`filesystem_policy()` 是 agent 与 gateway 共用的计算入口，返回 `(extra_roots, writable_roots, mounts)`；Android 共享存储挂为 `/sdcard`，应用私有外部目录挂为 `/external`。详见[多 Workspace 与路径策略](workspaces.md)。
+整个 `[filesystem]` 节可缺省，默认全为空。这些设置只扩大**文件工具**的访问范围，不是 shell 命令的沙箱。`phone_access` 等平台私有键保存在 `FilesystemConfig.platform`，仅由当前生效的 `FilesystemAccessAdapter` 读取（见[平台适配层](platform.md)）。`filesystem_policy()` 是 agent 与 gateway 共用的计算入口，返回配置根与适配器追加项合并后的 `(extra_roots, writable_roots, mounts)`；Android 共享存储挂为 `/sdcard`，应用私有外部目录挂为 `/external`。详见[多 Workspace 与路径策略](workspaces.md)。
 
 ### MemoryConfig — 记忆配置
 

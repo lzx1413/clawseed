@@ -143,6 +143,7 @@ nav:
       - Gateway: modules/gateway.md
       - Media: modules/media.md
       - Memory: modules/memory.md
+      - Platform: modules/platform.md
       - Providers: modules/providers.md
       - Tools: modules/tools.md
   - Tutorials:

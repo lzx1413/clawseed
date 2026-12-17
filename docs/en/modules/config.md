@@ -173,13 +173,14 @@ pub struct GatewayConfig {
 
 ```rust
 pub struct FilesystemConfig {
-    pub phone_access: bool,          // Android: set after an explicit shared-storage grant; ignored elsewhere
     pub extra_roots: Vec<PathBuf>,   // Additional readable roots, read-only by default
     pub writable_roots: Vec<PathBuf>,// Subset of extra_roots where file tools may write
+    #[serde(flatten)]
+    pub platform: toml::Table,       // Platform adapter settings (Android: phone_access)
 }
 ```
 
-The whole `[filesystem]` section is optional and defaults to empty/false. These settings widen **file tool** access only; they are not a sandbox for shell commands. `filesystem_policy()` is the single computation entry shared by the agent and the gateway, returning `(extra_roots, writable_roots, mounts)`; Android shared storage mounts as `/sdcard` and the app-private external directory as `/external`. See [Workspaces and path policy](workspaces.md).
+The whole `[filesystem]` section is optional and defaults to empty. These settings widen **file tool** access only; they are not a sandbox for shell commands. Platform-specific keys such as Android's `phone_access` are preserved in `FilesystemConfig.platform` and consumed only by the active `FilesystemAccessAdapter` (see [Platform adapters](platform.md)). `filesystem_policy()` is the single computation entry shared by the agent and the gateway, returning `(extra_roots, writable_roots, mounts)` merged from configured roots and adapter additions; Android shared storage mounts as `/sdcard` and the app-private external directory as `/external`. See [Workspaces and path policy](workspaces.md).
 
 ### MemoryConfig — Memory Configuration
 

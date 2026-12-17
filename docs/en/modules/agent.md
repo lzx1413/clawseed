@@ -123,7 +123,7 @@ pub struct AgentToolContext {
     home_dir: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
     writable_roots: Vec<PathBuf>,
-    linux_mounts: Vec<LinuxMount>,
+    bind_mounts: Vec<BindMount>,
     knowledge_namespace: String,
     image_attachments: Vec<ImageAttachment>,
     media_admitter: Option<Arc<dyn MediaAdmitter>>,
@@ -137,7 +137,7 @@ impl ToolContext for AgentToolContext {
     fn home_dir(&self) -> &Path { self.home_dir.as_deref().unwrap_or(&self.workspace_dir) }
     fn allowed_roots(&self) -> &[PathBuf] { &self.allowed_roots }
     fn writable_roots(&self) -> &[PathBuf] { &self.writable_roots }
-    fn linux_mounts(&self) -> &[LinuxMount] { &self.linux_mounts }
+    fn bind_mounts(&self) -> &[BindMount] { &self.bind_mounts }
     fn user_context(&self) -> Option<&UserContext> { self.user_context.as_ref() }
     fn knowledge_namespace(&self) -> &str { &self.knowledge_namespace }
     fn turn_id(&self) -> Option<&str> { self.turn_id.as_deref() }
@@ -147,11 +147,11 @@ impl ToolContext for AgentToolContext {
 }
 ```
 
-`AgentToolContext` holds the tool execution context in explicit fields; there is no `capabilities` map. The [ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) has no generic `get<T>()` capability lookup either: besides the required `workspace_dir()`, `home_dir()`, `allowed_roots()`, `writable_roots()`, `linux_mounts()`, `user_context()`, `knowledge_namespace()`, `turn_id()`, `tool_call_id()`, `image_attachments()`, and `media_admitter()` all have default implementations, which `AgentToolContext` overrides one by one.
+`AgentToolContext` holds the tool execution context in explicit fields; there is no `capabilities` map. The [ToolContext trait](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-api/src/tool_context.rs) has no generic `get<T>()` capability lookup either: besides the required `workspace_dir()`, `home_dir()`, `allowed_roots()`, `writable_roots()`, `bind_mounts()`, `user_context()`, `knowledge_namespace()`, `turn_id()`, `tool_call_id()`, `image_attachments()`, and `media_admitter()` all have default implementations, which `AgentToolContext` overrides one by one.
 
 `media_admitter()` returns the session-bound `MediaAdmitter` used by `media_read`, `read_image` and the plugin host to admit bytes, snapshot workspace files and paginate documents. The gateway injects it via `Agent::set_media_admitter()` before a turn, and tool execution binds it to the context with `with_media_admitter()`. Runtimes without media persistence leave it `None`, and those tools return a clear error instead of touching server-local paths. `image_attachments()` remains the internal vision carrier. See [Media (media v2)](media.md).
 
-`new()` keeps its five-argument signature; the anchor and path policy are injected through `with_home_dir()` / `with_path_policy()`. `home_dir()` falls back to `workspace_dir()` when unset and is what `skill_create` / `plugin_create` write to. `allowed_roots` / `writable_roots` / `linux_mounts` come from `clawseed_config::workspace::filesystem_policy()`.
+`new()` keeps its five-argument signature; the anchor and path policy are injected through `with_home_dir()` / `with_path_policy()`. `home_dir()` falls back to `workspace_dir()` when unset and is what `skill_create` / `plugin_create` write to. `allowed_roots` / `writable_roots` / `bind_mounts` come from `clawseed_config::workspace::filesystem_policy()`.
 
 ### hooks.rs — Hook Runner
 

@@ -79,10 +79,9 @@ HTML 提取会移除脚本、样式、导航、页脚、侧栏、表单和隐藏
 | `GitOperationsTool` | `git_operations` | Git 操作 |
 | `PdfReadTool` | `pdf_read` | 读取 PDF 文件 |
 
-`shell` 和 `background_run` 使用同一套命令执行器，接受 `backend`、`timeout_secs` 和
-`max_output_bytes`。`backend` 默认为 `host`（Android 上为宿主 shell），`android` 是
-`host` 的别名；`linux` 进入已安装的 tawcroot/PRoot 环境，优先 tawcroot，启动失败回退 PRoot，未就绪时返回错误，不回退到宿主。
-原有仅传 `command` 的调用保持宿主行为，`linux_exec` 保留为固定 Linux 后端的兼容入口。
+`content_search` 与 `git_operations` 通过平台能力适配器探测外部可执行文件（`rg`/`grep`、`git`）。没有可用可执行文件时工具返回明确错误，并从内置工具注册表中省略。`shell` 和 `background_run` 使用同一套命令执行器，接受 `backend`、`timeout_secs` 和
+`max_output_bytes`。`backend` 的枚举和描述由当前 `CommandRuntime` 中注册的 `CommandExecutor` 适配器动态生成。`backend` 默认为 `host`（宿主工作区 shell）；`android` 作为历史兼容别名解析为 `host`，但不会出现在 schema 中。`linux` 在注册了对应适配器时进入已安装的 tawcroot/PRoot 环境，优先 tawcroot，启动失败回退 PRoot，未就绪时返回错误，不回退到宿主。
+原有仅传 `command` 的调用保持宿主行为，`linux_exec` 保留为固定 Linux 后端的兼容入口。命令协议/trait 位于 `command.rs`，host/Linux 实现属于平台适配器（见[平台适配层](platform.md)）。
 `eval_javascript` 继续使用内置 QuickJS。
 
 同步执行默认 30 秒、最长 300 秒；兼容入口 `linux_exec` 保留原先的 60 秒默认值。
@@ -218,7 +217,7 @@ let path = resolve_tool_path(
 ### 锚点与外部挂载
 
 - `skill_create` / `plugin_create`（含 `PluginListTool`）显式使用 `ctx.home_dir()`，保证技能与插件写入内部锚点而不是会话目录；插件工具的 workspace 固定为锚点。
-- `linux_exec`、`command`、`background` 与插件客户端从 `ctx.linux_mounts()` 取额外 `-b host:guest` 挂载（主路径与 PRoot fallback 均适用），跳过不存在的 host 与保留 guest（`/workspace`、`/tmp`、`/plugin`、`/dev`、`/proc`、`/system`、`/apex`）。
+- `linux_exec`、`command`、`background` 与插件客户端从 `ctx.bind_mounts()` 取额外 `-b host:guest` 挂载（主路径与 PRoot fallback 均适用），跳过不存在的 host 与保留 guest（`/workspace`、`/tmp`、`/plugin`、`/dev`、`/proc`、`/system`、`/apex`）。
 - **shell / `linux_exec` 不是沙箱**：cwd 与挂载只描述暴露范围，真正的写入约束只在文件工具层。
 
 完整语义见[多 Workspace 与路径策略](workspaces.md)。

@@ -225,15 +225,15 @@ Environment overrides (path lists are `:`-separated):
 | `CLAWSEED_GATEWAY_WORKSPACE_ROOTS` | Overrides `gateway.workspace_roots` |
 | `CLAWSEED_FS_EXTRA_ROOTS` | Overrides `filesystem.extra_roots` |
 | `CLAWSEED_FS_WRITABLE_ROOTS` | Overrides `filesystem.writable_roots` |
-| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` sets `filesystem.phone_access` |
+| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` overrides Android adapter `phone_access` |
 | `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` | Android app-private external dir (`getExternalFilesDir(null)`), mounted as `/external` |
 
-`clawseed_config::workspace::filesystem_policy()` is the single computation entry shared by the agent and the gateway. It returns `(extra_roots, writable_roots, mounts)`:
+`clawseed_config::workspace::filesystem_policy()` is the single computation entry shared by the agent and the gateway. It merges configured roots with additions from the active platform adapter and returns `(extra_roots, writable_roots, mounts)`:
 
 - Configured roots are canonicalized and non-existent ones skipped; on desktop/server extra roots mount with `guest == host`.
-- When `phone_access` is set and `/storage/emulated/0` exists, it joins both root lists and mounts as `/sdcard`.
-- When `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` exists it joins both root lists and mounts as `/external` (the fallback when shared storage is not granted).
-- Mounts reach `linux_exec`, `command`, `background` and the plugin client through `ToolContext::linux_mounts()`; both the main path and the PRoot fallback append `-b host:guest`.
+- The Android `FilesystemAccessAdapter` reads `filesystem.phone_access` from the `[filesystem]` platform extension table (or `CLAWSEED_FS_PHONE_ACCESS`); when enabled and `/storage/emulated/0` exists, it joins both root lists and mounts as `/sdcard`.
+- When `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` exists the Android adapter joins it to both root lists and mounts as `/external` (the fallback when shared storage is not granted).
+- Mounts reach `linux_exec`, `command`, `background` and the plugin client through `ToolContext::bind_mounts()`; both the main path and the PRoot fallback append `-b host:guest`.
 - Non-existent hosts and the seven reserved guests are skipped: `/workspace`, `/tmp`, `/plugin`, `/dev`, `/proc`, `/system`, `/apex`.
 
 Android shared storage requires `MANAGE_EXTERNAL_STORAGE`, an explicit user grant. Without it only `/external` is mounted, `/sdcard` is absent and the UI says so. `/storage` is never mounted as a whole tree.
@@ -243,7 +243,7 @@ Android shared storage requires `MANAGE_EXTERNAL_STORAGE`, an explicit user gran
 `Agent` holds both `workspace_dir` (anchor) and `tool_workspace_dir: Option<PathBuf>` (session cwd):
 
 - `set_tool_workspace_dir()` sets the session cwd; `effective_tool_workspace()` returns the effective directory (falling back to the anchor when unset).
-- The tool execution context is built with the effective directory and injects `home_dir()` (anchor), `allowed_roots()`, `writable_roots()` and `linux_mounts()`.
+- The tool execution context is built with the effective directory and injects `home_dir()` (anchor), `allowed_roots()`, `writable_roots()` and `bind_mounts()`.
 - Read paths for skills, knowledge, SOUL.md, identity and memory are **unchanged** and still use the anchor.
 - `skill_create` / `plugin_create` (including `PluginListTool`) explicitly use `ctx.home_dir()` so skills and plugins are never written into a session directory; plugin tools keep the anchor as their workspace.
 - The `WorkspaceSection` system prompt section shows the session cwd (the anchor when unbound).

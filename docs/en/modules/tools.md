@@ -79,12 +79,11 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 | `GitOperationsTool` | `git_operations` | Git operations |
 | `PdfReadTool` | `pdf_read` | Read PDF files |
 
-`shell` and `background_run` share one command runner and accept `backend`,
-`timeout_secs`, and `max_output_bytes`. The default backend is `host` (the native
-Android shell on Android); `android` is an alias for `host`. `linux` uses the
-installed tawcroot/PRoot runtime; it prefers tawcroot and falls back to PRoot only when the launcher cannot start. If the runtime is not ready, it returns an error instead of falling back to the host shell.
+`content_search` and `git_operations` probe for their external executables (`rg`/`grep`, `git`) through the platform capability adapter. When no executable is available the tool returns a clear error and is omitted from the built-in registry. `shell` and `background_run` share one command runner and accept `backend`,
+`timeout_secs`, and `max_output_bytes`. Backend ids come from the `CommandExecutor` adapters registered in the active `CommandRuntime`; the schema's `backend` enum and description are generated dynamically. The default backend is `host` (the native workspace shell); `android` is accepted as a legacy alias for `host` but is not advertised in schemas. `linux` uses the
+installed tawcroot/PRoot runtime when that adapter is registered; it prefers tawcroot and falls back to PRoot only when the launcher cannot start. If the runtime is not ready, it returns an error instead of falling back to the host shell.
 Existing command-only calls retain host behavior. `linux_exec` remains a fixed
-Linux compatibility alias; new callers should use `shell` with `backend=linux`.
+Linux compatibility alias; new callers should use `shell` with `backend=linux`. Command protocol/trait definitions live in `command.rs`; host/Linux implementations are platform adapters (see [Platform adapters](platform.md)).
 `eval_javascript` continues to use embedded QuickJS.
 
 Synchronous calls default to 30 seconds, with a maximum of 300 seconds. The legacy
@@ -226,7 +225,7 @@ let path = resolve_tool_path(
 ### Anchor and External Mounts
 
 - `skill_create` / `plugin_create` (including `PluginListTool`) explicitly use `ctx.home_dir()` so skills and plugins are written to the internal anchor, never a session directory; plugin tools keep the anchor as their workspace.
-- `linux_exec`, `command`, `background` and the plugin client take extra `-b host:guest` mounts from `ctx.linux_mounts()` (both the main path and the PRoot fallback), skipping non-existent hosts and the reserved guests (`/workspace`, `/tmp`, `/plugin`, `/dev`, `/proc`, `/system`, `/apex`).
+- `linux_exec`, `command`, `background` and the plugin client take extra `-b host:guest` mounts from `ctx.bind_mounts()` (both the main path and the PRoot fallback), skipping non-existent hosts and the reserved guests (`/workspace`, `/tmp`, `/plugin`, `/dev`, `/proc`, `/system`, `/apex`).
 - **shell / `linux_exec` is not a sandbox**: cwd and mounts only describe exposure; real write constraints live in the file-tool layer.
 
 Full semantics in [Workspaces and path policy](workspaces.md).

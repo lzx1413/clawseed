@@ -225,15 +225,15 @@ writable_roots = ["/sdcard/Download/ClawSeed"]
 | `CLAWSEED_GATEWAY_WORKSPACE_ROOTS` | 覆盖 `gateway.workspace_roots` |
 | `CLAWSEED_FS_EXTRA_ROOTS` | 覆盖 `filesystem.extra_roots` |
 | `CLAWSEED_FS_WRITABLE_ROOTS` | 覆盖 `filesystem.writable_roots` |
-| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` 置 `filesystem.phone_access` |
+| `CLAWSEED_FS_PHONE_ACCESS` | `1`/`true` 覆盖 Android 适配器的 `phone_access` |
 | `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` | Android 应用私有外部目录（`getExternalFilesDir(null)`），挂为 `/external` |
 
-`clawseed_config::workspace::filesystem_policy()` 是 agent 与 gateway 共用的唯一计算入口，返回 `(extra_roots, writable_roots, mounts)`：
+`clawseed_config::workspace::filesystem_policy()` 是 agent 与 gateway 共用的唯一计算入口，将配置根与当前平台适配器追加项合并后返回 `(extra_roots, writable_roots, mounts)`：
 
 - 配置的根 canonicalize，不存在的跳过；桌面/服务端额外根的挂载 `guest == host`。
-- `phone_access` 为真且 `/storage/emulated/0` 存在时，加入两个根并挂载为 `/sdcard`。
-- `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` 存在时加入两个根并挂载为 `/external`（未授权共享存储时的兜底）。
-- 挂载通过 `ToolContext::linux_mounts()` 传到 `linux_exec`、`command`、`background` 与插件客户端，主路径与 PRoot fallback 都追加 `-b host:guest`。
+- Android `FilesystemAccessAdapter` 从 `[filesystem]` 平台扩展表读取 `phone_access`（或由 `CLAWSEED_FS_PHONE_ACCESS` 覆盖）；为真且 `/storage/emulated/0` 存在时，加入两个根并挂载为 `/sdcard`。
+- `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` 存在时由 Android 适配器加入两个根并挂载为 `/external`（未授权共享存储时的兜底）。
+- 挂载通过 `ToolContext::bind_mounts()` 传到 `linux_exec`、`command`、`background` 与插件客户端，主路径与 PRoot fallback 都追加 `-b host:guest`。
 - 跳过不存在的 host，以及 7 个保留 guest：`/workspace`、`/tmp`、`/plugin`、`/dev`、`/proc`、`/system`、`/apex`。
 
 Android 共享存储需要 `MANAGE_EXTERNAL_STORAGE`，属于用户显式授权；未授权时只挂 `/external`，`/sdcard` 不存在并给出明确提示。`/storage` 不做整树挂载。
@@ -243,7 +243,7 @@ Android 共享存储需要 `MANAGE_EXTERNAL_STORAGE`，属于用户显式授权�
 `Agent` 同时持有 `workspace_dir`（锚点）与 `tool_workspace_dir: Option<PathBuf>`（会话 cwd）：
 
 - `set_tool_workspace_dir()` 设置会话 cwd，`effective_tool_workspace()` 返回生效目录（未设置时回落锚点）。
-- 工具执行上下文用生效目录构造，并注入 `home_dir()`（锚点）、`allowed_roots()`、`writable_roots()`、`linux_mounts()`。
+- 工具执行上下文用生效目录构造，并注入 `home_dir()`（锚点）、`allowed_roots()`、`writable_roots()`、`bind_mounts()`。
 - skills、knowledge、SOUL.md、identity、记忆读取路径**不变**，仍走锚点。
 - `skill_create` / `plugin_create`（含 `PluginListTool`）显式使用 `ctx.home_dir()`，避免把技能/插件写进会话目录；插件工具的 workspace 固定为锚点。
 - 系统提示的 `WorkspaceSection` 显示会话 cwd（未绑定时显示锚点）。
