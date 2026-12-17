@@ -334,6 +334,88 @@ impl EmbeddingProvider for LocalOnnxEmbedding {
     }
 }
 
+/// Lazy local ONNX embedding provider.
+///
+/// Resolution only records where the model lives and its dimension count;
+/// ONNX Runtime is created on the first actual `embed` call. This keeps model
+/// load time and memory out of gateway startup and idle periods.
+#[cfg(feature = "local-embedding")]
+pub struct LazyOnnxEmbedding {
+    model_name: String,
+    model_dir: std::path::PathBuf,
+    dims: usize,
+    loaded: tokio::sync::OnceCell<Arc<LocalOnnxEmbedding>>,
+}
+
+#[cfg(feature = "local-embedding")]
+impl LazyOnnxEmbedding {
+    pub fn new(model_name: impl Into<String>, model_dir: std::path::PathBuf, dims: usize) -> Self {
+        Self {
+            model_name: model_name.into(),
+            model_dir,
+            dims,
+            loaded: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// True after the first embedding request has created the ONNX session.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.get().is_some()
+    }
+
+    async fn load(&self) -> anyhow::Result<Arc<LocalOnnxEmbedding>> {
+        let model_name = self.model_name.clone();
+        let model_dir = self.model_dir.clone();
+        let dims = self.dims;
+        let embedder = self
+            .loaded
+            .get_or_try_init(|| async move {
+                let model_dir =
+                    crate::model_cache::ensure_model_available(&model_name, &model_dir).await?;
+                #[cfg(not(target_os = "android"))]
+                crate::model_cache::ensure_ort_lib_available(&model_dir).await?;
+                let ort_lib_path = model_dir.join("libonnxruntime.so");
+                if ort_lib_path.exists() {
+                    ort::util::preload_dylib(&ort_lib_path)
+                        .map_err(|e| anyhow::anyhow!("Failed to preload ONNX Runtime: {e}"))?;
+                }
+                let loaded = tokio::task::spawn_blocking(move || {
+                    LocalOnnxEmbedding::new(&model_dir, Some(dims))
+                })
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("Local embedding model load task failed: {error}")
+                })??;
+                tracing::info!(
+                    "Local ONNX embedding model loaded on demand (dims={})",
+                    dims
+                );
+                Ok::<Arc<LocalOnnxEmbedding>, anyhow::Error>(Arc::new(loaded))
+            })
+            .await?;
+        Ok(embedder.clone())
+    }
+}
+
+#[cfg(feature = "local-embedding")]
+#[async_trait]
+impl EmbeddingProvider for LazyOnnxEmbedding {
+    fn name(&self) -> &str {
+        "local-onnx"
+    }
+
+    fn dimensions(&self) -> usize {
+        self.dims
+    }
+
+    async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.load().await?.embed(texts).await
+    }
+}
+
 // ── Factory ──────────────────────────────────────────────────
 
 pub fn create_embedding_provider(
@@ -389,33 +471,26 @@ pub async fn resolve_embedding_provider(
         Some("local") => {
             #[cfg(feature = "local-embedding")]
             {
+                if config.effective_search_mode() == clawseed_config::schema::SearchMode::Bm25 {
+                    tracing::info!(
+                        "Local embedding provider configured but search_mode=bm25; model loading skipped"
+                    );
+                    return Ok(std::sync::Arc::new(NoopEmbedding));
+                }
                 let model_name = config
                     .embedding_model
                     .as_deref()
                     .unwrap_or("gte-multilingual-base");
-                let model_dir = workspace_dir.join("models").join(model_name);
-
-                // Ensure model files are available (async download)
-                let model_dir =
-                    crate::model_cache::ensure_model_available(model_name, &model_dir).await?;
-
-                // Ensure ONNX Runtime shared library is available.
-                // On desktop: downloaded by model_cache to model_dir.
-                // On Android: bundled in nativeLibraryDir, ORT_DYLIB_PATH env var set by gateway.
-                #[cfg(not(target_os = "android"))]
-                crate::model_cache::ensure_ort_lib_available(&model_dir).await?;
-
-                // Preload the .so so ort's load-dynamic can find it via dlopen.
-                // On Android, ORT_DYLIB_PATH is set externally — preload is skipped.
-                let ort_lib_path = model_dir.join("libonnxruntime.so");
-                if ort_lib_path.exists() {
-                    ort::util::preload_dylib(&ort_lib_path)
-                        .map_err(|e| anyhow::anyhow!("Failed to preload ONNX Runtime: {e}"))?;
+                if !crate::model_cache::is_supported_model(model_name) {
+                    anyhow::bail!(
+                        "Unknown local embedding model '{model_name}'. Supported: gte-multilingual-base, gte-multilingual-base-full"
+                    );
                 }
-
-                let embedder = LocalOnnxEmbedding::new(&model_dir, config.embedding_dims)?;
+                let model_dir = workspace_dir.join("models").join(model_name);
+                let dims = config.embedding_dims.unwrap_or(768);
+                let embedder = LazyOnnxEmbedding::new(model_name, model_dir, dims);
                 tracing::info!(
-                    "Local embedding provider resolved: {} (dims={})",
+                    "Local embedding provider configured for lazy loading: {} (dims={})",
                     embedder.name(),
                     embedder.dimensions()
                 );
@@ -684,5 +759,58 @@ mod tests {
             .unwrap();
         assert_eq!(provider.name(), "openai");
         assert_eq!(provider.dimensions(), 1536);
+    }
+
+    #[cfg(feature = "local-embedding")]
+    #[tokio::test]
+    async fn local_provider_resolves_lazily_without_touching_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = clawseed_config::schema::MemoryConfig {
+            embedding_provider: Some("local".into()),
+            embedding_model: Some("gte-multilingual-base".into()),
+            embedding_dims: Some(768),
+            ..Default::default()
+        };
+        let provider = resolve_embedding_provider(
+            &config,
+            &clawseed_config::schema::ProvidersConfig::default(),
+            dir.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(provider.name(), "local-onnx");
+        assert_eq!(provider.dimensions(), 768);
+        assert!(
+            !dir.path().join("models").exists(),
+            "lazy resolution must not check/download model files at startup"
+        );
+
+        let lazy = LazyOnnxEmbedding::new(
+            "gte-multilingual-base",
+            dir.path().join("models/gte-multilingual-base"),
+            768,
+        );
+        assert!(!lazy.is_loaded());
+    }
+
+    #[cfg(feature = "local-embedding")]
+    #[tokio::test]
+    async fn local_provider_skips_model_in_bm25_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = clawseed_config::schema::MemoryConfig {
+            embedding_provider: Some("local".into()),
+            embedding_model: Some("gte-multilingual-base".into()),
+            search_mode: Some(clawseed_config::schema::SearchMode::Bm25),
+            ..Default::default()
+        };
+        let provider = resolve_embedding_provider(
+            &config,
+            &clawseed_config::schema::ProvidersConfig::default(),
+            dir.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(provider.name(), "none");
+        assert_eq!(provider.dimensions(), 0);
     }
 }

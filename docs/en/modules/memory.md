@@ -162,13 +162,14 @@ Two strategies for combining BM25 and vector search results:
 
 ### embeddings.rs — Embedding Providers
 
-Three embedding provider implementations:
+Four embedding provider implementations:
 
 | Provider | Description | Use Case |
 |----------|-------------|----------|
 | `NoopEmbedding` | Zero-dimensional, no-op embedding | Keyword-only mode when no provider configured |
 | `OpenAiEmbedding` | HTTP client with OpenAI-compatible API (OpenAI, OpenRouter, custom endpoints) | Remote embedding with API access |
-| `LocalOnnxEmbedding` | ONNX Runtime on-device inference with INT8 quantized models (`local-embedding` feature gate) | Mobile/offline scenarios, zero network latency |
+| `LazyOnnxEmbedding` | Defers model files, tokenizer, and ONNX Runtime session creation until the first actual embedding call (`local-embedding` feature gate) | Mobile/offline scenarios, low startup/idle memory |
+| `LocalOnnxEmbedding` | Loaded ONNX Runtime session used internally by `LazyOnnxEmbedding` | On-device INT8 inference |
 
 **Embedding Cache**: SHA-256 content hash (first 8 bytes → 16 hex chars) as cache key. LRU-evicted `embedding_cache` table avoids redundant API calls. Cache hit → skip embedding computation.
 
@@ -177,7 +178,7 @@ Three embedding provider implementations:
 **Embedding Provider Resolution** (in `resolve_embedding_provider`):
 
 Priority order:
-1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding` (requires `local-embedding` feature). If model files are missing, the default INT8 `gte-multilingual-base` is auto-downloaded from ModelScope; only the FP32 `gte-multilingual-base-full` variant uses HuggingFace. On Android the Rust side does not auto-download: it returns an error directing the user to download via the in-app memory settings.
+1. `memory.embedding_provider = "local"` → `LazyOnnxEmbedding` (requires `local-embedding` feature). Resolution records the model path and dimensions without touching model files or ONNX Runtime; model verification/download, tokenizer loading, and ONNX session creation happen on the first real embedding call. If model files are missing at that point, the default INT8 `gte-multilingual-base` is auto-downloaded from ModelScope; only the FP32 `gte-multilingual-base-full` variant uses HuggingFace. On Android the Rust side does not auto-download: it returns an error directing the user to download via the in-app memory settings. In `bm25` search mode the local provider resolves to `NoopEmbedding` and never loads the model.
 2. `memory.embedding_provider = "openai" | "openrouter" | "custom:URL"` → `OpenAiEmbedding` with remote API. Default model: `text-embedding-3-small`, default dims: 1536.
 3. `providers.embedding_routes` non-empty (legacy path) → `OpenAiEmbedding` from first route.
 4. None of the above → `NoopEmbedding` (keyword-only, backward compat).
@@ -377,7 +378,7 @@ pub async fn create_memory_with_storage_and_routes(
 ```
 
 - Defaults to `SqliteMemory`, falls back to `NoneMemory` on failure
-- Initialization order: hygiene pass → snapshot export → auto-hydration → embedding provider resolution → SqliteMemory construction → optional backfill
+- Initialization order: hygiene pass → snapshot export → auto-hydration → lazy embedding provider resolution → SqliteMemory construction → arm backfill until first semantic recall
 - `create_memory` uses `NoopEmbedding` (keyword-only); `create_memory_with_storage_and_routes` resolves the configured provider
 
 ### Autosave Content Filter
@@ -410,7 +411,7 @@ embedding_provider = "local"              # "local", "openai", "openrouter", "cu
 embedding_model = "gte-multilingual-base" # Model name for embedding (default: gte-multilingual-base for local, text-embedding-3-small for openai)
 embedding_dims = 768                      # Vector dimensions (optional, auto-detected for local)
 embedding_cache_max = 10000               # Embedding cache size (default: 10000)
-backfill_on_startup = false               # Batch backfill NULL embeddings on startup (default: false)
+backfill_on_startup = false               # Backfill NULL embeddings on first semantic recall (default: false)
 auto_recall = true                        # Auto-recall relevant memories per turn (default: true)
 auto_recall_limit = 3                     # Max recalled entries per turn (default: 3)
 stable_memory_in_system_prompt = true     # Inject Core memories into system prompt (default: true if auto_recall)

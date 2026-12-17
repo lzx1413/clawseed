@@ -184,7 +184,7 @@ pub async fn create_memory_with_storage_and_routes(
                 Ok(mem) => {
                     let mem = Arc::new(mem);
                     if config.backfill_on_startup && mem.dimensions() > 0 {
-                        mem.start_backfill();
+                        mem.arm_lazy_backfill();
                     }
                     Ok(mem)
                 }

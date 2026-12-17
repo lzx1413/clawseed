@@ -162,13 +162,14 @@ pub trait Memory: Send + Sync {
 
 ### embeddings.rs — 嵌入提供者
 
-三种嵌入提供者实现：
+四种嵌入提供者实现：
 
 | 提供者 | 说明 | 适用场景 |
 |--------|------|----------|
 | `NoopEmbedding` | 零维，空操作嵌入 | 未配置提供者时的纯关键词模式 |
 | `OpenAiEmbedding` | HTTP 客户端，兼容 OpenAI API（OpenAI、OpenRouter、自定义端点） | 有 API 访问的远程嵌入 |
-| `LocalOnnxEmbedding` | ONNX Runtime 本地推理，INT8 量化模型（`local-embedding` feature 门控） | 移动端/离线场景，零网络延迟 |
+| `LazyOnnxEmbedding` | 延迟到首次真实嵌入调用时才检查/加载模型文件、tokenizer 和 ONNX Runtime session（`local-embedding` feature 门控） | 移动端/离线场景，降低启动与空闲内存 |
+| `LocalOnnxEmbedding` | 由 `LazyOnnxEmbedding` 内部按需创建的 ONNX Runtime session | 端侧 INT8 推理 |
 
 **嵌入缓存**：SHA-256 内容哈希（前 8 字节 → 16 hex 字符）作为缓存键。LRU 淘汰的 `embedding_cache` 表避免冗余 API 调用。缓存命中 → 跳过嵌入计算。
 
@@ -177,7 +178,7 @@ pub trait Memory: Send + Sync {
 **嵌入提供者解析**（`resolve_embedding_provider`）：
 
 优先级顺序：
-1. `memory.embedding_provider = "local"` → `LocalOnnxEmbedding`（需 `local-embedding` feature）。模型文件缺失时，默认 INT8 `gte-multilingual-base` 自动从 ModelScope 下载；仅 FP32 `gte-multilingual-base-full` 变体走 HuggingFace。Android 上 Rust 侧不自动下载，而是报错引导在应用内“记忆管理”下载。
+1. `memory.embedding_provider = "local"` → `LazyOnnxEmbedding`（需 `local-embedding` feature）。解析阶段只记录模型路径和维度，不访问模型文件、不初始化 ONNX Runtime；模型校验/下载、tokenizer 加载和 session 创建都在首次真实嵌入调用时发生。此时若模型文件缺失，默认 INT8 `gte-multilingual-base` 自动从 ModelScope 下载；仅 FP32 `gte-multilingual-base-full` 变体走 HuggingFace。Android 上 Rust 侧不自动下载，而是报错引导在应用内“记忆管理”下载。`bm25` 搜索模式下本地提供者直接解析为 `NoopEmbedding`，不会加载模型。
 2. `memory.embedding_provider = "openai" | "openrouter" | "custom:URL"` → `OpenAiEmbedding` 远程 API。默认模型：`text-embedding-3-small`，默认维度：1536。
 3. `providers.embedding_routes` 非空（旧版路径） → 从第一条路由创建 `OpenAiEmbedding`。
 4. 以上均无 → `NoopEmbedding`（纯关键词模式，向后兼容）。
@@ -377,7 +378,7 @@ pub async fn create_memory_with_storage_and_routes(
 ```
 
 - 默认创建 `SqliteMemory`，失败时降级为 `NoneMemory`
-- 初始化顺序：卫生清理 → 快照导出 → 自动水合 → 嵌入提供者解析 → SqliteMemory 构建 → 可选回填
+- 初始化顺序：卫生清理 → 快照导出 → 自动水合 → 懒加载嵌入提供者解析 → SqliteMemory 构建 → 延迟回填到首次语义召回
 - `create_memory` 使用 `NoopEmbedding`（纯关键词）；`create_memory_with_storage_and_routes` 解析配置的提供者
 
 ### 自动保存内容过滤
@@ -410,7 +411,7 @@ embedding_provider = "local"              # "local"、"openai"、"openrouter"、
 embedding_model = "gte-multilingual-base" # 嵌入模型名称（默认：local 用 gte-multilingual-base，openai 用 text-embedding-3-small）
 embedding_dims = 768                      # 向量维度（可选，local 自动检测）
 embedding_cache_max = 10000               # 嵌入缓存大小（默认：10000）
-backfill_on_startup = false               # 启动时批量回填 NULL 嵌入（默认：false）
+backfill_on_startup = false               # 首次语义召回时再回填 NULL 嵌入（默认：false）
 auto_recall = true                        # 每轮自动召回相关记忆（默认：true）
 auto_recall_limit = 3                     # 每轮最大召回条目数（默认：3）
 stable_memory_in_system_prompt = true     # 将 Core 记忆注入系统提示（默认：auto_recall 时 true）

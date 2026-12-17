@@ -65,6 +65,8 @@ pub struct SqliteMemory {
     pending_embeds: Arc<AtomicUsize>,
     indexing: AtomicBool,
     index_failed: AtomicBool,
+    lazy_backfill: AtomicBool,
+    self_weak: std::sync::OnceLock<std::sync::Weak<SqliteMemory>>,
 }
 
 impl SqliteMemory {
@@ -209,6 +211,8 @@ impl SqliteMemory {
             defer_embedding,
             indexing: AtomicBool::new(false),
             index_failed: AtomicBool::new(false),
+            lazy_backfill: AtomicBool::new(false),
+            self_weak: std::sync::OnceLock::new(),
             pending_embeds: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -805,6 +809,23 @@ impl SqliteMemory {
         }
 
         Ok(count)
+    }
+
+    /// Remember that startup backfill is wanted, but wait until the first
+    /// real semantic operation before touching missing embeddings (and thus
+    /// before lazily loading the embedding model).
+    pub(crate) fn arm_lazy_backfill(self: &Arc<Self>) {
+        let _ = self.self_weak.set(Arc::downgrade(self));
+        self.lazy_backfill.store(true, Ordering::Release);
+    }
+
+    fn maybe_start_lazy_backfill(&self) {
+        if !self.lazy_backfill.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(memory) = self.self_weak.get().and_then(std::sync::Weak::upgrade) {
+            memory.start_backfill();
+        }
     }
 
     pub(crate) fn start_backfill(self: &Arc<Self>) {
@@ -1469,12 +1490,15 @@ impl Memory for SqliteMemory {
             return Ok(Vec::new());
         }
 
+        let query_is_empty = query.query.trim().is_empty();
         let mut effective_mode = query.search_mode.unwrap_or(self.search_mode);
+        if !query_is_empty && effective_mode != SearchMode::Bm25 {
+            self.maybe_start_lazy_backfill();
+        }
         if effective_mode == SearchMode::Hybrid && self.indexing.load(Ordering::Acquire) {
             effective_mode = SearchMode::Bm25;
         }
-        let query_embedding = if query.query.trim().is_empty() || effective_mode == SearchMode::Bm25
-        {
+        let query_embedding = if query_is_empty || effective_mode == SearchMode::Bm25 {
             None
         } else {
             self.get_or_compute_embedding(query.query).await?
@@ -4208,5 +4232,91 @@ mod tests {
             .await
             .unwrap();
         assert!(!results.is_empty(), "Hybrid mode should find results");
+    }
+
+    struct CountingEmbedding {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for CountingEmbedding {
+        fn name(&self) -> &str {
+            "counting"
+        }
+
+        fn dimensions(&self) -> usize {
+            4
+        }
+
+        async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+            self.calls.fetch_add(texts.len(), Ordering::SeqCst);
+            Ok(texts.iter().map(|_| vec![0.25f32; 4]).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_backfill_waits_for_semantic_recall() {
+        let tmp = TempDir::new().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mem = Arc::new(
+            SqliteMemory::with_embedder(
+                tmp.path(),
+                Arc::new(CountingEmbedding {
+                    calls: calls.clone(),
+                }),
+                0.7,
+                0.3,
+                100,
+                None,
+                SearchMode::Hybrid,
+                MergeStrategy::default(),
+                false,
+            )
+            .unwrap(),
+        );
+        {
+            let conn = mem.conn.lock();
+            conn.execute(
+                "INSERT INTO memories (id, key, content, category, created_at, updated_at, user_id)
+                 VALUES ('legacy-id', 'legacy', 'legacy content', 'core', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'owner')",
+                [],
+            )
+            .unwrap();
+        }
+
+        mem.arm_lazy_backfill();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let has_embedding = |mem: &Arc<SqliteMemory>| -> bool {
+            let conn = mem.conn.lock();
+            conn.query_row(
+                "SELECT embedding IS NOT NULL FROM memories WHERE key = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(!has_embedding(&mem));
+
+        // Keyword-only recalls must not wake the lazy model/backfill.
+        mem.recall("legacy", 5, None, None, None, Some(SearchMode::Bm25))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!has_embedding(&mem));
+
+        // The first semantic recall starts the deferred backfill.
+        mem.recall("legacy", 5, None, None, None, None)
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !has_embedding(&mem) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "backfill did not run after semantic recall"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(calls.load(Ordering::SeqCst) >= 1);
     }
 }

@@ -58,6 +58,11 @@ fn model_spec(model_name: &str) -> Option<ModelSpec> {
     }
 }
 
+/// Whether `model_name` is a known local embedding model.
+pub(crate) fn is_supported_model(model_name: &str) -> bool {
+    model_spec(model_name).is_some()
+}
+
 /// Ensure model files are available in `model_dir`.
 ///
 /// If the model directory doesn't exist or is missing files, downloads them
