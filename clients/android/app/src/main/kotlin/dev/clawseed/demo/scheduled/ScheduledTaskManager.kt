@@ -13,17 +13,40 @@ object ScheduledTaskManager {
 
     private const val TAG = "ScheduledTaskManager"
 
-    fun scheduleAlarm(context: Context, task: ScheduledTask) = install(context, task)
-
-    private fun install(context: Context, task: ScheduledTask) {
+    /**
+     * Persist [ScheduledTask.nextTriggerAt] and register the alarm for [task].
+     *
+     * Persisting the exact trigger lets [ScheduledTask.claimRun] reject stale
+     * pending intents (for example an alarm delivered after the task was edited).
+     */
+    suspend fun scheduleAlarm(context: Context, task: ScheduledTask) {
         if (!task.enabled) {
             cancelAlarm(context, task.id)
             return
         }
+        val triggerMillis = runCatching { resolveTrigger(task, System.currentTimeMillis()) }.getOrNull()
+        if (triggerMillis == null) {
+            Log.w(TAG, "Task ${task.id} has an invalid schedule, cancelling alarm")
+            cancelAlarm(context, task.id)
+            return
+        }
+        val effective = ScheduledTaskStore(context).setNextTrigger(task.id, triggerMillis)
+        if (effective == null) {
+            cancelAlarm(context, task.id)
+            return
+        }
+        install(context, effective, triggerMillis)
+    }
 
-        val triggerMillis = task.nextTriggerAt ?: nextTriggerMillis(task)
-        if (!task.isAi && triggerMillis <= System.currentTimeMillis()) {
-            Log.w(TAG, "Task ${task.id} next trigger is in the past, skipping")
+    private fun resolveTrigger(task: ScheduledTask, nowMillis: Long): Long {
+        val stored = task.nextTriggerAt
+        if (stored != null && (task.isAi || stored > nowMillis)) return stored
+        return nextTriggerMillis(task, nowMillis)
+    }
+
+    private fun install(context: Context, task: ScheduledTask, triggerMillis: Long) {
+        if (!task.enabled) {
+            cancelAlarm(context, task.id)
             return
         }
 
@@ -33,11 +56,19 @@ object ScheduledTaskManager {
         // Android 12+: check exact alarm permission
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerMillis,
-                    pendingIntent,
-                )
+                runCatching {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerMillis,
+                        pendingIntent,
+                    )
+                }.onFailure {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerMillis,
+                        pendingIntent,
+                    )
+                }
             } else {
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
@@ -61,37 +92,54 @@ object ScheduledTaskManager {
         alarmManager.cancel(createPendingIntent(context, taskId))
     }
 
-    suspend fun rescheduleAll(context: Context) {
+    suspend fun rescheduleAll(context: Context, recompute: Boolean = false) {
         val store = ScheduledTaskStore(context)
         val tasks = store.tasksAsList().filter { it.enabled }
         for (task in tasks) {
-            scheduleAlarm(context, task)
+            try {
+                scheduleAlarm(context, if (recompute) task.copy(nextTriggerAt = null) else task)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to reschedule task ${task.id}", e)
+            }
         }
         Log.i(TAG, "Rescheduled ${tasks.size} enabled tasks")
     }
 
-    suspend fun onTaskFired(context: Context, taskId: String) {
+    /**
+     * Called after a task finishes. When [consumeOnce] is true the task was
+     * triggered by its alarm, so a one-shot task is disabled and cleared;
+     * a manual run leaves the existing schedule untouched.
+     */
+    suspend fun onTaskFired(context: Context, taskId: String, consumeOnce: Boolean = true) {
         val store = ScheduledTaskStore(context)
-        var shouldReschedule = false
 
+        if (!consumeOnce) {
+            store.updateTaskById(taskId) { current ->
+                current.copy(lastRunAt = System.currentTimeMillis())
+            }
+            return
+        }
+
+        var shouldReschedule = false
         store.updateTaskById(taskId) { current ->
             val updated = current.copy(lastRunAt = System.currentTimeMillis())
             if (current.repeat == TaskRepeat.ONCE) {
                 shouldReschedule = false
-                updated.copy(enabled = false)
+                updated.copy(enabled = false, nextTriggerAt = null)
             } else {
-                shouldReschedule = true
-                updated
+                val now = System.currentTimeMillis()
+                val next = if (current.isAi) current.nextTriggerAt?.takeIf { it > now } else null
+                val cleaned = updated.copy(nextTriggerAt = next)
+                shouldReschedule = cleaned.enabled
+                cleaned
             }
         }
 
-        if (shouldReschedule) {
-            val task = store.tasksAsList().find { it.id == taskId }
-            if (task != null && task.enabled) {
-                scheduleAlarm(context, task)
-            } else {
-                cancelAlarm(context, taskId)
-            }
+        val task = store.tasksAsList().find { it.id == taskId }
+        if (shouldReschedule && task != null && task.enabled) {
+            scheduleAlarm(context, task)
         } else {
             cancelAlarm(context, taskId)
         }

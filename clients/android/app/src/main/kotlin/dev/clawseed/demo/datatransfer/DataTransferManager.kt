@@ -9,6 +9,7 @@ import dev.clawseed.demo.R
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.i18n.label
 import dev.clawseed.demo.scheduled.ScheduledTask
+import dev.clawseed.demo.scheduled.ScheduledTaskManager
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.ui.persona.PersonaAvatarStorage
 import dev.clawseed.sdk.android.ClawSeedAndroid
@@ -600,6 +601,7 @@ class DataTransferManager(private val context: Context) {
         val tasks = json.decodeFromString<List<ScheduledTask>>(importedTasksFile.readText())
         if (tasks.isNotEmpty()) {
             taskStore.importTasks(tasks)
+            ScheduledTaskManager.rescheduleAll(context)
         }
         return tasks.size
     }

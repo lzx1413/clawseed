@@ -74,17 +74,26 @@ fun ScheduledTask.migrateBinding(): ScheduledTask {
     }
 }
 
-fun ScheduledTask.claimRun(planned: Long?, now: Long): ScheduledTask? {
+fun ScheduledTask.claimRun(
+    planned: Long?,
+    now: Long,
+    sessionOverride: String? = null,
+    defaultPersona: String = "default",
+): ScheduledTask? {
     if (!isAi || planned != null && (!enabled || nextTriggerAt != null && planned != nextTriggerAt)) return null
     val task = migrateBinding()
     val mode = requireNotNull(task.sessionMode)
     val target = when (mode) {
-        TaskSessionMode.NEW -> UUID.randomUUID().toString()
-        TaskSessionMode.DEDICATED -> task.sessionId ?: UUID.randomUUID().toString()
-        TaskSessionMode.EXISTING -> task.sessionId ?: return null
+        TaskSessionMode.NEW -> sessionOverride?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        TaskSessionMode.DEDICATED -> task.sessionId?.takeIf { it.isNotBlank() }
+            ?: sessionOverride?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
+        TaskSessionMode.EXISTING -> task.sessionId?.takeIf { it.isNotBlank() } ?: return null
     }
+    val resolvedPersona = task.persona?.takeIf { it.isNotBlank() && it != "default" }
+        ?: defaultPersona.takeIf { it.isNotBlank() } ?: "default"
     val run = TaskRun(scheduledAt = planned, startedAt = now, sessionId = target,
-        persona = task.persona, message = task.message, mode = mode)
+        persona = resolvedPersona, message = task.message, mode = mode)
     return task.copy(
         sessionId = if (mode == TaskSessionMode.NEW) null else target,
         sessionIds = (task.sessionIds + target).distinct().takeLast(50),
@@ -97,4 +106,21 @@ fun ScheduledTask.claimRun(planned: Long?, now: Long): ScheduledTask? {
         runs = (task.runs + run).takeLast(50), lastRunAt = now, lastStatus = run.status,
         lastResult = null, lastError = null,
     )
+}
+
+/** Prepare a backed-up task for import without inheriting another device's schedule state. */
+fun ScheduledTask.sanitizeForImport(): ScheduledTask? {
+    if (hour !in 0..23 || minute !in 0..59) return null
+    val days = repeatDays.filter { it in 1..7 }.distinct().sorted()
+    if (repeat == TaskRepeat.CUSTOM && days.isEmpty()) return null
+    val migrated = migrateBinding().copy(
+        repeatDays = if (repeat == TaskRepeat.CUSTOM) days else emptyList(),
+        nextTriggerAt = null,
+        runs = runs.filter { it.finishedAt != null }.takeLast(50),
+    )
+    return if (migrated.lastStatus == TaskStatus.RUNNING) {
+        migrated.copy(lastStatus = null, lastResult = null, lastError = null)
+    } else {
+        migrated
+    }
 }

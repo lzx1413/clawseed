@@ -30,11 +30,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.i18n.LocaleHelper
-import dev.clawseed.demo.scheduled.ScheduledTaskManager
-import dev.clawseed.demo.scheduled.ScheduledTaskStore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import dev.clawseed.demo.scheduled.ScheduledTaskBootstrap
 
 class MainActivity : ComponentActivity() {
 
@@ -80,12 +76,7 @@ class MainActivity : ComponentActivity() {
             startGatewayService()
         }
 
-        CoroutineScope(Dispatchers.IO).launch {
-            ScheduledTaskManager.rescheduleAll(this@MainActivity)
-            val store = ScheduledTaskStore(this@MainActivity)
-            store.ensureDefaultTasks(this@MainActivity)
-            store.resetInterruptedRuns()
-        }
+        ScheduledTaskBootstrap.ensureStarted(this)
 
         // Handle session ID from notification tap
         if (SharedInbox.isShare(intent)) {
