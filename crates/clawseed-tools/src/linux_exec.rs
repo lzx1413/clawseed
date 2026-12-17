@@ -76,7 +76,7 @@ pub(crate) struct LinuxPluginPermissions<'a> {
 /// enforced by the file-tool path policy.
 fn apply_extra_mounts(
     cmd: &mut tokio::process::Command,
-    mounts: &[clawseed_api::tool_context::LinuxMount],
+    mounts: &[clawseed_api::tool_context::BindMount],
 ) {
     const RESERVED: [&str; 8] = [
         "/workspace",
@@ -118,7 +118,7 @@ pub(crate) async fn spawn_linux_plugin(
     runtime_dir: Option<PathBuf>,
     plugin_id: &str,
     permissions: &LinuxPluginPermissions<'_>,
-    mounts: &[clawseed_api::tool_context::LinuxMount],
+    mounts: &[clawseed_api::tool_context::BindMount],
 ) -> anyhow::Result<(tokio::process::Child, LinuxPluginGuard)> {
     anyhow::ensure!(
         workspace.is_dir(),
@@ -895,7 +895,7 @@ pub(crate) async fn run_linux_command(
     max_output_bytes: usize,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
-    mounts: &[clawseed_api::tool_context::LinuxMount],
+    mounts: &[clawseed_api::tool_context::BindMount],
 ) -> anyhow::Result<crate::shell::CommandOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     let stopped = |termination| crate::shell::CommandOutput {

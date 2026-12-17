@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use crate::user_profile::UserContext;
 
-/// A bind mount exposed to the local Linux runtime: `host` directory on the
-/// gateway filesystem appears as `guest` path inside the runtime.
-#[derive(Debug, Clone)]
-pub struct LinuxMount {
-    /// Directory on the host (gateway) filesystem.
+/// A bind mount exposed by a platform runtime: `host` directory on the host
+/// filesystem appears as `guest` path inside that runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindMount {
+    /// Directory on the host filesystem.
     pub host: PathBuf,
-    /// Absolute path inside the Linux runtime.
+    /// Path exposed inside the target runtime.
     pub guest: String,
 }
 
@@ -38,8 +38,8 @@ pub trait ToolContext: Send + Sync {
         &[]
     }
 
-    /// Bind mounts for the local Linux runtime (empty when unavailable).
-    fn linux_mounts(&self) -> &[LinuxMount] {
+    /// Bind mounts supplied by the active platform runtime (empty when unavailable).
+    fn bind_mounts(&self) -> &[BindMount] {
         &[]
     }
 

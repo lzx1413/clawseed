@@ -8,7 +8,7 @@ pub struct AgentToolContext {
     home_dir: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
     writable_roots: Vec<PathBuf>,
-    linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+    bind_mounts: Vec<clawseed_api::tool_context::BindMount>,
     knowledge_namespace: String,
     image_attachments: Vec<clawseed_api::provider::ImageAttachment>,
     user_context: Option<clawseed_api::user_profile::UserContext>,
@@ -54,11 +54,11 @@ impl AgentToolContext {
         mut self,
         allowed_roots: Vec<PathBuf>,
         writable_roots: Vec<PathBuf>,
-        linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+        bind_mounts: Vec<clawseed_api::tool_context::BindMount>,
     ) -> Self {
         self.allowed_roots = allowed_roots;
         self.writable_roots = writable_roots;
-        self.linux_mounts = linux_mounts;
+        self.bind_mounts = bind_mounts;
         self
     }
 
@@ -74,7 +74,7 @@ impl AgentToolContext {
             home_dir: None,
             allowed_roots: Vec::new(),
             writable_roots: Vec::new(),
-            linux_mounts: Vec::new(),
+            bind_mounts: Vec::new(),
             knowledge_namespace: "default".into(),
             image_attachments,
             user_context,
@@ -103,8 +103,8 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
         &self.writable_roots
     }
 
-    fn linux_mounts(&self) -> &[clawseed_api::tool_context::LinuxMount] {
-        &self.linux_mounts
+    fn bind_mounts(&self) -> &[clawseed_api::tool_context::BindMount] {
+        &self.bind_mounts
     }
 
     fn user_context(&self) -> Option<&clawseed_api::user_profile::UserContext> {

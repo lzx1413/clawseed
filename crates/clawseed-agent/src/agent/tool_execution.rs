@@ -44,7 +44,7 @@ impl Agent {
         .with_path_policy(
             self.tool_extra_roots.clone(),
             self.tool_writable_roots.clone(),
-            self.tool_linux_mounts.clone(),
+            self.tool_bind_mounts.clone(),
         )
         .with_knowledge_namespace(
             self.config

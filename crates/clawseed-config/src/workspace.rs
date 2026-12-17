@@ -108,9 +108,9 @@ pub fn filesystem_policy(
 ) -> (
     Vec<PathBuf>,
     Vec<PathBuf>,
-    Vec<clawseed_api::tool_context::LinuxMount>,
+    Vec<clawseed_api::tool_context::BindMount>,
 ) {
-    use clawseed_api::tool_context::LinuxMount;
+    use clawseed_api::tool_context::BindMount;
     let mut extra_roots: Vec<PathBuf> = config
         .filesystem
         .extra_roots
@@ -123,9 +123,9 @@ pub fn filesystem_policy(
         .iter()
         .filter_map(|p| p.canonicalize().ok())
         .collect();
-    let mut mounts: Vec<LinuxMount> = extra_roots
+    let mut mounts: Vec<BindMount> = extra_roots
         .iter()
-        .map(|host| LinuxMount {
+        .map(|host| BindMount {
             guest: host.to_string_lossy().into_owned(),
             host: host.clone(),
         })
@@ -139,7 +139,7 @@ pub fn filesystem_policy(
         if !writable_roots.contains(&shared) {
             writable_roots.push(shared.clone());
         }
-        mounts.push(LinuxMount {
+        mounts.push(BindMount {
             host: shared,
             guest: "/sdcard".to_string(),
         });
@@ -153,7 +153,7 @@ pub fn filesystem_policy(
         if !writable_roots.contains(&host) {
             writable_roots.push(host.clone());
         }
-        mounts.push(LinuxMount {
+        mounts.push(BindMount {
             host,
             guest: "/external".to_string(),
         });

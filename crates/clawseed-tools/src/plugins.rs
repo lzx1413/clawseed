@@ -366,7 +366,7 @@ struct PluginClient {
     root: PathBuf,
     entry: PathBuf,
     workspace: PathBuf,
-    mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+    mounts: Vec<clawseed_api::tool_context::BindMount>,
     session: Mutex<Option<PluginSession>>,
     restart_attempts: AtomicU8,
     session_token: Mutex<String>,
@@ -378,7 +378,7 @@ impl PluginClient {
         root: PathBuf,
         entry: PathBuf,
         workspace: PathBuf,
-        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+        mounts: Vec<clawseed_api::tool_context::BindMount>,
     ) -> Result<Arc<Self>> {
         let client = Arc::new(Self {
             manifest,
@@ -1580,7 +1580,7 @@ pub async fn load_plugin_tools(
 pub async fn load_plugin_tools_with_mounts(
     workspace_dir: &Path,
     config: &PluginsConfig,
-    mounts: &[clawseed_api::tool_context::LinuxMount],
+    mounts: &[clawseed_api::tool_context::BindMount],
 ) -> Vec<PluginToolRegistration> {
     // Sessions that died with the process (app update, force stop, crash) leave
     // their task directory behind, including a full workspace snapshot. Reclaim

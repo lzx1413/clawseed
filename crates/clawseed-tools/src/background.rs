@@ -253,7 +253,7 @@ impl BackgroundJobManager {
         workspace: PathBuf,
         options: CommandOptions,
         runtime_dir: Option<PathBuf>,
-        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+        mounts: Vec<clawseed_api::tool_context::BindMount>,
     ) -> Result<BackgroundJobSnapshot, &'static str> {
         if command.trim().is_empty() {
             return Err("command_required");
@@ -372,7 +372,7 @@ impl BackgroundJobManager {
         options: CommandOptions,
         mut cancel_rx: watch::Receiver<bool>,
         runtime_dir: Option<PathBuf>,
-        mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+        mounts: Vec<clawseed_api::tool_context::BindMount>,
     ) {
         let permit = tokio::select! {
             permit = Arc::clone(&self.permits).acquire_owned() => match permit {
@@ -540,7 +540,7 @@ impl Tool for BackgroundRunTool {
             ctx.workspace_dir().to_path_buf(),
             options,
             None,
-            ctx.linux_mounts().to_vec(),
+            ctx.bind_mounts().to_vec(),
         ) {
             Ok(snapshot) => success_json(&snapshot),
             Err(code) => Ok(failure(code)),

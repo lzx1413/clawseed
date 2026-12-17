@@ -14,9 +14,9 @@ pub enum ToolSource {
     BuiltIn,
     /// Tool provided by an MCP server.
     Mcp { server: String },
-    /// Tool registered by a remote client (e.g., Android via WebSocket).
+    /// Tool registered by a remote client over a transport such as WebSocket.
     Remote { session: String },
-    /// Tool provided by a local Linux runtime plugin.
+    /// Tool provided by a local platform runtime plugin.
     Plugin { plugin_id: String },
 }
 

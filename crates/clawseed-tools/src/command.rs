@@ -120,7 +120,7 @@ pub(crate) async fn execute_sync(
         options,
         None,
         runtime_dir,
-        ctx.linux_mounts(),
+        ctx.bind_mounts(),
     )
     .await
     {
@@ -157,7 +157,7 @@ pub(crate) async fn run_workspace_command(
     options: CommandOptions,
     cancel_rx: Option<watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
-    mounts: &[clawseed_api::tool_context::LinuxMount],
+    mounts: &[clawseed_api::tool_context::BindMount],
 ) -> anyhow::Result<CommandOutput> {
     if cancel_rx.as_ref().is_some_and(|cancel| *cancel.borrow()) {
         return Ok(CommandOutput {

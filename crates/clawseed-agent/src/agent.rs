@@ -118,7 +118,7 @@ pub struct Agent {
     /// Roots file tools may write outside the tool workspace.
     tool_writable_roots: Vec<std::path::PathBuf>,
     /// Bind mounts for the local Linux runtime.
-    tool_linux_mounts: Vec<clawseed_api::tool_context::LinuxMount>,
+    tool_bind_mounts: Vec<clawseed_api::tool_context::BindMount>,
     autonomy_level: AutonomyLevel,
     identity_config: IdentityConfig,
     auto_save: bool,
@@ -577,7 +577,7 @@ impl AgentBuilder {
             tool_workspace_dir: None,
             tool_extra_roots: Vec::new(),
             tool_writable_roots: Vec::new(),
-            tool_linux_mounts: Vec::new(),
+            tool_bind_mounts: Vec::new(),
             autonomy_level: self.autonomy_level.unwrap_or_default(),
             identity_config: self.identity_config.unwrap_or_default(),
             auto_save: self.auto_save.unwrap_or(false),
@@ -1064,7 +1064,7 @@ impl Agent {
         // connections bind a session workspace via set_tool_workspace_dir.
         agent.tool_extra_roots = fs_extra_roots;
         agent.tool_writable_roots = fs_writable_roots;
-        agent.tool_linux_mounts = fs_mounts;
+        agent.tool_bind_mounts = fs_mounts;
         agent.memory_model = config
             .memory
             .model
