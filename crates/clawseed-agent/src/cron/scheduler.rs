@@ -9,7 +9,6 @@ use chrono::{DateTime, Utc};
 use clawseed_config::schema::Config;
 use clawseed_config::schema::{CronJobDecl, CronScheduleDecl};
 use futures_util::{StreamExt, stream};
-use std::process::Stdio;
 use std::sync::Arc;
 use tokio::process::Command;
 use tokio::time::{self, Duration};
@@ -653,33 +652,15 @@ async fn run_job_command_with_timeout(
     }
 }
 
-/// Build a shell `Command` for cron job execution.
+/// Build a shell `Command` for cron job execution through the platform adapter.
 ///
-/// Uses `sh -c <command>` (non-login shell). On Windows, users
-/// typically have Git Bash installed which provides `sh` in PATH, and
-/// cron commands are written with Unix shell syntax. The previous `-lc`
-/// (login shell) flag was dropped: login shells load the full user
-/// profile on every invocation which is slow and may cause side effects.
-///
-/// The command is configured with:
-/// - `current_dir` set to the workspace
-/// - `stdin` piped to `/dev/null` (no interactive input)
-/// - `stdout` and `stderr` piped for capture
-/// - `kill_on_drop(true)` for safe timeout handling
+/// The platform adapter reports a clear error when no supported shell is
+/// available instead of assuming `sh` exists everywhere.
 fn build_cron_shell_command(
     command: &str,
     workspace_dir: &std::path::Path,
 ) -> anyhow::Result<Command> {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(workspace_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    Ok(cmd)
+    crate::platform::cron_shell_command(command, workspace_dir)
 }
 
 #[cfg(test)]

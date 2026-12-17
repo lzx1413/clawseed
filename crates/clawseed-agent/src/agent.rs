@@ -119,6 +119,8 @@ pub struct Agent {
     tool_writable_roots: Vec<std::path::PathBuf>,
     /// Bind mounts for the local Linux runtime.
     tool_bind_mounts: Vec<clawseed_api::tool_context::BindMount>,
+    /// Platform facts injected into the system prompt.
+    platform_info: crate::platform::PlatformInfo,
     autonomy_level: AutonomyLevel,
     identity_config: IdentityConfig,
     auto_save: bool,
@@ -267,6 +269,7 @@ pub struct AgentBuilder {
     provider_extra: Option<serde_json::Value>,
     temperature: Option<f64>,
     workspace_dir: Option<std::path::PathBuf>,
+    platform_info: Option<crate::platform::PlatformInfo>,
     autonomy_level: Option<AutonomyLevel>,
     identity_config: Option<IdentityConfig>,
     auto_save: Option<bool>,
@@ -313,6 +316,7 @@ impl AgentBuilder {
             provider_extra: None,
             temperature: None,
             workspace_dir: None,
+            platform_info: None,
             autonomy_level: None,
             identity_config: None,
             auto_save: None,
@@ -398,6 +402,11 @@ impl AgentBuilder {
 
     pub fn workspace_dir(mut self, workspace_dir: std::path::PathBuf) -> Self {
         self.workspace_dir = Some(workspace_dir);
+        self
+    }
+
+    pub fn platform_info(mut self, platform_info: crate::platform::PlatformInfo) -> Self {
+        self.platform_info = Some(platform_info);
         self
     }
 
@@ -578,6 +587,7 @@ impl AgentBuilder {
             tool_extra_roots: Vec::new(),
             tool_writable_roots: Vec::new(),
             tool_bind_mounts: Vec::new(),
+            platform_info: self.platform_info.unwrap_or_default(),
             autonomy_level: self.autonomy_level.unwrap_or_default(),
             identity_config: self.identity_config.unwrap_or_default(),
             auto_save: self.auto_save.unwrap_or(false),

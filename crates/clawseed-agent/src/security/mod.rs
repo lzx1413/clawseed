@@ -133,17 +133,7 @@ impl SecurityPolicy {
     /// Returns `Some(path)` if a forbidden path is found, `None` otherwise.
     /// Also checks for input redirection to sensitive paths (e.g. `cat </etc/passwd`).
     pub fn forbidden_path_argument(&self, command: &str) -> Option<String> {
-        let sensitive_paths = ["/etc/passwd", "/etc/shadow", "/etc/ssh", "/root/.ssh"];
-
-        // Check for paths in the command string (including after redirection operators)
-        for sensitive in &sensitive_paths {
-            if command.contains(sensitive) {
-                return Some((*sensitive).to_string());
-            }
-        }
-
-        // Check for tilde-user paths (e.g. ~root/.ssh)
-        regex_tilde_user_path(command)
+        crate::platform::forbidden_path_argument(command)
     }
 
     /// Check if a command is allowed by the policy.
@@ -158,17 +148,6 @@ impl SecurityPolicy {
         let mut window = self.rate_window();
         window.started_at = started_at;
     }
-}
-
-/// Simple check for tilde-user paths like `~root/...`.
-fn regex_tilde_user_path(command: &str) -> Option<String> {
-    for part in command.split_whitespace() {
-        if part.starts_with('~') && part.len() > 1 && !part.starts_with("~/") {
-            // Tilde with a username (e.g. ~root) — potentially sensitive
-            return Some(part.to_string());
-        }
-    }
-    None
 }
 
 impl Hook for SecurityPolicy {

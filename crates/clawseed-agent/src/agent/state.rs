@@ -1327,6 +1327,7 @@ impl Agent {
         let instructions = self.tool_dispatcher.prompt_instructions(&specs);
 
         let ctx = PromptContext {
+            platform: &self.platform_info,
             workspace_dir: &self.workspace_dir,
             tool_workspace_dir: self.tool_workspace_dir.as_deref(),
             model_name: &self.model_name,
@@ -1350,6 +1351,7 @@ impl Agent {
         let instructions = self.tool_dispatcher.prompt_instructions(&specs);
 
         let ctx = PromptContext {
+            platform: &self.platform_info,
             workspace_dir: &self.workspace_dir,
             tool_workspace_dir: self.tool_workspace_dir.as_deref(),
             model_name: &self.model_name,

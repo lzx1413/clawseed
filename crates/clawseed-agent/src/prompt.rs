@@ -9,11 +9,14 @@ use std::path::Path;
 
 use clawseed_config::schema::IdentityConfig;
 
+use crate::platform::PlatformInfo;
 use crate::security::AutonomyLevel;
 
 /// Context for building the system prompt.
 pub struct PromptContext<'a> {
     pub workspace_dir: &'a Path,
+    /// Platform facts supplied by the active platform adapter.
+    pub platform: &'a PlatformInfo,
     /// Session-bound tool working directory, when different from the anchor.
     pub tool_workspace_dir: Option<&'a Path>,
     pub model_name: &'a str,
@@ -213,30 +216,14 @@ impl PromptSection for PlatformSection {
         "platform"
     }
 
-    fn build(&self, _ctx: &PromptContext<'_>) -> Result<String> {
-        let os = std::env::consts::OS;
-        let arch = std::env::consts::ARCH;
-
-        #[allow(unused_mut)]
-        let mut out = format!("## Platform Environment\n\nOS: {os} ({arch})\n");
-
-        #[cfg(feature = "android")]
-        {
-            out.push_str(
-                "Shell: /system/bin/sh (mksh) — toybox commands only\n\
-                 Available commands: ls, cat, grep, cp, mv, mkdir, rm, rmdir, chmod, chown, \
-                 ps, id, wc, sort, head, tail, find, xargs, sed, awk, df, du, mount, \
-                 ping, ifconfig, echo, env, date, stat, touch, ln, basename, dirname, \
-                 readlink, realpath, md5sum, sha256sum, sleep, kill, pidof, uname, whoami\n\
-                 IMPORTANT: Full Linux tools (bash, python, git, curl, apt, pip, npm, wget, \
-                 ssh, systemctl) are NOT available. Only generate commands using the tools \
-                 listed above.",
-            );
-            out.push_str(
-                "\n\nVisualization: this Android chat client renders statistical charts from a fenced `visualize` JSON block. When a chart helps answer the user, emit a block with type `line`, `bar`, `pie`, or `doughnut`, plus `labels` and `datasets` whose data lengths match. For an interactive multi-chart dashboard, use type `dashboard` with a `charts` array containing those chart objects. Keep the payload valid JSON and do not put executable HTML or JavaScript in it.",
-            );
+    fn build(&self, ctx: &PromptContext<'_>) -> Result<String> {
+        let mut out = format!(
+            "## Platform Environment\n\nOS: {} ({})\n",
+            ctx.platform.os, ctx.platform.arch
+        );
+        if !ctx.platform.details.trim().is_empty() {
+            out.push_str(&ctx.platform.details);
         }
-
         Ok(out)
     }
 }
@@ -459,11 +446,17 @@ impl PromptSection for ActiveSkillsSection {
 mod tests {
     use super::*;
 
+    fn test_platform() -> &'static PlatformInfo {
+        static PLATFORM: std::sync::OnceLock<PlatformInfo> = std::sync::OnceLock::new();
+        PLATFORM.get_or_init(|| PlatformInfo::new("test-os", "test-arch", ""))
+    }
+
     #[test]
     fn builder_with_defaults_produces_all_sections() {
         let builder = SystemPromptBuilder::with_defaults();
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp/test"),
             tool_workspace_dir: None,
             model_name: "test-model",
@@ -496,6 +489,7 @@ mod tests {
         let section = SafetySection;
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp"),
             tool_workspace_dir: None,
             model_name: "test",
@@ -520,6 +514,7 @@ mod tests {
         let section = SafetySection;
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp"),
             tool_workspace_dir: None,
             model_name: "test",
@@ -544,6 +539,7 @@ mod tests {
         let section = StableMemorySection;
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp"),
             tool_workspace_dir: None,
             model_name: "test",
@@ -583,6 +579,7 @@ mod tests {
             keywords: Vec::new(),
         }];
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp"),
             tool_workspace_dir: None,
             model_name: "test",
@@ -626,6 +623,7 @@ mod tests {
             version: 1,
         }];
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp"),
             tool_workspace_dir: None,
             model_name: "test",
@@ -669,6 +667,7 @@ mod tests {
         static IDENTITY: std::sync::OnceLock<IdentityConfig> = std::sync::OnceLock::new();
         let identity_config = IDENTITY.get_or_init(IdentityConfig::default);
         PromptContext {
+            platform: test_platform(),
             workspace_dir: Path::new("/tmp/test"),
             tool_workspace_dir: None,
             model_name: "test-model",
@@ -702,6 +701,20 @@ mod tests {
         let xml = ToolsSection.build(&ctx).unwrap();
         assert!(xml.contains("unique_parameter"));
         assert!(xml.contains("find a record"));
+    }
+
+    #[test]
+    fn platform_section_renders_injected_adapter_info() {
+        let info: &'static PlatformInfo = Box::leak(Box::new(PlatformInfo::new(
+            "ExampleOS",
+            "riscv64",
+            "Shell: example-shell",
+        )));
+        let mut ctx = make_ctx();
+        ctx.platform = info;
+        let text = PlatformSection.build(&ctx).unwrap();
+        assert!(text.contains("OS: ExampleOS (riscv64)"));
+        assert!(text.contains("Shell: example-shell"));
     }
 
     #[test]
@@ -773,6 +786,7 @@ mod tests {
         system_prompt_override: Option<&str>,
     ) -> String {
         let ctx = PromptContext {
+            platform: test_platform(),
             workspace_dir: workspace,
             tool_workspace_dir: None,
             model_name: "test",

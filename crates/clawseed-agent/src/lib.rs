@@ -22,6 +22,7 @@ pub mod observer;
 pub mod parser;
 pub mod persona;
 pub mod personality;
+pub mod platform;
 pub mod prompt;
 pub mod security;
 pub mod skills;
