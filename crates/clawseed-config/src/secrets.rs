@@ -109,7 +109,7 @@ impl SecretStore {
             let mut key = [0u8; 32];
             use rand::Rng;
             rand::rng().fill_bytes(&mut key);
-            std::fs::write(&key_path, hex::encode(key))?;
+            crate::platform::fs::write_private_file(&key_path, hex::encode(key).as_bytes())?;
             Ok(key)
         }
     }

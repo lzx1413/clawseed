@@ -1218,9 +1218,6 @@ encrypt = true
         if let Ok(v) = std::env::var("CLAWSEED_FS_WRITABLE_ROOTS") {
             self.filesystem.writable_roots = parse_path_list(&v);
         }
-        if let Ok(v) = std::env::var("CLAWSEED_FS_PHONE_ACCESS") {
-            self.filesystem.phone_access = v == "1" || v.eq_ignore_ascii_case("true");
-        }
         if let Ok(v) = std::env::var("CLAWSEED_MEDIA_BLOB_DIR")
             && !v.trim().is_empty()
         {

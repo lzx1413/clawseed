@@ -27,6 +27,7 @@
 //! | `CLAWSEED_GATEWAY_PORT` | `gateway.port` |
 //! | `CLAWSEED_WORKSPACE` | `workspace_dir` |
 
+pub mod platform;
 pub mod schema;
 pub mod secrets;
 pub mod workspace;

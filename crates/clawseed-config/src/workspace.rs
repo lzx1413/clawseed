@@ -89,19 +89,18 @@ pub fn effective_workspace_roots(config: &crate::schema::Config) -> Vec<PathBuf>
     roots
 }
 
-/// File-tool roots and Linux runtime mounts derived from `[filesystem]` plus
-/// the Android environment overrides.
+/// File-tool roots and runtime bind mounts derived from `[filesystem]` plus
+/// the active platform adapter.
 ///
 /// Returns `(extra_roots, writable_roots, mounts)`:
 /// - configured extra roots are readable; configured writable roots are also
 ///   writable; both are canonicalized and non-existent entries are skipped
-/// - `filesystem.phone_access` (or `CLAWSEED_FS_PHONE_ACCESS=1` applied during
-///   config load) exposes `/storage/emulated/0` as `/sdcard`
-/// - `CLAWSEED_FS_ANDROID_EXTERNAL_DIR` exposes the app-private external dir
-///   as `/external`
-/// - on desktop/server extra roots mount with `guest == host`
+/// - platform adapters may augment the policy (for example Android shared
+///   storage mounted as `/sdcard` and the app-private external dir as
+///   `/external`)
+/// - configured extra roots mount with `guest == host`
 ///
-/// Mounts are bind-mount hints for the Linux runtime; they are not a write
+/// Mounts are bind-mount hints for isolated runtimes; they are not a write
 /// sandbox (write restrictions live in the file-tool layer).
 pub fn filesystem_policy(
     config: &crate::schema::Config,
@@ -130,33 +129,25 @@ pub fn filesystem_policy(
             host: host.clone(),
         })
         .collect();
-    if config.filesystem.phone_access
-        && let Ok(shared) = Path::new("/storage/emulated/0").canonicalize()
-    {
-        if !extra_roots.contains(&shared) {
-            extra_roots.push(shared.clone());
+
+    let platform_access = crate::platform::platform_filesystem_access(config);
+    for root in platform_access.extra_roots {
+        if !extra_roots.contains(&root) {
+            extra_roots.push(root);
         }
-        if !writable_roots.contains(&shared) {
-            writable_roots.push(shared.clone());
-        }
-        mounts.push(BindMount {
-            host: shared,
-            guest: "/sdcard".to_string(),
-        });
     }
-    if let Ok(dir) = std::env::var("CLAWSEED_FS_ANDROID_EXTERNAL_DIR")
-        && let Ok(host) = PathBuf::from(dir).canonicalize()
-    {
-        if !extra_roots.contains(&host) {
-            extra_roots.push(host.clone());
+    for root in platform_access.writable_roots {
+        if !writable_roots.contains(&root) {
+            writable_roots.push(root);
         }
-        if !writable_roots.contains(&host) {
-            writable_roots.push(host.clone());
+    }
+    for mount in platform_access.mounts {
+        if !mounts
+            .iter()
+            .any(|existing| existing.host == mount.host && existing.guest == mount.guest)
+        {
+            mounts.push(mount);
         }
-        mounts.push(BindMount {
-            host,
-            guest: "/external".to_string(),
-        });
     }
     (extra_roots, writable_roots, mounts)
 }
