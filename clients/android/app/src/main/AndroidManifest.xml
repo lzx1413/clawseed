@@ -33,6 +33,8 @@
         android:minSdkVersion="31" />
     <!-- Required to re-register alarms after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Required to show the alarm screen over the lock screen on Android 10+ -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Opt-in phone-wide storage access for file tools ([filesystem] phone_access).
          Only exists on Android 11+; the user must also grant it in system settings. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
@@ -95,12 +97,16 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Re-register scheduled task alarms after device reboot -->
+        <!-- Re-register scheduled task alarms after reboot, app update, clock/timezone changes -->
         <receiver
             android:name=".scheduled.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

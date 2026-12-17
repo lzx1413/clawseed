@@ -31,6 +31,7 @@ import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.scheduled.AlarmSchedule
 import dev.clawseed.demo.scheduled.TaskStatus
 import dev.clawseed.demo.scheduled.TaskRun
+import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.datatransfer.DataCategory
 import dev.clawseed.demo.datatransfer.DataTransferManager
 import dev.clawseed.demo.datatransfer.AutoBackupDestination
@@ -48,7 +49,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Calendar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +60,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -299,10 +303,10 @@ class ClawseedService : Service() {
     private suspend fun executeScheduledTask(taskId: String, plannedAt: Long? = null) {
         val store = ScheduledTaskStore(this)
         val original = store.tasksAsList().find { it.id == taskId }
-        if (original == null || !original.enabled) return
+        if (original == null || (!original.enabled && plannedAt != null)) return
 
         if (original.isWebDavBackup) {
-            executeWebDavBackup(taskId, original)
+            executeWebDavBackup(taskId, original, consumeOnce = plannedAt != null)
             return
         }
 
@@ -313,11 +317,12 @@ class ClawseedService : Service() {
                 lastStatus = TaskStatus.SUCCESS,
                 lastResult = getString(R.string.svc_alarm_fired),
             ) }
-            ScheduledTaskManager.onTaskFired(this, taskId)
+            ScheduledTaskManager.onTaskFired(this, taskId, consumeOnce = plannedAt != null)
             return
         }
 
-        val claimed = store.claim(taskId, plannedAt)
+        val defaultPersona = LocalStore(this).defaultPersonaName.first() ?: "default"
+        val claimed = store.claim(taskId, plannedAt, defaultPersona = defaultPersona)
         if (claimed == null) {
             val current = store.tasksAsList().find { it.id == taskId }
             if (current?.enabled == true) {
@@ -326,6 +331,9 @@ class ClawseedService : Service() {
                 ScheduledTaskManager.cancelAlarm(this, taskId)
             }
             return
+        }
+        if (claimed.enabled && claimed.nextTriggerAt != null) {
+            runCatching { ScheduledTaskManager.scheduleAlarm(this, claimed) }
         }
         val run = claimed.runs.last()
         val finalSessionId = run.sessionId
@@ -383,6 +391,13 @@ class ClawseedService : Service() {
                 store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
                 showTaskErrorNotification(claimed, message, finalSessionId)
             }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching {
+                    store.finishRun(taskId, run.id, TaskStatus.FAILED, getString(R.string.task_error_interrupted))
+                }
+            }
+            throw e
         } catch (e: Exception) {
             val message = e.message ?: getString(R.string.svc_execution_failed)
             store.finishRun(
@@ -395,8 +410,12 @@ class ClawseedService : Service() {
             showTaskErrorNotification(claimed, message, finalSessionId)
         } finally {
             responseJob?.cancel()
-            runCatching { session?.disconnect() }
-            ScheduledTaskManager.onTaskFired(this, taskId)
+            withContext(NonCancellable) {
+                runCatching { session?.disconnect() }
+                runCatching {
+                    ScheduledTaskManager.onTaskFired(this@ClawseedService, taskId, consumeOnce = plannedAt != null)
+                }
+            }
         }
     }
 
@@ -419,7 +438,7 @@ class ClawseedService : Service() {
         }
     }
 
-    private suspend fun executeWebDavBackup(taskId: String, task: ScheduledTask) {
+    private suspend fun executeWebDavBackup(taskId: String, task: ScheduledTask, consumeOnce: Boolean) {
         val autoStore = WebDavAutoBackupStore(this)
         val auto = autoStore.load().normalized()
         val store = ScheduledTaskStore(this)
@@ -481,7 +500,7 @@ class ClawseedService : Service() {
             fail(message)
             store.updateTaskById(taskId) { it.copy(lastRunAt = System.currentTimeMillis(), lastStatus = TaskStatus.FAILED, lastError = message.take(200)) }
         } finally {
-            ScheduledTaskManager.onTaskFired(this, taskId)
+            ScheduledTaskManager.onTaskFired(this, taskId, consumeOnce = consumeOnce)
         }
     }
 
@@ -643,14 +662,8 @@ class ClawseedService : Service() {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = getString(R.string.svc_channel_alarm_desc)
-            enableVibration(true)
-            setSound(
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
+            enableVibration(false)
+            setSound(null, null)
         }
         nm.createNotificationChannel(alarmChannel)
 
@@ -966,7 +979,7 @@ class ClawseedService : Service() {
         private const val CHANNEL_ID = "clawseed_gateway"
         private const val CHANNEL_ID_TASKS = "scheduled_tasks"
         private const val CHANNEL_ID_TASKS_REMINDER = "task_reminders"
-        private const val CHANNEL_ID_ALARM = "alarm_ringing"
+        private const val CHANNEL_ID_ALARM = "alarm_ringing_v2"
         private const val NOTIFICATION_ID = 1001
     }
 }
