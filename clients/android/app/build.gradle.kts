@@ -140,6 +140,12 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     }
 }
 
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variantBuilder ->
+        (variantBuilder as com.android.build.api.variant.HasUnitTestBuilder).enableUnitTest = true
+    }
+}
+
 dependencies {
     implementation(project(":sdk:embedded"))
 

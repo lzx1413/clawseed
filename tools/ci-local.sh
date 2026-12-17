@@ -73,24 +73,24 @@ stage_fmt() {
 }
 
 stage_clippy() {
-    run_stage "clippy" cargo clippy --workspace --all-targets -- -D warnings
+    run_stage "clippy" cargo clippy --release --workspace --all-targets -- -D warnings
 }
 
 stage_check() {
-    run_stage "check (all features)" cargo check --locked --all-features
-    run_stage "check (no default features)" cargo check --locked --no-default-features
+    run_stage "check (all features)" cargo check --release --locked --all-features
+    run_stage "check (no default features)" cargo check --release --locked --no-default-features
 }
 
 stage_build() {
-    run_stage "build (ci profile)" cargo build --profile ci --locked
+    run_stage "build (release)" cargo build --release --locked
 }
 
 stage_test() {
-    run_stage "test" cargo nextest run --locked --workspace
+    run_stage "test" cargo nextest run --release --locked --workspace
 }
 
 stage_coverage() {
-    run_stage "coverage" cargo llvm-cov --workspace --lcov --output-path lcov.info
+    run_stage "coverage" cargo llvm-cov --release --workspace --lcov --output-path lcov.info
 }
 
 # ── Main ───────────────────────────────────────────────────────────

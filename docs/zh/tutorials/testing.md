@@ -400,17 +400,9 @@ cargo test -- --ignored
 
 ## CI 配置
 
-项目的 CI profile 配置了更快的编译：
+CI 只使用 release profile 构建和测试，不产生 debug 产物：
 
-```toml
-[profile.ci]
-inherits = "release"
-lto = "thin"
-codegen-units = 16
-```
-
-CI 的构建阶段使用该 profile（`cargo build --profile ci --locked`）；测试阶段则通过 nextest 运行全工作区测试：
-
-```bash
-cargo nextest run --locked --workspace
-```
+- Lint：`cargo clippy --release --workspace --all-targets -- -D warnings`
+- Check：`cargo check --release --locked --all-features` 与 `--no-default-features`
+- Build：`cargo build --release --locked`
+- Test：`cargo nextest run --release --locked --workspace`

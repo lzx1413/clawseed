@@ -77,7 +77,7 @@ CARGO_ARGS=(
     --no-default-features
     --features "${FEATURES}"
 )
-[[ "${ACTION}" == "build" ]] && CARGO_ARGS+=(--release)
+CARGO_ARGS+=(--release)
 
 cargo "${CARGO_ARGS[@]}"
 

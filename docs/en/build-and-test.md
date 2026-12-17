@@ -300,26 +300,26 @@ All five jobs run on ubuntu-latest with Rust 1.95.0. Lint is the fast gate; Buil
 
 - Rust 1.95.0 + rustfmt + clippy
 - `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings` (all warnings as errors)
+- `cargo clippy --release --workspace --all-targets -- -D warnings` (all warnings as errors)
 - Uses rust-cache for speed
 
 #### Stage 2: Build (40-minute timeout, gated on Lint)
 
 - Build matrix has a single target: `x86_64-unknown-linux-gnu` (ubuntu-latest)
 - Installs mold linker (clang + `-C link-arg=-fuse-ld=mold`)
-- `cargo build --profile ci --locked --target x86_64-unknown-linux-gnu`
+- `cargo build --release --locked --target x86_64-unknown-linux-gnu`
 
 #### Stage 2b: Check (20-minute timeout, parallel with Build, gated on Lint)
 
 - Feature matrix checks:
   - `--all-features`
   - `--no-default-features`
-- `cargo check --locked`
+- `cargo check --release --locked`
 
 #### Stage 3: Test (30-minute timeout, gated on Lint, parallel with Build/Check)
 
 - Uses **cargo-nextest** for parallel execution
-- `cargo nextest run --locked --workspace`
+- `cargo nextest run --release --locked --workspace`
 - Installs mold linker (clang + `-C link-arg=-fuse-ld=mold`)
 
 #### Stage 4: CI Required Gate (`if: always()`)

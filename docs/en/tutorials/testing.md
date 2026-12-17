@@ -400,17 +400,9 @@ cargo test -- --ignored
 
 ## CI Configuration
 
-The project's CI profile is configured for faster compilation:
+CI builds and tests only the release profile so no debug artifacts are produced:
 
-```toml
-[profile.ci]
-inherits = "release"
-lto = "thin"
-codegen-units = 16
-```
-
-The CI build stage uses this profile (`cargo build --profile ci --locked`); the test stage runs the whole workspace through nextest:
-
-```bash
-cargo nextest run --locked --workspace
-```
+- Lint: `cargo clippy --release --workspace --all-targets -- -D warnings`
+- Check: `cargo check --release --locked --all-features` and `--no-default-features`
+- Build: `cargo build --release --locked`
+- Test: `cargo nextest run --release --locked --workspace`

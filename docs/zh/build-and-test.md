@@ -300,26 +300,26 @@ cargo test -- --ignored
 
 - Rust 1.95.0 + rustfmt + clippy
 - `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`（所有警告视为错误）
+- `cargo clippy --release --workspace --all-targets -- -D warnings`（所有警告视为错误）
 - 使用 rust-cache 加速
 
 #### Stage 2: Build（40 分钟超时，依赖 Lint）
 
 - 构建矩阵仅一个目标：`x86_64-unknown-linux-gnu`（ubuntu-latest）
 - 安装 mold 链接器（clang + `-C link-arg=-fuse-ld=mold`）
-- `cargo build --profile ci --locked --target x86_64-unknown-linux-gnu`
+- `cargo build --release --locked --target x86_64-unknown-linux-gnu`
 
 #### Stage 2b: Check（20 分钟超时，与 Build 并行，依赖 Lint）
 
 - Feature 矩阵检查：
   - `--all-features`
   - `--no-default-features`
-- `cargo check --locked`
+- `cargo check --release --locked`
 
 #### Stage 3: Test（30 分钟超时，依赖 Lint，与 Build/Check 并行）
 
 - 使用 **cargo-nextest** 并行执行
-- `cargo nextest run --locked --workspace`
+- `cargo nextest run --release --locked --workspace`
 - 安装 mold 链接器（clang + `-C link-arg=-fuse-ld=mold`）
 
 #### Stage 4: CI Required Gate（`if: always()`）

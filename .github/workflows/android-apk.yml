@@ -114,7 +114,7 @@ jobs:
         if: env.ARCH == 'aarch64'
         working-directory: clients/android
         run: |
-          ./gradlew --no-daemon :sdk:embedded:testDebugUnitTest \
+          ./gradlew --no-daemon :sdk:embedded:testReleaseUnitTest \
             -PruntimeBundle=../../build/proot-runtime-arm64/clawseed-proot-runtime-arm64-v8a.tar.xz
 
       - name: Build release APK
