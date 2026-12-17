@@ -949,6 +949,7 @@
     <string name="task_skipped">已跳过重叠运行</string>
     <string name="task_mode_label">会话模式</string>
     <string name="task_existing_requires_chat">续接指定聊天需要先选择一个聊天。</string>
+    <string name="task_existing_persona_fixed">执行分身由所选聊天决定。</string>
     <string name="settings_group_chat">模型与对话</string>
     <string name="settings_group_tools">工具与能力</string>
     <string name="settings_group_appearance_voice">外观与语音</string>

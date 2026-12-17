@@ -949,6 +949,7 @@
     <string name="task_skipped">Skipped overlapping run</string>
     <string name="task_mode_label">Session mode</string>
     <string name="task_existing_requires_chat">Existing chat mode requires a selected chat.</string>
+    <string name="task_existing_persona_fixed">Execution persona follows the selected chat.</string>
     <string name="settings_group_chat">Model and chat</string>
     <string name="settings_group_tools">Tools and capabilities</string>
     <string name="settings_group_appearance_voice">Appearance and voice</string>

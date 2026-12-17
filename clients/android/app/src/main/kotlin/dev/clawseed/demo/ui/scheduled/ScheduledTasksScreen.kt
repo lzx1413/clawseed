@@ -72,6 +72,8 @@ import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.TaskRepeat
 import dev.clawseed.demo.scheduled.TaskStatus
 import dev.clawseed.demo.scheduled.TaskSessionMode
+import dev.clawseed.demo.scheduled.isAi
+import dev.clawseed.sdk.core.model.PersonaInfo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,6 +90,8 @@ fun ScheduledTasksScreen(
 ) {
     val tasks by viewModel.tasks.collectAsState()
     val canScheduleExactAlarms by viewModel.canScheduleExactAlarms.collectAsState()
+    val personas by viewModel.personas.collectAsState()
+    val defaultPersonaName by viewModel.defaultPersonaName.collectAsState()
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<ScheduledTask?>(null) }
@@ -102,14 +106,23 @@ fun ScheduledTasksScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.checkExactAlarmPermission()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkExactAlarmPermission()
+                viewModel.loadPersonas()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    LaunchedEffect(showAddDialog, editingTask?.id) {
+        if (showAddDialog || editingTask != null) viewModel.loadPersonas()
+    }
+
     if (showAddDialog) {
         TaskDialog(
+            personas = personas,
+            defaultPersonaName = defaultPersonaName,
             onDismiss = { showAddDialog = false },
             onConfirm = { task ->
                 viewModel.addTask(task)
@@ -121,6 +134,8 @@ fun ScheduledTasksScreen(
     editingTask?.let { task ->
         TaskDialog(
             initialTask = task,
+            personas = personas,
+            defaultPersonaName = defaultPersonaName,
             onDismiss = { editingTask = null },
             onConfirm = { updated ->
                 viewModel.updateTask(task.id, updated)
@@ -285,12 +300,14 @@ private fun TaskCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Text(
-                stringResource(task.sessionMode?.labelRes ?: R.string.task_mode_new) +
-                    " · " + (task.persona ?: "default"),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (task.isAi) {
+                Text(
+                    stringResource(task.sessionMode?.labelRes ?: R.string.task_mode_new) +
+                        " · " + personaLabel(task.persona),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             val next = nextScheduledRun(task, nowMillis)
             Text(
@@ -371,28 +388,30 @@ private fun TaskCard(
                         )
                     }
                 }
-                ClawSeedFloatingIconButton(
-                    onClick = onEdit,
-                    contentDescription = stringResource(R.string.task_edit),
-                    tooltip = stringResource(R.string.task_edit),
-                ) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                ClawSeedFloatingIconButton(
-                    onClick = onDelete,
-                    contentDescription = stringResource(R.string.common_delete),
-                    dangerous = true,
-                    tooltip = stringResource(R.string.common_delete),
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
+                if (!task.isWebDavBackup) {
+                    ClawSeedFloatingIconButton(
+                        onClick = onEdit,
+                        contentDescription = stringResource(R.string.task_edit),
+                        tooltip = stringResource(R.string.task_edit),
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    ClawSeedFloatingIconButton(
+                        onClick = onDelete,
+                        contentDescription = stringResource(R.string.common_delete),
+                        dangerous = true,
+                        tooltip = stringResource(R.string.common_delete),
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -423,6 +442,10 @@ private fun formatTaskTime(time: Long): String {
     val sdf = SimpleDateFormat("MM/dd E HH:mm", Locale.getDefault())
     return sdf.format(Date(time))
 }
+
+@Composable
+private fun personaLabel(persona: String?): String =
+    if (persona.isNullOrBlank() || persona == "default") stringResource(R.string.persona_default) else persona
 
 @Composable
 private fun TaskDetailsDialog(
@@ -488,6 +511,8 @@ private fun TaskDialog(
     onDismiss: () -> Unit,
     onConfirm: (ScheduledTask) -> Unit,
     initialTask: ScheduledTask? = null,
+    personas: List<PersonaInfo> = emptyList(),
+    defaultPersonaName: String? = null,
 ) {
     var name by remember { mutableStateOf(initialTask?.name ?: "") }
     var message by remember { mutableStateOf(initialTask?.message ?: "") }
@@ -496,7 +521,60 @@ private fun TaskDialog(
     var hour by remember { mutableStateOf(initialTask?.hour ?: 8) }
     var minute by remember { mutableStateOf(initialTask?.minute ?: 0) }
     var sessionMode by remember { mutableStateOf(initialTask?.sessionMode ?: TaskSessionMode.NEW) }
+    var persona by remember { mutableStateOf(initialTask?.persona?.takeIf { it.isNotBlank() } ?: "default") }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showPersonaPicker by remember { mutableStateOf(false) }
+    val isAiTask = initialTask?.isAi ?: true
+    val personaOptions = remember(personas, persona) {
+        buildList {
+            add("default")
+            personas.filterNot { it.name == "default" }.forEach { add(it.name) }
+            if (persona != "default" && none { it == persona }) add(persona)
+        }
+    }
+    val defaultPersonaLabel = if (!defaultPersonaName.isNullOrBlank() && defaultPersonaName != "default") {
+        stringResource(R.string.persona_default) + " (" + defaultPersonaName + ")"
+    } else {
+        stringResource(R.string.persona_default)
+    }
+    val selectedPersonaLabel = if (persona == "default") defaultPersonaLabel else persona
+
+    if (showPersonaPicker) {
+        ClawSeedFormDialog(
+            onDismissRequest = { showPersonaPicker = false },
+            title = { Text(stringResource(R.string.task_persona)) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    personaOptions.forEach { option ->
+                        val label = if (option == "default") defaultPersonaLabel else option
+                        ClawSeedOutlinedButton(
+                            onClick = {
+                                persona = option
+                                showPersonaPicker = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (persona == option) {
+                                Icon(Icons.Default.Check, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                ClawSeedButton(onClick = { showPersonaPicker = false }) {
+                    Text(stringResource(R.string.common_close))
+                }
+            },
+        )
+        return
+    }
+
     if (showTimePicker) {
         val timeState = androidx.compose.material3.rememberTimePickerState(hour, minute, is24Hour = true)
         ClawSeedFormDialog(
@@ -567,23 +645,44 @@ private fun TaskDialog(
                     }
                 }
 
-                Text(stringResource(R.string.task_mode_label), style = MaterialTheme.typography.labelMedium)
-                FlowRow(
-                    modifier = Modifier.selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TaskSessionMode.entries.forEach { mode ->
-                        ClawSeedChoiceChip(
-                            selected = sessionMode == mode,
-                            onClick = { sessionMode = mode },
-                            label = { Text(stringResource(mode.labelRes)) },
+                if (isAiTask) {
+                    Text(stringResource(R.string.task_persona), style = MaterialTheme.typography.labelMedium)
+                    if (sessionMode == TaskSessionMode.EXISTING) {
+                        Text(selectedPersonaLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            stringResource(R.string.task_existing_persona_fixed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else {
+                        ClawSeedOutlinedButton(
+                            onClick = { showPersonaPicker = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(selectedPersonaLabel)
+                        }
                     }
-                }
-                if (sessionMode == TaskSessionMode.EXISTING && initialTask?.sessionId == null) {
-                    Text(stringResource(R.string.task_existing_requires_chat), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
+
+                    Text(stringResource(R.string.task_mode_label), style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        modifier = Modifier.selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TaskSessionMode.entries.forEach { mode ->
+                            ClawSeedChoiceChip(
+                                selected = sessionMode == mode,
+                                onClick = { sessionMode = mode },
+                                label = { Text(stringResource(mode.labelRes)) },
+                            )
+                        }
+                    }
+                    if (sessionMode == TaskSessionMode.EXISTING && initialTask?.sessionId == null) {
+                        Text(stringResource(R.string.task_existing_requires_chat), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         },
@@ -599,14 +698,18 @@ private fun TaskDialog(
                                 minute = minute,
                                 repeat = repeat,
                                 repeatDays = if (repeat == TaskRepeat.CUSTOM) repeatDays.sorted() else emptyList(),
-                                sessionMode = sessionMode,
-                                persona = initialTask?.persona ?: "default",
+                                sessionMode = if (isAiTask) sessionMode else initialTask?.sessionMode,
+                                persona = if (isAiTask) {
+                                    persona.takeIf { it != "default" } ?: "default"
+                                } else {
+                                    initialTask?.persona
+                                },
                             ),
                         )
                     }
                 },
                 enabled = name.isNotBlank() && message.isNotBlank() && (repeat != TaskRepeat.CUSTOM || repeatDays.isNotEmpty()) &&
-                    (sessionMode != TaskSessionMode.EXISTING || initialTask?.sessionId != null),
+                    (!isAiTask || sessionMode != TaskSessionMode.EXISTING || initialTask?.sessionId != null),
             ) {
                 Text(stringResource(R.string.common_confirm))
             }
