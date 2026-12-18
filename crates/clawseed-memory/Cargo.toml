@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Memory storage and retrieval for ClawSeed"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["agent", "memory", "sqlite", "rag", "embeddings"]
+categories = ["database", "text-processing"]
+documentation = "https://docs.rs/clawseed-memory"
 
 [dependencies]
 clawseed-api = { workspace = true }

@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Core traits and shared types for ClawSeed"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["agent", "traits", "llm", "tool", "memory"]
+categories = ["api-bindings", "asynchronous"]
+documentation = "https://docs.rs/clawseed-api"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive", "std"] }

@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Built-in tool implementations for ClawSeed"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["agent", "tools", "llm", "javascript", "shell"]
+categories = ["command-line-utilities", "development-tools"]
+documentation = "https://docs.rs/clawseed-tools"
 
 [dependencies]
 clawseed-api = { workspace = true }

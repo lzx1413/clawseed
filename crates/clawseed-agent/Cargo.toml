@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Agent loop, tool dispatch, cost control, and cron engine for ClawSeed"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["agent", "llm", "runtime", "tool-use", "automation"]
+categories = ["asynchronous", "development-tools"]
+documentation = "https://docs.rs/clawseed-agent"
 
 [dependencies]
 clawseed-api = { workspace = true }
@@ -50,7 +56,3 @@ parking_lot = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 clawseed-memory = { workspace = true }
-
-[[example]]
-name = "eval_mem_runtime"
-path = "../../tools/eval_mem/runtime.rs"

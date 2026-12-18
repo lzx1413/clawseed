@@ -5,11 +5,15 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "LLM provider implementations for ClawSeed"
-publish = false
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["llm", "provider", "agent", "anthropic", "openai"]
+categories = ["api-bindings", "web-programming::http-client"]
 
 [dependencies]
-clawseed-api = { path = "../clawseed-api" }
-clawseed-config = { path = "../clawseed-config" }
+clawseed-api = { workspace = true }
+clawseed-config = { workspace = true }
 anyhow = "1.0"
 async-trait = "0.1"
 base64 = "0.22"

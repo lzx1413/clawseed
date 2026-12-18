@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "HTTP/WebSocket gateway for ClawSeed"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["agent", "gateway", "http", "websocket", "llm"]
+categories = ["web-programming::http-server", "web-programming::websocket"]
+documentation = "https://docs.rs/clawseed-gateway"
 
 [dependencies]
 clawseed-api = { workspace = true }
