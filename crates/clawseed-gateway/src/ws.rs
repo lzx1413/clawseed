@@ -90,7 +90,7 @@ use crate::remote_tool::{
     ConnectionId, RemoteTool, RemoteToolAsset, RemoteToolHub, RemoteToolRequest, RemoteToolResult,
     RemoteToolSpec,
 };
-use crate::session_runtime::{SessionRuntime, SessionRuntimeInfo};
+use crate::session_runtime::{ResumeRequest, SessionRuntime, SessionRuntimeInfo};
 
 /// One broadcast receiver is shared by the idle WebSocket loop and an active
 /// streamed turn. Creating a second receiver for a turn would leave the outer
@@ -143,6 +143,10 @@ pub struct WsQuery {
     /// Optional explicit tool cwd (local clients). Must match `workspace_id`
     /// when both are given, and lie within the allowed roots.
     pub cwd: Option<String>,
+    /// Last applied session event sequence number for cursor resume.
+    pub last_seq: Option<u64>,
+    /// Runtime epoch the client's cursor belongs to.
+    pub epoch: Option<String>,
 }
 
 /// Extract a bearer token from WebSocket-compatible sources.
@@ -225,6 +229,8 @@ pub async fn handle_ws_chat(
     let persona = params.persona;
     let workspace_id = params.workspace_id;
     let cwd = params.cwd;
+    let last_seq = params.last_seq;
+    let epoch = params.epoch;
     ws.on_upgrade(move |socket| {
         handle_socket(
             socket,
@@ -234,6 +240,8 @@ pub async fn handle_ws_chat(
             persona,
             workspace_id,
             cwd,
+            last_seq,
+            epoch,
         )
     })
     .into_response()
@@ -321,6 +329,7 @@ pub(crate) fn refresh_tools_if_stale(
     *seen_epoch = current;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_socket(
     socket: WebSocket,
     state: AppState,
@@ -329,6 +338,8 @@ async fn handle_socket(
     persona: Option<String>,
     workspace_id: Option<String>,
     cwd: Option<String>,
+    last_seq: Option<u64>,
+    epoch: Option<String>,
 ) {
     let (mut sender, mut receiver) = socket.split();
     state
@@ -670,49 +681,15 @@ async fn handle_socket(
         .send(Message::Text(session_start.to_string().into()))
         .await;
 
-    // ── Optional connect handshake ──────────────────────────────────
-    let mut pending_first: Option<String> = None;
-    if let Some(first) = receiver.next().await {
-        match first {
-            Ok(Message::Text(text)) => {
-                if let Ok(cp) = serde_json::from_str::<ConnectParams>(&text) {
-                    if cp.msg_type == "connect" {
-                        if let Some(client_v) = cp.v
-                            && client_v != MSG_PROTOCOL_VERSION
-                        {
-                            tracing::warn!(
-                                client_version = client_v,
-                                server_version = MSG_PROTOCOL_VERSION,
-                                "Client protocol version mismatch"
-                            );
-                        }
-                        debug!(
-                            session_id = ?cp.session_id,
-                            device_name = ?cp.device_name,
-                            capabilities = ?cp.capabilities,
-                            "WebSocket connect params received"
-                        );
-                        let ack = serde_json::json!({
-                            "type": "connected",
-                            "v": MSG_PROTOCOL_VERSION,
-                            "message": "Connection established"
-                        });
-                        let _ = sender.send(Message::Text(ack.to_string().into())).await;
-                    } else {
-                        pending_first = Some(text.to_string());
-                    }
-                } else {
-                    pending_first = Some(text.to_string());
-                }
-            }
-            Ok(Message::Close(_)) | Err(_) => return,
-            _ => {}
-        }
-    }
-
     let connection_id = state.session_runtimes.next_connection_id();
-    let (sub_tx, mut sub_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    if !runtime.subscribe(connection_id, sub_tx).await {
+    let queue_capacity = state.config.lock().gateway.subscriber_queue_capacity.max(1);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<String>(queue_capacity);
+    let (control_tx, mut control_rx) = tokio::sync::mpsc::channel::<String>(8);
+    let resume = last_seq.map(|last_seq| ResumeRequest { last_seq, epoch });
+    if !runtime
+        .subscribe(connection_id, event_tx, control_tx, resume)
+        .await
+    {
         let error = serde_json::json!({
             "type": "error",
             "code": "SESSION_DELETING",
@@ -731,28 +708,28 @@ async fn handle_socket(
         Arc::new(tokio::sync::Mutex::new(state.event_tx.subscribe()));
 
     loop {
-        if let Some(text) = pending_first.take() {
-            if !dispatch_client_message(
-                &state,
-                &runtime,
-                connection_id,
-                &session_id,
-                &remote_request_tx,
-                &mut pending_remote_calls,
-                &mut sender,
-                &text,
-            )
-            .await
-            {
-                break;
-            }
-            continue;
-        }
         tokio::select! {
-            sub = sub_rx.recv() => {
-                match sub {
+            event = event_rx.recv() => {
+                match event {
                     Some(text) => {
                         if sender.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            control = control_rx.recv() => {
+                match control {
+                    Some(text) => {
+                        let is_resync = serde_json::from_str::<serde_json::Value>(&text)
+                            .ok()
+                            .and_then(|value| value["type"].as_str().map(str::to_owned))
+                            .as_deref()
+                            == Some("resync_required");
+                        let _ = sender.send(Message::Text(text.into())).await;
+                        if is_resync {
+                            let _ = sender.send(Message::Close(None)).await;
                             break;
                         }
                     }
@@ -958,6 +935,41 @@ async fn dispatch_client_message(
             let _ = sender
                 .send(Message::Text(response.to_string().into()))
                 .await;
+        }
+        "connect" => {
+            if let Ok(cp) = serde_json::from_value::<ConnectParams>(parsed.clone()) {
+                if cp.msg_type != "connect" {
+                    tracing::debug!(msg_type = %cp.msg_type, "Unexpected connect payload");
+                }
+                if let Some(client_v) = cp.v
+                    && client_v != MSG_PROTOCOL_VERSION
+                {
+                    tracing::warn!(
+                        client_version = client_v,
+                        server_version = MSG_PROTOCOL_VERSION,
+                        "Client protocol version mismatch"
+                    );
+                }
+                debug!(
+                    session_id = ?cp.session_id,
+                    device_name = ?cp.device_name,
+                    capabilities = ?cp.capabilities,
+                    "WebSocket connect params received"
+                );
+            }
+            let ack = serde_json::json!({
+                "type": "connected",
+                "v": MSG_PROTOCOL_VERSION,
+                "message": "Connection established"
+            });
+            let _ = sender.send(Message::Text(ack.to_string().into())).await;
+        }
+        "sync" => {
+            let resume = ResumeRequest {
+                last_seq: parsed["last_seq"].as_u64().unwrap_or(0),
+                epoch: parsed["epoch"].as_str().map(str::to_owned),
+            };
+            runtime.sync(connection_id, resume);
         }
         "message" => {
             if let Err(error) = runtime.send_message(connection_id, parsed).await {

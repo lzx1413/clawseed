@@ -424,21 +424,7 @@ pub async fn handle_api_session_state(
     if let Some(runtime) = state.session_runtimes.get(&session_key)
         && let Some(snapshot) = runtime.snapshot().await
     {
-        let mut resp = serde_json::json!({
-            "session_id": id,
-            "state": snapshot.state,
-            "epoch": snapshot.epoch,
-            "seq": snapshot.seq,
-            "history_version": snapshot.history_version,
-            "active_turn": snapshot.active_turn.as_ref().map(|turn| turn.to_json()),
-        });
-        if let Some(turn_id) = snapshot.turn_id {
-            resp["turn_id"] = serde_json::Value::String(turn_id);
-        }
-        if let Some(started) = snapshot.turn_started_at {
-            resp["turn_started_at"] = serde_json::Value::String(started.to_rfc3339());
-        }
-        return Json(resp).into_response();
+        return Json(snapshot.to_view_json(false)).into_response();
     }
     match backend.get_session_state(&session_key) {
         Ok(Some(ss)) => {

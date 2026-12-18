@@ -1,7 +1,7 @@
 //! Per-session actor runtime: owns the Agent, serializes turns, and keeps
 //! execution independent from any single WebSocket connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -22,6 +22,83 @@ use crate::remote_tool::{ConnectionId, RemoteToolHub};
 use crate::session_backend::AssistantTurnCommit;
 
 const PARTIAL_SAVE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Continuous window of recently published session events for reconnect replay.
+struct EventRingBuffer {
+    events: VecDeque<(u64, String)>,
+    bytes: usize,
+    max_events: usize,
+    max_bytes: usize,
+}
+
+impl EventRingBuffer {
+    fn new(max_events: usize, max_bytes: usize) -> Self {
+        Self {
+            events: VecDeque::new(),
+            bytes: 0,
+            max_events: max_events.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn push(&mut self, seq: u64, text: String) {
+        self.bytes += text.len();
+        self.events.push_back((seq, text));
+        while (self.events.len() > self.max_events || self.bytes > self.max_bytes)
+            && self.events.len() > 1
+        {
+            if let Some((_, oldest)) = self.events.pop_front() {
+                self.bytes = self.bytes.saturating_sub(oldest.len());
+            }
+        }
+    }
+
+    fn covers_after(&self, last_seq: u64, current_seq: u64) -> bool {
+        if last_seq > current_seq {
+            return false;
+        }
+        if last_seq == current_seq {
+            return true;
+        }
+        let Some((oldest, _)) = self.events.front() else {
+            return false;
+        };
+        let Some((newest, _)) = self.events.back() else {
+            return false;
+        };
+        *oldest <= last_seq.saturating_add(1) && *newest == current_seq
+    }
+
+    fn events_after(&self, last_seq: u64) -> Vec<String> {
+        self.events
+            .iter()
+            .filter(|(seq, _)| *seq > last_seq)
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
+
+fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+    let max_bytes = max_bytes.max(1);
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut current = 0;
+    for (index, character) in text.char_indices() {
+        let length = character.len_utf8();
+        if current + length > max_bytes && index > start {
+            chunks.push(text[start..index].to_string());
+            start = index;
+            current = 0;
+        }
+        current += length;
+    }
+    if start < text.len() {
+        chunks.push(text[start..].to_string());
+    } else if chunks.is_empty() {
+        chunks.push(String::new());
+    }
+    chunks
+}
 
 /// Per-session runtime registry stored in `AppState`.
 #[derive(Default)]
@@ -105,6 +182,34 @@ pub struct SessionRuntimeSnapshot {
     pub active_turn: Option<ActiveTurnSnapshot>,
 }
 
+impl SessionRuntimeSnapshot {
+    /// Shared projection used by WS `session_snapshot` and REST `/state`.
+    pub fn to_view_json(&self, include_type: bool) -> Value {
+        let mut value = json!({
+            "session_id": self.session_id,
+            "epoch": self.epoch,
+            "seq": self.seq,
+            "state": self.state,
+            "turn_id": self.turn_id,
+            "run_id": self.active_turn.as_ref().and_then(|turn| turn.run_id.clone()),
+            "turn_started_at": self.turn_started_at.map(|time| time.to_rfc3339()),
+            "history_version": self.history_version,
+            "active_turn": self.active_turn.as_ref().map(|turn| turn.to_json()),
+        });
+        if include_type {
+            value["type"] = json!("session_snapshot");
+        }
+        value
+    }
+}
+
+/// Requested resume cursor carried by connect query params or `sync` frames.
+#[derive(Debug, Clone)]
+pub struct ResumeRequest {
+    pub last_seq: u64,
+    pub epoch: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct ActiveTurnSnapshot {
     pub turn_id: String,
@@ -122,7 +227,6 @@ pub struct ActiveTurnSnapshot {
 impl ActiveTurnSnapshot {
     pub fn to_json(&self) -> Value {
         let mut value = json!({
-            "turn_id": self.turn_id,
             "text": self.text,
             "thinking": self.thinking,
             "timeline": self.timeline,
@@ -133,9 +237,6 @@ impl ActiveTurnSnapshot {
                 "debug_prompt": self.debug_prompt,
             },
         });
-        if let Some(run_id) = &self.run_id {
-            value["run_id"] = json!(run_id);
-        }
         if !self.presentations.is_empty() {
             value["presentations"] = json!(self.presentations);
         }
@@ -182,12 +283,19 @@ pub struct AskUserReply {
 pub enum SessionCommand {
     Subscribe {
         connection_id: ConnectionId,
-        tx: mpsc::UnboundedSender<String>,
+        event_tx: mpsc::Sender<String>,
+        control_tx: mpsc::Sender<String>,
+        resume: Option<ResumeRequest>,
         reply: oneshot::Sender<bool>,
     },
     Unsubscribe {
         connection_id: ConnectionId,
     },
+    Sync {
+        connection_id: ConnectionId,
+        resume: ResumeRequest,
+    },
+    Shutdown,
     SendMessage {
         connection_id: ConnectionId,
         frame: Value,
@@ -281,16 +389,22 @@ impl SessionRuntime {
         self.deleting.load(Ordering::Acquire)
     }
 
-    /// Subscribe a connection. Returns false when the runtime is closing/deleting.
+    /// Subscribe a connection and atomically reconcile its cursor with the
+    /// runtime state (resume missing events or send a snapshot). Returns false
+    /// when the runtime is closing/deleting.
     pub async fn subscribe(
         &self,
         connection_id: ConnectionId,
-        tx: mpsc::UnboundedSender<String>,
+        event_tx: mpsc::Sender<String>,
+        control_tx: mpsc::Sender<String>,
+        resume: Option<ResumeRequest>,
     ) -> bool {
         let (reply_tx, reply_rx) = oneshot::channel();
         if !self.send(SessionCommand::Subscribe {
             connection_id,
-            tx,
+            event_tx,
+            control_tx,
+            resume,
             reply: reply_tx,
         }) {
             return false;
@@ -300,6 +414,19 @@ impl SessionRuntime {
 
     pub fn unsubscribe(&self, connection_id: ConnectionId) {
         let _ = self.send(SessionCommand::Unsubscribe { connection_id });
+    }
+
+    /// Explicit in-place resync on a healthy (non-overflowed) connection.
+    pub fn sync(&self, connection_id: ConnectionId, resume: ResumeRequest) {
+        let _ = self.send(SessionCommand::Sync {
+            connection_id,
+            resume,
+        });
+    }
+
+    /// Stop the actor and remove it from the registry (used for idle eviction/tests).
+    pub fn shutdown(&self) {
+        let _ = self.send(SessionCommand::Shutdown);
     }
 
     pub async fn send_message(
@@ -442,6 +569,34 @@ struct LiveTurn {
     last_partial_save: Instant,
 }
 
+struct SubscriberHandle {
+    event_tx: mpsc::Sender<String>,
+    control_tx: mpsc::Sender<String>,
+    overflowed: bool,
+    last_queued_seq: u64,
+}
+
+enum SyncPlan {
+    Resume {
+        from_seq: u64,
+        to_seq: u64,
+        events: Vec<String>,
+    },
+    Snapshot {
+        seq: u64,
+        frames: Vec<String>,
+    },
+}
+
+impl SyncPlan {
+    fn end_seq(&self) -> u64 {
+        match self {
+            Self::Resume { to_seq, .. } => *to_seq,
+            Self::Snapshot { seq, .. } => *seq,
+        }
+    }
+}
+
 struct SessionActor {
     state: AppState,
     info: SessionRuntimeInfo,
@@ -455,7 +610,10 @@ struct SessionActor {
     turn: Option<LiveTurn>,
     seq: u64,
     history_version: u64,
-    subscribers: HashMap<ConnectionId, mpsc::UnboundedSender<String>>,
+    recent_events: EventRingBuffer,
+    subscribers: HashMap<ConnectionId, SubscriberHandle>,
+    subscriber_capacity: usize,
+    snapshot_chunk_bytes: usize,
     delete_waiter: Option<oneshot::Sender<DeleteOutcome>>,
     tools_epoch_seen: u64,
     deleting_flag: bool,
@@ -480,6 +638,16 @@ impl SessionActor {
             .as_ref()
             .map(|backend| backend.history_version(&info.session_key))
             .unwrap_or(0);
+        let (ring_max_events, ring_max_bytes, subscriber_capacity, snapshot_chunk_bytes) = {
+            let config = state.config.lock();
+            let gateway = &config.gateway;
+            (
+                gateway.event_ring_max_events,
+                gateway.event_ring_max_bytes,
+                gateway.subscriber_queue_capacity.max(1),
+                gateway.snapshot_chunk_bytes.max(1),
+            )
+        };
         Self {
             state,
             info,
@@ -493,7 +661,10 @@ impl SessionActor {
             turn: None,
             seq: 0,
             history_version,
+            recent_events: EventRingBuffer::new(ring_max_events, ring_max_bytes),
             subscribers: HashMap::new(),
+            subscriber_capacity,
+            snapshot_chunk_bytes,
             delete_waiter: None,
             tools_epoch_seen,
             deleting_flag: false,
@@ -514,11 +685,13 @@ impl SessionActor {
         match command {
             SessionCommand::Subscribe {
                 connection_id,
-                tx,
+                event_tx,
+                control_tx,
+                resume,
                 reply,
             } => {
                 if self.deleting_flag {
-                    let _ = tx.send(
+                    let _ = event_tx.try_send(
                         json!({
                             "type": "error",
                             "code": "SESSION_DELETING",
@@ -529,25 +702,46 @@ impl SessionActor {
                     let _ = reply.send(false);
                     return;
                 }
-                self.subscribers.insert(connection_id, tx.clone());
-                if let Some(turn) = &self.turn
-                    && let Some(pending) = &turn.pending_question
-                {
-                    let mut event = serde_json::to_value(&pending.request).unwrap_or_default();
-                    if let Some(object) = event.as_object_mut() {
-                        if let Some(kind) = object.get("type").cloned() {
-                            object.insert("kind".into(), kind);
-                        }
-                        object.insert("type".into(), json!("ask_user_request"));
-                        object.insert("seq".into(), json!(self.seq));
-                        object.insert("turn_id".into(), json!(pending.request.turn_id));
-                    }
-                    let _ = tx.send(event.to_string());
-                }
+                let plan = self.build_sync_plan(resume.as_ref());
+                self.subscribers.insert(
+                    connection_id,
+                    SubscriberHandle {
+                        event_tx,
+                        control_tx,
+                        overflowed: false,
+                        last_queued_seq: 0,
+                    },
+                );
+                self.deliver_plan(connection_id, plan);
                 let _ = reply.send(true);
             }
             SessionCommand::Unsubscribe { connection_id } => {
                 self.subscribers.remove(&connection_id);
+            }
+            SessionCommand::Sync {
+                connection_id,
+                resume,
+            } => {
+                let lagging = match self.subscribers.get(&connection_id) {
+                    Some(subscriber) if !subscriber.overflowed => {
+                        subscriber.last_queued_seq != resume.last_seq
+                    }
+                    _ => return,
+                };
+                let plan = if lagging {
+                    self.build_snapshot_plan()
+                } else {
+                    self.build_sync_plan(Some(&resume))
+                };
+                self.deliver_plan(connection_id, plan);
+            }
+            SessionCommand::Shutdown => {
+                if let Some(turn) = &self.turn {
+                    turn.cancel_token.cancel();
+                }
+                self.subscribers.clear();
+                self.state.session_runtimes.remove(&self.info.session_key);
+                self.exiting = true;
             }
             SessionCommand::SendMessage {
                 connection_id,
@@ -1207,8 +1401,143 @@ impl SessionActor {
             }
         }
         let text = event.to_string();
-        self.subscribers
-            .retain(|_, tx| tx.send(text.clone()).is_ok());
+        let seq = self.seq;
+        self.recent_events.push(seq, text.clone());
+        let connection_ids: Vec<ConnectionId> = self.subscribers.keys().copied().collect();
+        for connection_id in connection_ids {
+            let mut overflow = false;
+            let mut closed = false;
+            if let Some(subscriber) = self.subscribers.get_mut(&connection_id) {
+                if subscriber.overflowed {
+                    continue;
+                }
+                match subscriber.event_tx.try_send(text.clone()) {
+                    Ok(()) => subscriber.last_queued_seq = seq,
+                    Err(mpsc::error::TrySendError::Full(_)) => overflow = true,
+                    Err(mpsc::error::TrySendError::Closed(_)) => closed = true,
+                }
+            }
+            if closed {
+                self.subscribers.remove(&connection_id);
+            } else if overflow {
+                self.mark_overflow(connection_id, "buffer_overflow");
+            }
+        }
+    }
+
+    fn build_sync_plan(&self, resume: Option<&ResumeRequest>) -> SyncPlan {
+        if let Some(request) = resume
+            && request.epoch.as_deref() == Some(self.epoch.as_str())
+            && request.last_seq <= self.seq
+            && self.recent_events.covers_after(request.last_seq, self.seq)
+        {
+            let events = self.recent_events.events_after(request.last_seq);
+            if events.len() < self.subscriber_capacity {
+                return SyncPlan::Resume {
+                    from_seq: request.last_seq,
+                    to_seq: self.seq,
+                    events,
+                };
+            }
+        }
+        self.build_snapshot_plan()
+    }
+
+    fn build_snapshot_plan(&self) -> SyncPlan {
+        let snapshot = self.build_snapshot();
+        let text = snapshot.to_view_json(true).to_string();
+        let frames = if text.len() <= self.snapshot_chunk_bytes {
+            vec![text]
+        } else {
+            let chunks = split_utf8_chunks(&text, self.snapshot_chunk_bytes);
+            let chunk_count = chunks.len();
+            let snapshot_id = uuid::Uuid::new_v4().to_string();
+            chunks
+                .into_iter()
+                .enumerate()
+                .map(|(chunk_index, chunk)| {
+                    json!({
+                        "type": "session_snapshot_chunk",
+                        "session_id": snapshot.session_id,
+                        "epoch": snapshot.epoch,
+                        "seq": snapshot.seq,
+                        "snapshot_id": snapshot_id,
+                        "chunk_index": chunk_index,
+                        "chunk_count": chunk_count,
+                        "chunk": chunk,
+                    })
+                    .to_string()
+                })
+                .collect()
+        };
+        SyncPlan::Snapshot {
+            seq: snapshot.seq,
+            frames,
+        }
+    }
+
+    fn deliver_plan(&mut self, connection_id: ConnectionId, plan: SyncPlan) {
+        let Some(subscriber) = self.subscribers.get(&connection_id) else {
+            return;
+        };
+        if subscriber.overflowed {
+            return;
+        }
+        let end_seq = plan.end_seq();
+        let frames: Vec<String> = match plan {
+            SyncPlan::Resume {
+                from_seq,
+                to_seq,
+                events,
+            } => {
+                let resumed = json!({
+                    "type": "session_resumed",
+                    "session_id": self.info.session_id,
+                    "epoch": self.epoch,
+                    "from_seq": from_seq,
+                    "to_seq": to_seq,
+                })
+                .to_string();
+                let mut frames = Vec::with_capacity(events.len() + 1);
+                frames.push(resumed);
+                frames.extend(events);
+                frames
+            }
+            SyncPlan::Snapshot { frames, .. } => frames,
+        };
+        let event_tx = subscriber.event_tx.clone();
+        let mut failed = false;
+        for frame in frames {
+            if event_tx.try_send(frame).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        if failed {
+            self.mark_overflow(connection_id, "buffer_overflow");
+        } else if let Some(subscriber) = self.subscribers.get_mut(&connection_id) {
+            subscriber.last_queued_seq = end_seq;
+        }
+    }
+
+    fn mark_overflow(&mut self, connection_id: ConnectionId, reason: &str) {
+        let control_tx = match self.subscribers.get_mut(&connection_id) {
+            Some(subscriber) if !subscriber.overflowed => {
+                subscriber.overflowed = true;
+                subscriber.control_tx.clone()
+            }
+            _ => return,
+        };
+        let frame = json!({
+            "type": "resync_required",
+            "session_id": self.info.session_id,
+            "epoch": self.epoch,
+            "reason": reason,
+        })
+        .to_string();
+        if control_tx.try_send(frame).is_err() {
+            self.subscribers.remove(&connection_id);
+        }
     }
 
     fn build_snapshot(&self) -> SessionRuntimeSnapshot {

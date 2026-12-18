@@ -416,6 +416,56 @@ async fn connect(
     (tx, rx, started)
 }
 
+async fn connect_sync(
+    addr: std::net::SocketAddr,
+    query: &str,
+) -> (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    serde_json::Value,
+) {
+    let (socket, _) = connect_async(format!("ws://{addr}/ws/chat?{query}"))
+        .await
+        .unwrap();
+    let (tx, mut rx) = socket.split();
+    let started = expect_type(&mut rx, "session_start").await;
+    (tx, rx, started)
+}
+
+async fn next_json(
+    rx: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+) -> Option<serde_json::Value> {
+    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            msg = rx.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        return Some(serde_json::from_str(&text).unwrap());
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return None,
+                    _ => {}
+                }
+            }
+            _ = &mut deadline => panic!("timeout waiting for next ws frame"),
+        }
+    }
+}
+
 async fn expect_type(
     rx: &mut futures_util::stream::SplitStream<
         tokio_tungstenite::WebSocketStream<
@@ -874,4 +924,382 @@ async fn remote_tool_registration_is_isolated_per_connection() {
     let tools = expect_type(&mut rx2, "registered_tools").await;
     assert_eq!(tools["tools"].as_array().unwrap().len(), 1);
     assert_eq!(tools["tools"][0]["name"], "shared_tool");
+}
+
+#[tokio::test]
+async fn reconnect_with_cursor_replays_missing_events() {
+    let env = setup(vec![MockReply::text(&["one ", "two ", "three"], 150)]).await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=resume-cursor&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let initial = next_json(&mut rx).await.unwrap();
+    assert_eq!(initial["type"], "session_snapshot");
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "go"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let first_chunk = expect_type(&mut rx, "chunk").await;
+    let first_seq = first_chunk["seq"].as_u64().unwrap();
+    drop(tx);
+    drop(rx);
+
+    let (tx2, mut rx2, started2) = connect_sync(
+        env.addr,
+        &format!("session_id=resume-cursor&name=TestSession&last_seq={first_seq}&epoch={epoch}"),
+    )
+    .await;
+    assert_eq!(started2["epoch"], epoch);
+    let resumed = next_json(&mut rx2).await.unwrap();
+    assert_eq!(resumed["type"], "session_resumed");
+    assert_eq!(resumed["epoch"], epoch);
+    assert_eq!(resumed["from_seq"], first_seq);
+    assert!(resumed["to_seq"].as_u64().unwrap() >= first_seq);
+
+    let mut seqs = Vec::new();
+    let mut saw_done = false;
+    while let Some(frame) = next_json(&mut rx2).await {
+        if frame["type"] == "done" {
+            assert_eq!(frame["full_response"], "one two three");
+            saw_done = true;
+            break;
+        }
+        if let Some(seq) = frame["seq"].as_u64() {
+            seqs.push(seq);
+        }
+    }
+    assert!(saw_done);
+    assert!(!seqs.is_empty());
+    assert_eq!(seqs[0], first_seq + 1);
+    for pair in seqs.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1, "replayed events must be contiguous");
+    }
+    assert!(seqs.iter().all(|seq| *seq > first_seq));
+    drop(tx2);
+}
+
+#[tokio::test]
+async fn snapshot_is_used_for_wrong_epoch_or_after_runtime_rebuild() {
+    let env = setup(vec![MockReply::text(&["alpha ", "beta"], 200)]).await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=snap-epoch&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let initial = next_json(&mut rx).await.unwrap();
+    assert_eq!(initial["type"], "session_snapshot");
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "go"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let first_chunk = expect_type(&mut rx, "chunk").await;
+    let first_seq = first_chunk["seq"].as_u64().unwrap();
+
+    // Wrong epoch while the turn is running forces a live snapshot.
+    let (_tx2, mut rx2, _) = connect_sync(
+        env.addr,
+        &format!("session_id=snap-epoch&name=TestSession&last_seq={first_seq}&epoch=wrong"),
+    )
+    .await;
+    let snapshot = next_json(&mut rx2).await.unwrap();
+    assert_eq!(snapshot["type"], "session_snapshot");
+    assert_eq!(snapshot["epoch"], epoch);
+    assert_eq!(snapshot["state"], "running");
+    assert!(
+        snapshot["active_turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("alpha ")
+    );
+    let snapshot_seq = snapshot["seq"].as_u64().unwrap();
+    assert!(snapshot_seq >= first_seq);
+
+    // Live events after the snapshot continue strictly after snapshot.seq.
+    let mut saw_done = false;
+    while let Some(frame) = next_json(&mut rx2).await {
+        if let Some(seq) = frame["seq"].as_u64() {
+            assert!(
+                seq > snapshot_seq,
+                "live event {seq} must be > {snapshot_seq}"
+            );
+        }
+        if frame["type"] == "done" {
+            assert_eq!(frame["full_response"], "alpha beta");
+            saw_done = true;
+            break;
+        }
+    }
+    assert!(saw_done);
+    drop(tx);
+
+    // Rebuilding the runtime changes epoch, so an old cursor gets a snapshot.
+    let old_runtime = env.state.session_runtimes.remove("gw_snap-epoch").unwrap();
+    old_runtime.shutdown();
+    let (_tx3, mut rx3, started3) = connect_sync(
+        env.addr,
+        "session_id=snap-epoch&name=TestSession&last_seq=1&epoch=old",
+    )
+    .await;
+    let new_epoch = started3["epoch"].as_str().unwrap().to_string();
+    assert_ne!(new_epoch, epoch);
+    let rebuilt = next_json(&mut rx3).await.unwrap();
+    assert_eq!(rebuilt["type"], "session_snapshot");
+    assert_eq!(rebuilt["epoch"], new_epoch);
+    assert_eq!(rebuilt["state"], "idle");
+    assert!(rebuilt["active_turn"].is_null());
+    assert!(rebuilt["history_version"].as_u64().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn replay_includes_image_context_and_debug_prompt() {
+    let env = setup(vec![MockReply::text(&["answer"], 0)]).await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=events-consistent&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let initial = next_json(&mut rx).await.unwrap();
+    let base_seq = initial["seq"].as_u64().unwrap();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi", "debug": true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let mut done_seq = 0;
+    while let Some(frame) = next_json(&mut rx).await {
+        if frame["type"] == "done" {
+            done_seq = frame["seq"].as_u64().unwrap();
+            break;
+        }
+    }
+    assert!(done_seq > base_seq);
+    drop(tx);
+    drop(rx);
+
+    let (_tx2, mut rx2, _) = connect_sync(
+        env.addr,
+        &format!("session_id=events-consistent&name=TestSession&last_seq={base_seq}&epoch={epoch}"),
+    )
+    .await;
+    let resumed = next_json(&mut rx2).await.unwrap();
+    assert_eq!(resumed["type"], "session_resumed");
+    assert_eq!(resumed["from_seq"], base_seq);
+    let mut types = Vec::new();
+    let mut seqs = Vec::new();
+    while let Some(frame) = next_json(&mut rx2).await {
+        if let Some(seq) = frame["seq"].as_u64() {
+            seqs.push(seq);
+        }
+        types.push(frame["type"].as_str().unwrap_or("").to_string());
+        if frame["type"] == "done" {
+            assert_eq!(frame["seq"].as_u64().unwrap(), done_seq);
+            break;
+        }
+    }
+    assert!(types.iter().any(|t| t == "image_context"));
+    assert!(types.iter().any(|t| t == "debug_prompt"));
+    assert!(types.iter().any(|t| t == "chunk_reset"));
+    assert_eq!(types.last().map(String::as_str), Some("done"));
+    assert_eq!(seqs[0], base_seq + 1);
+    for pair in seqs.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1);
+    }
+}
+
+#[tokio::test]
+async fn ring_overflow_falls_back_to_snapshot() {
+    let env = setup_with(vec![MockReply::text(&["x", "y", "z", "w"], 0)], |state| {
+        let mut config = state.config.lock();
+        config.gateway.event_ring_max_events = 2;
+        config.gateway.subscriber_queue_capacity = 64;
+    })
+    .await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=ring-overflow&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let initial = next_json(&mut rx).await.unwrap();
+    let base_seq = initial["seq"].as_u64().unwrap();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "done").await;
+    drop(tx);
+    drop(rx);
+
+    let (_tx2, mut rx2, _) = connect_sync(
+        env.addr,
+        &format!("session_id=ring-overflow&name=TestSession&last_seq={base_seq}&epoch={epoch}"),
+    )
+    .await;
+    let frame = next_json(&mut rx2).await.unwrap();
+    assert_eq!(frame["type"], "session_snapshot");
+    assert!(frame["seq"].as_u64().unwrap() > base_seq);
+}
+
+#[tokio::test]
+async fn large_snapshot_is_chunked_and_followed_by_live_events() {
+    let env = setup_with(
+        vec![MockReply::text(&["A".repeat(300).as_str(), "tail"], 250)],
+        |state| {
+            let mut config = state.config.lock();
+            config.gateway.snapshot_chunk_bytes = 120;
+            config.gateway.subscriber_queue_capacity = 64;
+        },
+    )
+    .await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=chunked-snap&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let _initial = next_json(&mut rx).await.unwrap();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let first_chunk = expect_type(&mut rx, "chunk").await;
+    assert!(first_chunk["seq"].as_u64().is_some());
+
+    let (_tx2, mut rx2, _) = connect_sync(
+        env.addr,
+        &format!("session_id=chunked-snap&name=TestSession&last_seq=0&epoch=wrong-{epoch}"),
+    )
+    .await;
+    let mut chunks: Vec<(usize, usize, String)> = Vec::new();
+    let mut snapshot_seq;
+    loop {
+        let frame = next_json(&mut rx2).await.unwrap();
+        assert_eq!(frame["type"], "session_snapshot_chunk");
+        let index = frame["chunk_index"].as_u64().unwrap() as usize;
+        let count = frame["chunk_count"].as_u64().unwrap() as usize;
+        assert!(count > 1);
+        chunks.push((index, count, frame["chunk"].as_str().unwrap().to_string()));
+        snapshot_seq = frame["seq"].as_u64().unwrap();
+        if chunks.len() == count {
+            break;
+        }
+    }
+    chunks.sort_by_key(|(index, _, _)| *index);
+    let joined: String = chunks.into_iter().map(|(_, _, chunk)| chunk).collect();
+    let snapshot: serde_json::Value = serde_json::from_str(&joined).unwrap();
+    assert_eq!(snapshot["type"], "session_snapshot");
+    assert_eq!(snapshot["epoch"], epoch);
+    assert_eq!(snapshot["state"], "running");
+    assert!(
+        snapshot["active_turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains('A')
+    );
+    assert_eq!(snapshot["seq"].as_u64().unwrap(), snapshot_seq);
+
+    let mut saw_live = false;
+    while let Some(frame) = next_json(&mut rx2).await {
+        if let Some(seq) = frame["seq"].as_u64() {
+            assert!(seq > snapshot_seq);
+            saw_live = true;
+        }
+        if frame["type"] == "done" {
+            break;
+        }
+    }
+    assert!(saw_live);
+}
+
+#[tokio::test]
+async fn explicit_sync_resumes_or_snapshots_without_reordering() {
+    let env = setup(vec![MockReply::text(&["one ", "two"], 0)]).await;
+    let (mut tx, mut rx, started) =
+        connect_sync(env.addr, "session_id=explicit-sync&name=TestSession").await;
+    let epoch = started["epoch"].as_str().unwrap().to_string();
+    let _initial = next_json(&mut rx).await.unwrap();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let mut current_seq = 0;
+    while let Some(frame) = next_json(&mut rx).await {
+        if let Some(seq) = frame["seq"].as_u64() {
+            current_seq = seq;
+        }
+        if frame["type"] == "agent_end" {
+            break;
+        }
+    }
+    assert!(current_seq > 0);
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "sync", "last_seq": current_seq, "epoch": epoch})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let resumed = next_json(&mut rx).await.unwrap();
+    assert_eq!(resumed["type"], "session_resumed");
+    assert_eq!(resumed["from_seq"], current_seq);
+    assert_eq!(resumed["to_seq"], current_seq);
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "sync", "last_seq": current_seq - 1, "epoch": epoch})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let snapshot = next_json(&mut rx).await.unwrap();
+    assert_eq!(snapshot["type"], "session_snapshot");
+    assert_eq!(snapshot["seq"], current_seq);
+}
+
+#[tokio::test]
+async fn slow_subscriber_gets_resync_required_and_turn_continues() {
+    let payload = "x".repeat(4096);
+    let chunks: Vec<&str> = (0..200).map(|_| payload.as_str()).collect();
+    let env = setup_with(vec![MockReply::text(&chunks, 0)], |state| {
+        state.config.lock().gateway.subscriber_queue_capacity = 2;
+    })
+    .await;
+    let (mut tx, mut rx, _) = connect_sync(env.addr, "session_id=slow-sub&name=TestSession").await;
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // Do not read for a while so the socket blocks and the actor queue fills.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut saw_resync = false;
+    while let Some(frame) = next_json(&mut rx).await {
+        if frame["type"] == "resync_required" {
+            assert_eq!(frame["reason"], "buffer_overflow");
+            saw_resync = true;
+        }
+    }
+    assert!(saw_resync, "slow subscriber must receive resync_required");
+    wait_for_idle(&env.state, "slow-sub").await;
+    let history = env.backend.load_with_presentations("gw_slow-sub");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].status, "complete");
+    assert_eq!(history[1].content.len(), 200 * 4096);
+    assert_eq!(history[1].content, payload.repeat(200));
+
+    // Reconnect recovers via snapshot.
+    let (_tx2, mut rx2, _) = connect_sync(env.addr, "session_id=slow-sub&name=TestSession").await;
+    let snapshot = next_json(&mut rx2).await.unwrap();
+    assert_eq!(snapshot["type"], "session_snapshot");
+    assert_eq!(snapshot["state"], "idle");
+    assert!(snapshot["active_turn"].is_null());
 }

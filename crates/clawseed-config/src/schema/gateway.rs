@@ -88,6 +88,23 @@ pub struct GatewayConfig {
     /// `workspace_dir` only.
     #[serde(default)]
     pub workspace_roots: Vec<PathBuf>,
+
+    /// Maximum number of recent session events retained for reconnect replay.
+    #[serde(default = "default_event_ring_max_events")]
+    pub event_ring_max_events: usize,
+
+    /// Maximum total bytes of recent session events retained for replay.
+    #[serde(default = "default_event_ring_max_bytes")]
+    pub event_ring_max_bytes: usize,
+
+    /// Maximum queued outbound frames per WebSocket subscriber before the
+    /// connection is asked to resync and closed.
+    #[serde(default = "default_subscriber_queue_capacity")]
+    pub subscriber_queue_capacity: usize,
+
+    /// Maximum bytes per snapshot frame before it is split into chunks.
+    #[serde(default = "default_snapshot_chunk_bytes")]
+    pub snapshot_chunk_bytes: usize,
 }
 
 /// Pairing dashboard configuration.
@@ -150,6 +167,18 @@ fn default_timeout_secs() -> u64 {
 fn default_session_ttl_hours() -> u32 {
     24
 }
+fn default_event_ring_max_events() -> usize {
+    2048
+}
+fn default_event_ring_max_bytes() -> usize {
+    4 * 1024 * 1024
+}
+fn default_subscriber_queue_capacity() -> usize {
+    256
+}
+fn default_snapshot_chunk_bytes() -> usize {
+    256 * 1024
+}
 fn default_true() -> bool {
     true
 }
@@ -177,6 +206,10 @@ impl Default for GatewayConfig {
             web_dist_dir: None,
             pairing_dashboard: PairingDashboardConfig::default(),
             workspace_roots: Vec::new(),
+            event_ring_max_events: default_event_ring_max_events(),
+            event_ring_max_bytes: default_event_ring_max_bytes(),
+            subscriber_queue_capacity: default_subscriber_queue_capacity(),
+            snapshot_chunk_bytes: default_snapshot_chunk_bytes(),
         }
     }
 }
