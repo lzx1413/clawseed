@@ -148,10 +148,19 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         BackgroundJobNotifier.setAppInForeground(true)
+        BackgroundPolicy.setAppInForeground(true)
+        if (BackgroundPolicy.consumeBackgroundNetworkHint()) {
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.background_network_restricted_hint),
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     override fun onStop() {
         BackgroundJobNotifier.setAppInForeground(false)
+        BackgroundPolicy.setAppInForeground(false)
         super.onStop()
     }
 

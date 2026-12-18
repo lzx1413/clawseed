@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Ask the user to exempt background turns from battery optimization. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.clawseed.permission.ACCESS_TOOLS" />
     <!-- Required on Android 14+ to declare the foreground service type -->
@@ -84,7 +86,11 @@
         <service
             android:name=".ClawseedService"
             android:exported="false"
-            android:foregroundServiceType="specialUse" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the embedded local AI gateway, active chat turns and scheduled tasks running in the background" />
+        </service>
 
         <!-- FileProvider for sharing APK files with the system installer -->
         <provider

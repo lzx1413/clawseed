@@ -110,6 +110,7 @@ class ClawseedService : Service() {
     private var workWakeLock: PowerManager.WakeLock? = null
     @Volatile private var activeTaskLabel: String? = null
     @Volatile private var activeTaskLeaseToken: String? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent): IBinder {
         isBound = true
@@ -158,6 +159,7 @@ class ClawseedService : Service() {
             }
         }
         createNotificationChannel()
+        registerBackgroundNetworkMonitor()
         startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.svc_notification_starting)))
     }
 
@@ -256,6 +258,7 @@ class ClawseedService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        unregisterBackgroundNetworkMonitor()
         stopAlarmSound()
         ringingAlarmIds.clear()
         serviceJob?.cancel()
@@ -281,6 +284,30 @@ class ClawseedService : Service() {
             }
         }
         isReady = false
+    }
+
+    private fun registerBackgroundNetworkMonitor() {
+        if (networkCallback != null) return
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) {
+                android.util.Log.i("ClawseedService", "Background network blocked=$blocked")
+                BackgroundPolicy.recordNetworkBlocked(blocked)
+            }
+        }
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }.onFailure { error ->
+            android.util.Log.w("ClawseedService", "Network restriction callback unavailable", error)
+        }
+    }
+
+    private fun unregisterBackgroundNetworkMonitor() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { connectivity?.unregisterNetworkCallback(callback) }
     }
 
     @Synchronized

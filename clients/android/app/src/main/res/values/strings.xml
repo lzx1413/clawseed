@@ -1059,4 +1059,19 @@
     <string name="media_save_failed">Save failed: %1$s</string>
     <string name="media_load_failed">Could not load media: %1$s</string>
     <string name="media_unavailable">Media unavailable</string>
+
+    <string name="permission_background_section">Background execution</string>
+    <string name="permission_battery_opt_title">Battery optimization</string>
+    <string name="permission_battery_opt_desc">Allow ClawSeed to keep running chat turns and scheduled tasks while the screen is off. Some devices still apply vendor power-saving rules.</string>
+    <string name="permission_background_vendor_title">Vendor background settings</string>
+    <string name="permission_background_vendor_desc">Current device: %1$s. Open the vendor background/auto-start page and allow ClawSeed to run in the background. If the page is unavailable, app details will open instead.</string>
+    <string name="permission_background_network_title">Background network</string>
+    <string name="permission_background_network_desc">Whether the system restricts ClawSeed network access in the background. If replies stop while the screen is off, allow unrestricted background data for this app.</string>
+    <string name="permission_background_network_unrestricted">Unrestricted</string>
+    <string name="permission_background_network_restricted">Restricted</string>
+    <string name="permission_background_network_whitelisted">Whitelisted</string>
+    <string name="permission_background_network_last_blocked">System blocked background network at %1$s. Replies may be delayed while the screen is off; tap to review background data settings.</string>
+    <string name="permission_status_system_settings">System settings</string>
+    <string name="permission_status_unknown">Unknown</string>
+    <string name="background_network_restricted_hint">The system restricted ClawSeed background network while the app was in the background. Open Permission management → Background network to review.</string>
 </resources>

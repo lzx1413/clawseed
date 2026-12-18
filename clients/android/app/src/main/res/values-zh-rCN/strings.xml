@@ -1053,4 +1053,19 @@
     <string name="media_save_failed">保存失败：%1$s</string>
     <string name="media_load_failed">媒体加载失败：%1$s</string>
     <string name="media_unavailable">媒体不可用</string>
+
+    <string name="permission_background_section">后台运行</string>
+    <string name="permission_battery_opt_title">电池优化</string>
+    <string name="permission_battery_opt_desc">允许 ClawSeed 在息屏时继续执行对话和定时任务。部分机型仍会受厂商省电策略影响。</string>
+    <string name="permission_background_vendor_title">厂商后台设置</string>
+    <string name="permission_background_vendor_desc">当前设备：%1$s。点击进入厂商后台/自启动管理页面，将 ClawSeed 设为允许后台运行；若页面不可用会回退到应用详情页。</string>
+    <string name="permission_background_network_title">后台网络</string>
+    <string name="permission_background_network_desc">查看系统是否限制了 ClawSeed 的后台联网。若息屏后回复中断，请允许本应用不受后台流量限制。</string>
+    <string name="permission_background_network_unrestricted">不受限</string>
+    <string name="permission_background_network_restricted">已限制</string>
+    <string name="permission_background_network_whitelisted">已加白</string>
+    <string name="permission_background_network_last_blocked">系统在 %1$s 限制了后台网络，息屏期间回复可能延迟；点击查看后台流量设置。</string>
+    <string name="permission_status_system_settings">系统设置</string>
+    <string name="permission_status_unknown">未知</string>
+    <string name="background_network_restricted_hint">后台期间系统限制了 ClawSeed 的后台网络。可前往 权限管理 → 后台网络 查看。</string>
 </resources>

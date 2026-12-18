@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.clawseed.demo.AppPermissions
+import dev.clawseed.demo.BackgroundPolicy
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.SettingsGroup
@@ -70,6 +72,11 @@ internal fun PermissionSettingsSection(
     val allFilesGranted = remember(refresh) { AppPermissions.hasAllFilesAccess(context) }
     val installGranted = remember(refresh) { AppPermissions.canInstallPackages(context) }
     val nearbyGranted = remember(refresh) { AppPermissions.hasNearbyWifiAccess(context) }
+    val batteryOptimizationIgnored = remember(refresh) { BackgroundPolicy.isIgnoringBatteryOptimizations(context) }
+    val backgroundRestriction = remember(refresh) { BackgroundPolicy.backgroundRestriction(context) }
+    val vendorLabel = remember(refresh) { BackgroundPolicy.vendorLabel() }
+    val networkBlocked by BackgroundPolicy.networkBlocked.collectAsState()
+    val lastNetworkBlockedAt by BackgroundPolicy.lastNetworkBlockedAtMillis.collectAsState()
 
     val openSettings = { AppPermissions.openAppSettings(context) }
 
@@ -189,8 +196,70 @@ internal fun PermissionSettingsSection(
                 onSettings = openSettings,
             )
         }
+
+        Text(
+            text = stringResource(R.string.permission_background_section),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+
+        PermissionCard(
+            title = stringResource(R.string.permission_battery_opt_title),
+            description = stringResource(R.string.permission_battery_opt_desc),
+            status = stringResource(
+                if (batteryOptimizationIgnored) R.string.permission_status_granted
+                else R.string.permission_status_denied,
+            ),
+            granted = batteryOptimizationIgnored,
+            onRequest = if (batteryOptimizationIgnored) null else {
+                { BackgroundPolicy.openBatteryOptimizationSettings(context) }
+            },
+            onSettings = openSettings,
+        )
+
+        PermissionCard(
+            title = stringResource(R.string.permission_background_vendor_title),
+            description = stringResource(R.string.permission_background_vendor_desc, vendorLabel),
+            status = stringResource(R.string.permission_status_system_settings),
+            granted = true,
+            onSettings = {
+                if (!BackgroundPolicy.openVendorBackgroundSettings(context)) {
+                    AppPermissions.openAppSettings(context)
+                }
+            },
+        )
+
+        val networkStatus = when {
+            backgroundRestriction == BackgroundPolicy.BackgroundRestriction.RESTRICTED || networkBlocked ->
+                R.string.permission_background_network_restricted
+            backgroundRestriction == BackgroundPolicy.BackgroundRestriction.WHITELISTED ->
+                R.string.permission_background_network_whitelisted
+            backgroundRestriction == BackgroundPolicy.BackgroundRestriction.UNRESTRICTED ->
+                R.string.permission_background_network_unrestricted
+            else -> R.string.permission_status_unknown
+        }
+        val networkGranted = backgroundRestriction != BackgroundPolicy.BackgroundRestriction.RESTRICTED && !networkBlocked
+        val networkDescription = if (lastNetworkBlockedAt != null) {
+            stringResource(
+                R.string.permission_background_network_last_blocked,
+                formatBlockedTime(lastNetworkBlockedAt!!),
+            )
+        } else {
+            stringResource(R.string.permission_background_network_desc)
+        }
+        PermissionCard(
+            title = stringResource(R.string.permission_background_network_title),
+            description = networkDescription,
+            status = stringResource(networkStatus),
+            granted = networkGranted,
+            onSettings = { BackgroundPolicy.openBackgroundNetworkSettings(context) },
+        )
     }
 }
+
+private fun formatBlockedTime(millis: Long): String =
+    java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(millis))
 
 @Composable
 private fun StorageAccessCard(
