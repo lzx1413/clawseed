@@ -351,7 +351,7 @@ The **Publish Crates** workflow (`.github/workflows/crates-publish.yml`) uploads
 - Create a GitHub Environment named `crates-io` with required reviewers if manual approval is desired.
 - Keep `[workspace.package] version` and the internal dependency versions in `[workspace.dependencies]` in sync before running the workflow.
 
-The workflow checks that the requested version (or tag) matches `Cargo.toml`, validates packaging with `cargo package --workspace --locked --no-verify`, then publishes each crate with `cargo publish --locked` after confirming the previous crate is visible in the crates.io index. Already-published versions are skipped, so a failed run can be resumed; a dry run only performs the packaging check.
+The workflow checks that the requested version (or tag) matches `Cargo.toml`, validates packaging with `cargo package --workspace --locked --no-verify`, then publishes each crate with `cargo publish --locked` after confirming the previous crate is visible in the crates.io sparse index. Already-published versions are skipped, so a failed run can be resumed; a dry run only performs the packaging check. crates.io allows a burst of 5 new crates and then refills one new-crate slot every 10 minutes; the workflow detects rate-limit errors, waits, and retries automatically.
 
 Manual equivalent:
 
@@ -363,7 +363,7 @@ cargo publish --locked -p clawseed-config
 # continue in dependency order
 ```
 
-crates.io may rate-limit new crate publishing; if uploads return 429, wait and re-run the workflow (already-published crates are skipped).
+crates.io may rate-limit new crate publishing; the workflow handles this automatically, and a manual re-run also skips already-published crates.
 
 ## Code Quality Tools
 

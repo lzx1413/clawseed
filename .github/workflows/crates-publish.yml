@@ -110,35 +110,71 @@ jobs:
             exit 1
           fi
 
-          version_is_published() {
+          version_in_index() {
             local crate="$1"
-            curl -fsS -A "clawseed-crates-publish" \
-              "https://crates.io/api/v1/crates/${crate}/${VERSION}" >/dev/null 2>&1
+            local len=${#crate}
+            local prefix
+            case "${len}" in
+              1) prefix="1" ;;
+              2) prefix="2" ;;
+              3) prefix="3/${crate:0:1}" ;;
+              *) prefix="${crate:0:2}/${crate:2:2}" ;;
+            esac
+
+            local index
+            index="$(curl -fsS -A "clawseed-crates-publish" \
+              "https://index.crates.io/${prefix}/${crate}" 2>/dev/null)" || return 1
+            grep -Fq "\"vers\":\"${VERSION}\"" <<< "${index}"
           }
 
           wait_for_version() {
             local crate="$1"
             local attempt
             for attempt in $(seq 1 60); do
-              if version_is_published "${crate}"; then
-                echo "${crate} ${VERSION} is available in the crates.io index."
+              if version_in_index "${crate}"; then
+                echo "${crate} ${VERSION} is available in the crates.io sparse index."
                 return 0
               fi
-              echo "Waiting for ${crate} ${VERSION} in the crates.io index (${attempt}/60)..."
+              echo "Waiting for ${crate} ${VERSION} in the crates.io sparse index (${attempt}/60)..."
               sleep 10
             done
-            echo "::error::Timed out waiting for ${crate} ${VERSION} in the crates.io index."
+            echo "::error::Timed out waiting for ${crate} ${VERSION} in the crates.io sparse index."
+            return 1
+          }
+
+          publish_with_rate_limit_retry() {
+            local crate="$1"
+            local attempt=1
+            local max_attempts=6
+            local log
+            while (( attempt <= max_attempts )); do
+              log="$(mktemp)"
+              if cargo publish --locked -p "${crate}" 2>&1 | tee "${log}"; then
+                rm -f "${log}"
+                return 0
+              fi
+              if grep -Eqi 'too many new crates|too many updates|status 429|too many requests' "${log}"; then
+                rm -f "${log}"
+                echo "crates.io rate limit reached while publishing ${crate}; waiting 600s before retry (${attempt}/${max_attempts})..."
+                sleep 600
+                attempt=$((attempt + 1))
+                continue
+              fi
+              rm -f "${log}"
+              return 1
+            done
+            echo "::error::Gave up publishing ${crate} after ${max_attempts} rate-limit retries."
             return 1
           }
 
           for crate in "${CRATES[@]}"; do
-            if version_is_published "${crate}"; then
+            if version_in_index "${crate}"; then
               echo "${crate} ${VERSION} is already published; skipping."
               continue
             fi
 
             echo "::group::Publishing ${crate} ${VERSION}"
-            cargo publish --locked -p "${crate}"
+            publish_with_rate_limit_retry "${crate}"
             echo "::endgroup::"
             wait_for_version "${crate}"
           done

@@ -351,7 +351,7 @@ cargo test -- --ignored
 - 如需人工审批，创建名为 `crates-io` 的 GitHub Environment 并配置 required reviewers。
 - 运行前保证 `[workspace.package] version` 与 `[workspace.dependencies]` 中内部依赖版本一致。
 
-workflow 会校验输入版本 / tag 是否与 `Cargo.toml` 一致，使用 `cargo package --workspace --locked --no-verify` 预检查打包，然后按顺序执行 `cargo publish --locked`，并在确认前一个 crate 已出现在 crates.io index 后再发布下一个。已发布的版本会自动跳过，失败后可重新运行续传；dry run 仅执行打包检查。
+workflow 会校验输入版本 / tag 是否与 `Cargo.toml` 一致，使用 `cargo package --workspace --locked --no-verify` 预检查打包，然后按顺序执行 `cargo publish --locked`，并在确认前一个 crate 已出现在 crates.io sparse index 后再发布下一个。已发布的版本会自动跳过，失败后可重新运行续传；dry run 仅执行打包检查。crates.io 对新 crate 的发布限流为 burst 5 个、之后每 10 分钟恢复 1 个额度；workflow 会识别限流错误并自动等待重试。
 
 等效手动命令：
 
@@ -363,7 +363,7 @@ cargo publish --locked -p clawseed-config
 # 按依赖顺序继续
 ```
 
-crates.io 可能对新 crate 发布限流；遇到 429 时等待后重新运行 workflow 即可（已发布的 crate 会自动跳过）。
+crates.io 可能对新 crate 发布限流；workflow 会自动处理限流等待重试，手动重新运行也会跳过已发布的 crate。
 
 ## 代码质量工具
 
