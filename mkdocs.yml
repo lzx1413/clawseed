@@ -12,6 +12,7 @@ exclude_docs: |
   memory-upgrade-plan.md
   user-profile-memory-development-plan.md
   android-background-long-running-tasks-plan.md
+  android-background-reconnect-design.md
   android-webdav-backup-plan.md
 
 theme:
