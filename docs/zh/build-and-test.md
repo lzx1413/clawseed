@@ -332,6 +332,39 @@ cargo test -- --ignored
 - 并发分组为 `ci-<PR 编号或提交 SHA>`，`cancel-in-progress: true`：新推送自动取消同组进行中的构建
 - 所有 job 必须通过才算成功
 
+## 发布 Crates
+
+**Publish Crates** workflow（`.github/workflows/crates-publish.yml`）会按依赖顺序将可发布的 workspace crate 上传到 crates.io：
+
+`clawseed-api` → `clawseed-config` → `clawseed-providers` → `clawseed-memory` → `clawseed-tools` → `clawseed-agent` → `clawseed-gateway`
+
+`clawseed` 是私有二进制 crate（`publish = false`），不会上传。
+
+### 触发方式
+
+- 手动：**Actions → Publish Crates → Run workflow**，可选填写 `version` 与 `dry_run`。
+- Tag：推送 `crates-v<version>` tag，例如 `crates-v0.7.6`。不要使用 `v*` tag，因为 `v*` 会触发 Android APK workflow。
+
+### 配置
+
+- 在仓库 Secrets 中添加 `CARGO_REGISTRY_TOKEN`，使用具备 publish-new 和 publish-update 权限的 crates.io API token。
+- 如需人工审批，创建名为 `crates-io` 的 GitHub Environment 并配置 required reviewers。
+- 运行前保证 `[workspace.package] version` 与 `[workspace.dependencies]` 中内部依赖版本一致。
+
+workflow 会校验输入版本 / tag 是否与 `Cargo.toml` 一致，使用 `cargo package --workspace --locked --no-verify` 预检查打包，然后按顺序执行 `cargo publish --locked`，并在确认前一个 crate 已出现在 crates.io index 后再发布下一个。已发布的版本会自动跳过，失败后可重新运行续传；dry run 仅执行打包检查。
+
+等效手动命令：
+
+```bash
+cargo login
+cargo publish --locked -p clawseed-api
+# 等待该版本在 crates.io index 可见
+cargo publish --locked -p clawseed-config
+# 按依赖顺序继续
+```
+
+crates.io 可能对新 crate 发布限流；遇到 429 时等待后重新运行 workflow 即可（已发布的 crate 会自动跳过）。
+
 ## 代码质量工具
 
 ```bash

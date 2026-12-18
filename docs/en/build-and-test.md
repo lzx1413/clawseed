@@ -332,6 +332,39 @@ All five jobs run on ubuntu-latest with Rust 1.95.0. Lint is the fast gate; Buil
 - Concurrency group `ci-<PR number or commit SHA>` with `cancel-in-progress: true`: new pushes automatically cancel in-progress builds in the same group
 - All jobs must pass for success
 
+## Publishing Crates
+
+The **Publish Crates** workflow (`.github/workflows/crates-publish.yml`) uploads the publishable workspace crates to crates.io in dependency order:
+
+`clawseed-api` → `clawseed-config` → `clawseed-providers` → `clawseed-memory` → `clawseed-tools` → `clawseed-agent` → `clawseed-gateway`
+
+`clawseed` is the private binary crate (`publish = false`) and is not uploaded.
+
+### Triggers
+
+- Manual: **Actions → Publish Crates → Run workflow**, optionally providing `version` and `dry_run`.
+- Tag: push a `crates-v<version>` tag, for example `crates-v0.7.6`. Do not use `v*` tags, which trigger the Android APK workflow.
+
+### Configuration
+
+- Add a repository secret `CARGO_REGISTRY_TOKEN` containing a crates.io API token with publish-new and publish-update permissions.
+- Create a GitHub Environment named `crates-io` with required reviewers if manual approval is desired.
+- Keep `[workspace.package] version` and the internal dependency versions in `[workspace.dependencies]` in sync before running the workflow.
+
+The workflow checks that the requested version (or tag) matches `Cargo.toml`, validates packaging with `cargo package --workspace --locked --no-verify`, then publishes each crate with `cargo publish --locked` after confirming the previous crate is visible in the crates.io index. Already-published versions are skipped, so a failed run can be resumed; a dry run only performs the packaging check.
+
+Manual equivalent:
+
+```bash
+cargo login
+cargo publish --locked -p clawseed-api
+# wait until the version is visible in the crates.io index
+cargo publish --locked -p clawseed-config
+# continue in dependency order
+```
+
+crates.io may rate-limit new crate publishing; if uploads return 429, wait and re-run the workflow (already-published crates are skipped).
+
 ## Code Quality Tools
 
 ```bash
