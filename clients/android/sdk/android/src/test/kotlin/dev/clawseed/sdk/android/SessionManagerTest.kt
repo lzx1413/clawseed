@@ -280,20 +280,20 @@ class SessionManagerTest {
     }
 
     @Test
-    fun generationCountTracksTerminalEvents() = runTest {
+    fun generationCountTracksDerivedFallbackState() = runTest {
         val manager = SessionManager(
             ClawSeedConfig("http://localhost"),
             sessionFactory = { FakeSession() },
             scope = backgroundScope,
         )
-        val session = manager.connect("generating") as FakeSession
+        manager.connect("generating") as FakeSession
         runCurrent()
 
         manager.setSessionGenerating("generating", true)
         assertEquals(1, manager.generatingSessionCount.value)
+        assertEquals(setOf("generating"), manager.generatingSessionIds.value)
 
-        session.emit(ChatEvent.Done("finished"))
-        runCurrent()
+        manager.setSessionGenerating("generating", false)
         assertEquals(0, manager.generatingSessionCount.value)
     }
 

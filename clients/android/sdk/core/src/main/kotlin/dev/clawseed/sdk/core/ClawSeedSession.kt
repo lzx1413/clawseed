@@ -21,6 +21,12 @@ interface ClawSeedSession : Closeable {
     /** Current structured question, retained across UI recreation and reconnect. */
     val pendingQuestion: StateFlow<ChatEvent.AskUserRequested?>
         get() = kotlinx.coroutines.flow.MutableStateFlow(null)
+    /** Latest runtime snapshot used to hydrate UI state after reconnect. */
+    val snapshot: StateFlow<ChatEvent.SessionSnapshot?>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(null)
+    /** Transport-level sync state (epoch/cursor/synced flag). */
+    val syncState: StateFlow<ChatSyncState>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(ChatSyncState())
     /** Raw event stream emitted by the gateway. */
     val events: SharedFlow<ChatEvent>
     /** Registry of remote-callable tools exposed by the client. */
@@ -60,8 +66,23 @@ interface ClawSeedSession : Closeable {
     fun answerQuestion(request: ChatEvent.AskUserRequested, status: String, answer: JsonElement? = null) {
         error("This session implementation does not support structured questions")
     }
+    /** Feeds the gateway cursor into the next reconnect handshake. */
+    fun updateSyncCursor(epoch: String?, lastSeq: Long?) {}
+    /** Forgets the cursor so the next connect requests a full snapshot. */
+    fun clearSyncCursor() {}
+    /** Requests an in-place sync from the current cursor. */
+    fun requestSync() {}
 
     override fun close() {
         // Default: no-op, subclasses manage their own lifecycle
     }
 }
+
+/** Client-side sync cursor and alignment status. */
+data class ChatSyncState(
+    val synced: Boolean = false,
+    val epoch: String? = null,
+    val lastSeq: Long? = null,
+    val needsResync: Boolean = false,
+    val error: String? = null,
+)

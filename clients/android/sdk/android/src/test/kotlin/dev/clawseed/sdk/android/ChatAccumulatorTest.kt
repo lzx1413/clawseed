@@ -118,7 +118,7 @@ class ChatAccumulatorTest {
         accumulator.addUserMessage("first question")
         val metrics = dev.clawseed.sdk.core.model.ResponseMetrics(inputTokens = 100, outputTokens = 20, cacheHitRatio = 0.0, elapsedMs = 2000)
         session.emit(ChatEvent.TextChunk("draft"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("answer", metrics))
         runCurrent()
         assertEquals(metrics, (accumulator.messages.value.last() as AccumulatedMessage.Assistant).metrics)
@@ -262,7 +262,7 @@ class ChatAccumulatorTest {
         accumulator.startIn(backgroundScope)
         runCurrent()
         accumulator.addUserMessage("question")
-        session.emit(ChatEvent.Aborted)
+        session.emit(ChatEvent.Aborted())
         runCurrent()
         assertEquals(false, accumulator.isGenerating.value)
         accumulator.addUserMessage("next")
@@ -284,7 +284,7 @@ class ChatAccumulatorTest {
         accumulator.prepareRegenerate()
         assertEquals(true, accumulator.isGenerating.value)
         session.emit(ChatEvent.ToolCallStarted("id", "tool", kotlinx.serialization.json.buildJsonObject {}))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         runCurrent()
         assertEquals(true, accumulator.isGenerating.value)
         session.emit(ChatEvent.Done("answer"))
@@ -333,7 +333,7 @@ class ChatAccumulatorTest {
         runCurrent()
 
         session.emit(ChatEvent.TextChunk("hello"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("hello"))
         runCurrent()
 
@@ -351,7 +351,7 @@ class ChatAccumulatorTest {
 
         accumulator.addUserMessage("weather")
         session.emit(ChatEvent.TextChunk("让我先获取你的位置信息。"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("上海今日天气晴，20~27°C。"))
         runCurrent()
 
@@ -370,7 +370,7 @@ class ChatAccumulatorTest {
 
         session.emit(ChatEvent.ThinkingChunk("analysis"))
         session.emit(ChatEvent.TextChunk("draft"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("final"))
         runCurrent()
 
@@ -391,7 +391,7 @@ class ChatAccumulatorTest {
 
         accumulator.addUserMessage("question")
         session.emit(ChatEvent.TextChunk("hello"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("hello world"))
         runCurrent()
 
@@ -409,7 +409,7 @@ class ChatAccumulatorTest {
 
         session.emit(ChatEvent.TextChunk("partial"))
         session.emit(ChatEvent.ThinkingChunk("thinking"))
-        session.emit(ChatEvent.Aborted)
+        session.emit(ChatEvent.Aborted())
         runCurrent()
 
         assertEquals("", accumulator.streamingContent.value)
@@ -430,7 +430,7 @@ class ChatAccumulatorTest {
         // First turn: user question → streaming → done
         accumulator.addUserMessage("first question")
         session.emit(ChatEvent.TextChunk("first answer"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("first answer"))
         runCurrent()
 
@@ -445,7 +445,7 @@ class ChatAccumulatorTest {
         assertEquals("", accumulator.thinkingContent.value)
 
         session.emit(ChatEvent.TextChunk("second answer"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("second answer"))
         runCurrent()
 
@@ -465,7 +465,7 @@ class ChatAccumulatorTest {
         // First turn: normal completion with ChunkReset + Done
         accumulator.addUserMessage("first question")
         session.emit(ChatEvent.TextChunk("first"))
-        session.emit(ChatEvent.ChunkReset)
+        session.emit(ChatEvent.ChunkReset())
         session.emit(ChatEvent.Done("first answer"))
         runCurrent()
 

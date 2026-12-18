@@ -27,6 +27,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -149,6 +152,32 @@ internal class ChatClient(
     }
 
     @Volatile var modelRoute: Pair<String, String>? = null
+    @Volatile private var syncEpoch: String? = null
+    @Volatile private var syncLastSeq: Long? = null
+    @Volatile private var forceReconnect = false
+    private val snapshotChunks = ConcurrentHashMap<String, MutableList<Pair<Int, String>>>()
+    private val snapshotChunkCounts = ConcurrentHashMap<String, Int>()
+
+    fun updateSyncCursor(epoch: String?, lastSeq: Long?) {
+        if (epoch != null) syncEpoch = epoch
+        syncLastSeq = lastSeq
+    }
+
+    fun clearSyncCursor() {
+        syncEpoch = null
+        syncLastSeq = null
+    }
+
+    fun requestSync() {
+        val epoch = syncEpoch
+        val lastSeq = syncLastSeq ?: 0L
+        val msg = buildJsonObject {
+            put("type", "sync")
+            put("last_seq", lastSeq)
+            epoch?.let { put("epoch", it) }
+        }.toString()
+        webSocket?.send(msg)
+    }
 
     fun sendMessage(content: String, debug: Boolean = false, runId: String? = null, mediaIds: List<String> = emptyList()) {
         require(mediaIds.size <= dev.clawseed.sdk.core.model.MediaLimits.MAX_MESSAGE_MEDIA) { "At most 8 media items may be attached" }
@@ -224,6 +253,8 @@ internal class ChatClient(
             val params = mutableListOf<String>()
             if (sessionId != null) params.add("session_id=${queryEncode(sessionId!!)}")
             if (!persona.isNullOrEmpty()) params.add("persona=${queryEncode(persona!!)}")
+            syncLastSeq?.let { params.add("last_seq=$it") }
+            syncEpoch?.takeIf { it.isNotEmpty() }?.let { params.add("epoch=${queryEncode(it)}") }
             if (params.isNotEmpty()) {
                 append(if ("?" in url) "&" else "?")
                 append(params.joinToString("&"))
@@ -389,7 +420,7 @@ internal class ChatClient(
             val jitter = (baseDelay * Random.nextDouble(0.0, 0.5)).toLong()
             delay(baseDelay + jitter)
             reconnectAttempt++
-            publishEvent(ChatEvent.Error("Reconnecting (attempt $reconnectAttempt)..."))
+            publishEvent(ChatEvent.TransportNotice("Reconnecting (attempt $reconnectAttempt)..."))
             openWebSocket()
             return
         }
@@ -418,14 +449,61 @@ internal class ChatClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (handleSnapshotChunk(text)) return
             val event = ChatEvent.parse(text, json) ?: return
-            if (event is ChatEvent.SessionStarted) {
-                sessionId = event.sessionId
+            when (event) {
+                is ChatEvent.SessionStarted -> {
+                    sessionId = event.sessionId
+                    val epoch = event.epoch
+                    if (epoch != null && epoch != syncEpoch) {
+                        syncEpoch = epoch
+                        syncLastSeq = null
+                    }
+                }
+                is ChatEvent.SessionSnapshot -> {
+                    syncEpoch = event.epoch
+                    syncLastSeq = event.seq
+                }
+                is ChatEvent.ResyncRequired -> {
+                    // Ask for a fresh snapshot on reconnect; never reuse stale seq.
+                    clearSyncCursor()
+                    forceReconnect = true
+                }
+                else -> Unit
             }
             publishEvent(event)
             if (event is ChatEvent.ToolCallRequested) {
                 dispatchToolCall(event.id, event.name, event.args)
             }
+        }
+
+        private fun handleSnapshotChunk(text: String): Boolean {
+            val element = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return false
+            val obj = element as? JsonObject ?: return false
+            if (obj["type"]?.jsonPrimitive?.content != "session_snapshot_chunk") return false
+            val snapshotId = obj["snapshot_id"]?.jsonPrimitive?.content ?: return true
+            val index = obj["chunk_index"]?.jsonPrimitive?.intOrNull ?: 0
+            val count = obj["chunk_count"]?.jsonPrimitive?.intOrNull ?: 0
+            if (count <= 0) return true
+            snapshotChunkCounts[snapshotId] = count
+            val chunks = snapshotChunks.getOrPut(snapshotId) { java.util.Collections.synchronizedList(mutableListOf()) }
+            chunks.removeAll { it.first == index }
+            chunks.add(index to (obj["chunk"]?.jsonPrimitive?.content ?: ""))
+            if (chunks.size >= count) {
+                snapshotChunks.remove(snapshotId)
+                snapshotChunkCounts.remove(snapshotId)
+                val sorted = chunks.sortedBy { it.first }
+                val joined = buildString {
+                    sorted.forEach { append(it.second) }
+                }
+                val event = ChatEvent.parse(joined, json) ?: return true
+                if (event is ChatEvent.SessionSnapshot) {
+                    syncEpoch = event.epoch
+                    syncLastSeq = event.seq
+                }
+                publishEvent(event)
+            }
+            return true
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -434,13 +512,15 @@ internal class ChatClient(
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             this@ChatClient.webSocket = null
-            if (!shouldReconnectOnClose(code, intentionalDisconnect)) {
+            val forced = forceReconnect
+            forceReconnect = false
+            if (!forced && !shouldReconnectOnClose(code, intentionalDisconnect)) {
                 _connectionState.value = ConnectionState.DISCONNECTED
                 failPendingConnects(IllegalStateException("WebSocket closed: $code${if (reason.isNotBlank()) " ($reason)" else ""}"))
                 return
             }
             scope.launch {
-                publishEvent(ChatEvent.Error("WebSocket closed: $code${if (reason.isNotBlank()) " ($reason)" else ""}"))
+                publishEvent(ChatEvent.TransportNotice("WebSocket closed: $code${if (reason.isNotBlank()) " ($reason)" else ""}"))
                 handleReconnect()
             }
         }
@@ -455,7 +535,11 @@ internal class ChatClient(
                 failPendingConnects(t)
             }
             scope.launch {
-                publishEvent(ChatEvent.Error(t.message ?: "WebSocket failure"))
+                if (reconnectPolicy is ReconnectPolicy.None) {
+                    publishEvent(ChatEvent.Error(t.message ?: "WebSocket failure"))
+                } else {
+                    publishEvent(ChatEvent.TransportNotice(t.message ?: "WebSocket failure"))
+                }
                 handleReconnect()
             }
         }

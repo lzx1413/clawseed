@@ -8,11 +8,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Streaming events emitted by the ClawSeed gateway chat protocol. */
 sealed class ChatEvent {
+    internal var wireSeq: Long? = null
+    internal var wireTurnId: String? = null
+
     data class AskUserOption(
         val id: String,
         val label: String,
@@ -34,6 +38,7 @@ sealed class ChatEvent {
         val requestId: String,
         val status: String,
         val error: String?,
+        val turnId: String? = null,
     ) : ChatEvent()
     /** Session established or resumed successfully. */
     data class SessionStarted(
@@ -60,7 +65,77 @@ sealed class ChatEvent {
         val mediaVideo: Boolean = false,
         /** Per-kind upload ceilings; null on gateways without media v2. */
         val mediaMaxBytes: MediaMaxBytes? = null,
+        /** Runtime epoch for cursor sync; null on older gateways. */
+        val epoch: String? = null,
     ) : ChatEvent()
+
+    /** Active turn projection carried by a session snapshot. */
+    data class ActiveTurn(
+        val text: String,
+        val thinking: String,
+        val timeline: List<kotlinx.serialization.json.JsonElement>,
+        val pendingQuestion: AskUserRequested?,
+        val metrics: ResponseMetrics?,
+        val imageContextOmittedIds: List<String>,
+        val debugPrompt: DebugPrompt?,
+    )
+
+    /** Full runtime state snapshot used to (re)hydrate a session projection. */
+    data class SessionSnapshot(
+        val sessionId: String,
+        val epoch: String,
+        val seq: Long,
+        val state: String,
+        val turnId: String? = null,
+        val runId: String? = null,
+        val turnStartedAt: String? = null,
+        val historyVersion: Long = 0,
+        val activeTurn: ActiveTurn? = null,
+    ) : ChatEvent()
+
+    /** One fragment of an oversized snapshot; ChatClient reassembles chunks. */
+    data class SessionSnapshotChunk(
+        val sessionId: String,
+        val epoch: String,
+        val seq: Long,
+        val snapshotId: String,
+        val chunkIndex: Int,
+        val chunkCount: Int,
+        val chunk: String,
+    ) : ChatEvent()
+
+    /** Cursor resume response; replay events follow with seq > last applied. */
+    data class SessionResumed(
+        val sessionId: String,
+        val epoch: String,
+        val fromSeq: Long,
+        val toSeq: Long,
+    ) : ChatEvent()
+
+    /** Gateway could not resume this subscriber and closed/expects re-sync. */
+    data class ResyncRequired(
+        val sessionId: String,
+        val epoch: String,
+        val reason: String,
+    ) : ChatEvent()
+
+    /** Non-fatal transport status such as reconnect attempts. */
+    data class TransportNotice(val message: String) : ChatEvent()
+
+    /** Gateway turn lifecycle markers (sequenced, UI state comes from chunks/done). */
+    data class AgentStarted(
+        val provider: String?,
+        val model: String?,
+        val runId: String?,
+    ) : ChatEvent()
+
+    data class AgentEnded(
+        val provider: String? = null,
+        val model: String? = null,
+    ) : ChatEvent()
+
+    /** Unknown sequenced event kept so cursor continuity is preserved. */
+    data class UnknownEvent(val originalType: String) : ChatEvent()
 
     /** WebSocket connection acknowledged by the gateway. */
     data class Connected(val message: String, val version: Int?) : ChatEvent()
@@ -72,7 +147,7 @@ sealed class ChatEvent {
     data class ThinkingChunk(val content: String) : ChatEvent()
 
     /** Indicates buffered text should be flushed as a completed segment. */
-    data object ChunkReset : ChatEvent()
+    class ChunkReset : ChatEvent()
 
     /** Final turn completion event containing the assembled response. */
     data class Done(
@@ -119,7 +194,7 @@ sealed class ChatEvent {
     data class ResultAcknowledged(val id: String) : ChatEvent()
 
     /** Indicates the current generation was aborted. */
-    data object Aborted : ChatEvent()
+    class Aborted : ChatEvent()
 
     /** Session title changed on the gateway. */
     data class TitleUpdated(val title: String) : ChatEvent()
@@ -161,13 +236,13 @@ sealed class ChatEvent {
     ) : ChatEvent()
 
     companion object {
-        internal fun parse(text: String, json: kotlinx.serialization.json.Json): ChatEvent? {
+        fun parse(text: String, json: kotlinx.serialization.json.Json): ChatEvent? {
             val element = runCatching { json.parseToJsonElement(text) }.getOrElse {
                 return ChatEvent.Error("Unparseable frame")
             }
             val obj = element.jsonObject
             val type = obj["type"]?.jsonPrimitive?.content ?: return null
-            return when (type) {
+            val parsed = when (type) {
                 "session_start" -> SessionStarted(
                     modelRoutingSupported = obj["model_routing_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
@@ -189,6 +264,40 @@ sealed class ChatEvent {
                     mediaMaxBytes = obj["media_max_bytes"]?.takeUnless { it is JsonNull }?.let {
                         runCatching { json.decodeFromJsonElement<MediaMaxBytes>(it) }.getOrNull()
                     },
+                    epoch = obj["epoch"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                )
+                "session_snapshot_chunk" -> SessionSnapshotChunk(
+                    sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                    epoch = obj["epoch"]?.jsonPrimitive?.content ?: "",
+                    seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: 0,
+                    snapshotId = obj["snapshot_id"]?.jsonPrimitive?.content ?: "",
+                    chunkIndex = obj["chunk_index"]?.jsonPrimitive?.intOrNull ?: 0,
+                    chunkCount = obj["chunk_count"]?.jsonPrimitive?.intOrNull ?: 0,
+                    chunk = obj["chunk"]?.jsonPrimitive?.content ?: "",
+                )
+                "session_snapshot" -> parseSnapshot(obj, json)
+                "session_resumed" -> SessionResumed(
+                    sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                    epoch = obj["epoch"]?.jsonPrimitive?.content ?: "",
+                    fromSeq = obj["from_seq"]?.jsonPrimitive?.longOrNull ?: 0,
+                    toSeq = obj["to_seq"]?.jsonPrimitive?.longOrNull ?: 0,
+                )
+                "resync_required" -> ResyncRequired(
+                    sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                    epoch = obj["epoch"]?.jsonPrimitive?.content ?: "",
+                    reason = obj["reason"]?.jsonPrimitive?.content ?: "buffer_overflow",
+                )
+                "transport_notice" -> TransportNotice(
+                    obj["message"]?.jsonPrimitive?.content ?: "",
+                )
+                "agent_start" -> AgentStarted(
+                    provider = obj["provider"]?.jsonPrimitive?.contentOrNull,
+                    model = obj["model"]?.jsonPrimitive?.contentOrNull,
+                    runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
+                )
+                "agent_end" -> AgentEnded(
+                    provider = obj["provider"]?.jsonPrimitive?.contentOrNull,
+                    model = obj["model"]?.jsonPrimitive?.contentOrNull,
                 )
                 "connected" -> Connected(
                     message = obj["message"]?.jsonPrimitive?.content ?: "",
@@ -221,25 +330,12 @@ sealed class ChatEvent {
                     name = obj["name"]?.jsonPrimitive?.content ?: "",
                     args = obj["args"]?.jsonObject ?: buildJsonObject {},
                 )
-                "ask_user_request" -> AskUserRequested(
-                    requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
-                    sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
-                    turnId = obj["turn_id"]?.jsonPrimitive?.content ?: "",
-                    toolCallId = obj["tool_call_id"]?.jsonPrimitive?.content ?: "",
-                    kind = obj["kind"]?.jsonPrimitive?.content ?: "",
-                    question = obj["question"]?.jsonPrimitive?.content ?: "",
-                    options = obj["options"]?.jsonArray?.mapNotNull { option ->
-                        val value = option as? JsonObject ?: return@mapNotNull null
-                        val id = value["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                        val label = value["label"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                        AskUserOption(id, label, value["description"]?.jsonPrimitive?.contentOrNull)
-                    }.orEmpty(),
-                    placeholder = obj["placeholder"]?.jsonPrimitive?.contentOrNull,
-                )
-                "ask_user_ack" -> AskUserAcknowledged(
+                "ask_user_request" -> parseAskUserRequest(obj)
+                "ask_user_ack", "ask_user_acknowledged" -> AskUserAcknowledged(
                     requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
                     status = obj["status"]?.jsonPrimitive?.content ?: "rejected",
                     error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    turnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull,
                 )
                 "background_job" -> BackgroundJobCompleted(
                     jobId = obj["job_id"]?.jsonPrimitive?.content ?: "",
@@ -254,9 +350,9 @@ sealed class ChatEvent {
                 "result_acknowledged" -> ResultAcknowledged(
                     id = obj["id"]?.jsonPrimitive?.content ?: "",
                 )
-                "chunk_reset" -> ChunkReset
-                "aborted" -> Aborted
-                "abort_ack" -> Aborted
+                "chunk_reset" -> ChunkReset()
+                "aborted" -> Aborted()
+                "abort_ack" -> Aborted()
                 "title_updated" -> TitleUpdated(obj["title"]?.jsonPrimitive?.content ?: "")
                 "error" -> Error(
                     message = obj["message"]?.jsonPrimitive?.content ?: "Unknown error",
@@ -287,8 +383,88 @@ sealed class ChatEvent {
                     beforeTokens = obj["before_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
                     message = obj["message"]?.jsonPrimitive?.content ?: "unknown error",
                 )
-                else -> null
+                else -> if (obj.containsKey("seq")) UnknownEvent(type) else null
+            } ?: return null
+            parsed.wireSeq = obj["seq"]?.jsonPrimitive?.longOrNull
+            parsed.wireTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+            return parsed
+        }
+
+        private fun parseAskUserRequest(obj: JsonObject, kindKey: String = "kind"): AskUserRequested {
+            return AskUserRequested(
+                requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
+                sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                turnId = obj["turn_id"]?.jsonPrimitive?.content ?: "",
+                toolCallId = obj["tool_call_id"]?.jsonPrimitive?.content ?: "",
+                kind = obj[kindKey]?.jsonPrimitive?.contentOrNull ?: "",
+                question = obj["question"]?.jsonPrimitive?.content ?: "",
+                options = obj["options"]?.jsonArray?.mapNotNull { option ->
+                    val value = option as? JsonObject ?: return@mapNotNull null
+                    val id = value["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val label = value["label"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    AskUserOption(id, label, value["description"]?.jsonPrimitive?.contentOrNull)
+                }.orEmpty(),
+                placeholder = obj["placeholder"]?.jsonPrimitive?.contentOrNull,
+            )
+        }
+
+        private fun parseDebugPrompt(obj: JsonObject): DebugPrompt = DebugPrompt(
+            messages = obj["messages"]?.jsonPrimitive?.content ?: "",
+            estimatedTokens = obj["estimated_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            toolsJson = obj["tools"]?.jsonPrimitive?.contentOrNull,
+            estimatedToolTokens = obj["estimated_tool_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        )
+
+        private fun parseSnapshot(obj: JsonObject, json: kotlinx.serialization.json.Json): SessionSnapshot {
+            val activeObj = obj["active_turn"]?.takeUnless { it is JsonNull } as? JsonObject
+            val activeTurn = activeObj?.let { active ->
+                val pending = (active["pending_question"] as? JsonObject)?.let { question ->
+                    parseAskUserRequest(question, kindKey = "kind").let { parsed ->
+                        if (parsed.kind.isNotBlank()) parsed else parseAskUserRequest(question, kindKey = "type")
+                    }
+                }
+                val notices = active["ui_notices"] as? JsonObject
+                val debugPrompt = (notices?.get("debug_prompt") as? JsonObject)?.let(::parseDebugPrompt)
+                ActiveTurn(
+                    text = active["text"]?.jsonPrimitive?.content ?: "",
+                    thinking = active["thinking"]?.jsonPrimitive?.content ?: "",
+                    timeline = active["timeline"]?.jsonArray ?: kotlinx.serialization.json.JsonArray(emptyList()),
+                    pendingQuestion = pending,
+                    metrics = active["metrics"]?.takeUnless { it is JsonNull }?.let {
+                        runCatching { json.decodeFromJsonElement<ResponseMetrics>(it) }.getOrNull()
+                    },
+                    imageContextOmittedIds = notices?.get("image_context_omitted_ids")?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+                    debugPrompt = debugPrompt,
+                )
             }
+            return SessionSnapshot(
+                sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                epoch = obj["epoch"]?.jsonPrimitive?.content ?: "",
+                seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: 0,
+                state = obj["state"]?.jsonPrimitive?.content ?: "idle",
+                turnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull,
+                runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
+                turnStartedAt = obj["turn_started_at"]?.jsonPrimitive?.contentOrNull,
+                historyVersion = obj["history_version"]?.jsonPrimitive?.longOrNull ?: 0,
+                activeTurn = activeTurn,
+            )
         }
     }
 }
+
+/** Gateway event sequence number; null for legacy frames without `seq`. */
+val ChatEvent.seq: Long?
+    get() = when (this) {
+        is ChatEvent.SessionSnapshot -> seq
+        is ChatEvent.SessionSnapshotChunk -> seq
+        else -> wireSeq
+    }
+
+/** Turn id associated with this event, when present. */
+val ChatEvent.turnId: String?
+    get() = when (this) {
+        is ChatEvent.AskUserRequested -> turnId
+        is ChatEvent.AskUserAcknowledged -> turnId
+        else -> wireTurnId
+    }

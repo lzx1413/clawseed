@@ -39,6 +39,7 @@ import dev.clawseed.demo.datatransfer.WebDavAutoBackupStore
 import dev.clawseed.demo.datatransfer.WebDavSettingsStore
 import dev.clawseed.demo.datatransfer.webDavRemoteBackupPath
 import dev.clawseed.sdk.android.ClawSeedAndroid
+import dev.clawseed.sdk.android.ChatSessionListener
 import dev.clawseed.sdk.embedded.EmbeddedGateway
 import dev.clawseed.sdk.embedded.EmbeddedGatewayConfig
 import dev.clawseed.sdk.embedded.EmbeddingModelDownloader
@@ -141,6 +142,21 @@ class ClawseedService : Service() {
             embeddingModelDownloader.isDefaultModelAvailable()
         }
         ClawSeedAndroid.setGatewayRestarter { restartGatewayForApp() }
+        ClawSeedAndroid.chatSessionStore().listener = object : ChatSessionListener {
+            override fun onTurnCompleted(sessionId: String, turnId: String?, runId: String?, response: String) {
+                if (runId != null) return // scheduled tasks emit their own result notification
+                BackgroundJobNotifier.notifyChatCompleted(this@ClawseedService, sessionId, response, turnId)
+            }
+
+            override fun onTurnFailed(sessionId: String, turnId: String?, runId: String?, error: String) {
+                if (runId != null) return
+                BackgroundJobNotifier.notifyChatFailed(this@ClawseedService, sessionId, error, turnId)
+            }
+
+            override fun onBackgroundJobCompleted(sessionId: String, event: dev.clawseed.sdk.core.model.ChatEvent.BackgroundJobCompleted) {
+                BackgroundJobNotifier.notifyIfBackground(this@ClawseedService, event, sessionId)
+            }
+        }
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.svc_notification_starting)))
     }
@@ -357,6 +373,7 @@ class ClawseedService : Service() {
             try {
                 val activeSession = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
                 session = activeSession
+                ClawSeedAndroid.chatSessionStore().attach(finalSessionId, activeSession)
                 registerServiceTools(activeSession)
                 validateScheduledTarget(activeSession.gateway, run)
                 activeSession.connect(finalSessionId, run.persona?.takeIf { it != "default" })
@@ -382,6 +399,7 @@ class ClawseedService : Service() {
                                 }
                             }
                             is dev.clawseed.sdk.core.model.ChatEvent.Error -> error = event.message
+                            is dev.clawseed.sdk.core.model.ChatEvent.Aborted -> error = "Task aborted"
                             else -> Unit
                         }
                     }
@@ -392,6 +410,16 @@ class ClawseedService : Service() {
                     while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(500)
                     responseBuilder.isNotEmpty() || error != null
                 } ?: false
+                if (!completed) {
+                    // Never abandon a running turn locally: ask the gateway to
+                    // abort, then wait briefly for the terminal acknowledgement.
+                    runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(5_000L) { activeSession.abort() }
+                    }
+                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                        while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(100)
+                    }
+                }
                 responseJob.cancel()
                 activeSession.disconnect()
 
@@ -406,6 +434,9 @@ class ClawseedService : Service() {
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
+                    runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(2_000L) { session?.abort() }
+                    }
                     runCatching {
                         store.finishRun(taskId, run.id, TaskStatus.FAILED, getString(R.string.task_error_interrupted))
                     }
@@ -424,6 +455,11 @@ class ClawseedService : Service() {
             } finally {
                 responseJob?.cancel()
                 withContext(NonCancellable) {
+                    runCatching {
+                        session?.let {
+                            ClawSeedAndroid.chatSessionStore().detach(finalSessionId, it)
+                        }
+                    }
                     runCatching { session?.disconnect() }
                     runCatching {
                         ScheduledTaskManager.onTaskFired(this@ClawseedService, taskId, consumeOnce = plannedAt != null)
@@ -920,6 +956,7 @@ class ClawseedService : Service() {
                     unbindSignal.trySend(Unit)
                 }
             }
+            var nextReconcileAt = 0L
             try {
                 while (true) {
                     val running = gateway.state.value as? GatewayState.Running
@@ -965,6 +1002,12 @@ class ClawseedService : Service() {
                                 ttlMs = ALARM_LEASE_MS,
                                 nowMs = now,
                             )
+                        }
+                        if (generating && now >= nextReconcileAt) {
+                            for (sessionId in sessionManager.generatingSessionIds.value) {
+                                ClawSeedAndroid.chatSessionStore().reconcileNow(sessionId)
+                            }
+                            nextReconcileAt = now + 5_000L
                         }
                         // Long-running tasks/backups renew their lease while in flight.
                         activeTaskLeaseToken?.let { workLeases.renew(it, now) }

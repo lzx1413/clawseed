@@ -9,6 +9,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -93,7 +99,13 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             publishBuffers()
             publishedFirstChunk = true
         }
-        if (publicationJob == null) publicationJob = collectionScope?.launch {
+        val scope = collectionScope
+        if (scope == null) {
+            // Store-driven consumption has no collector scope; publish inline.
+            publishBuffers()
+            return
+        }
+        if (publicationJob == null) publicationJob = scope.launch {
             delay(40)
             publishBuffers()
             publicationJob = null
@@ -128,6 +140,108 @@ class ChatAccumulator(private val session: ClawSeedSession) {
     private var pendingEstimatedToolTokens: Int? = null
     var generationId: Long = 0
         private set
+
+    /** Consumes a single already-ordered event (used by the app-level session store). */
+    fun consume(event: ChatEvent) {
+        handleEvent(event)
+    }
+
+    /**
+     * Replaces the live turn projection with a runtime snapshot.
+     * Completed history lives in persisted history; this resets the accumulator
+     * to only the in-flight turn (or empty when idle).
+     */
+    fun applySnapshot(activeTurn: ChatEvent.ActiveTurn?, running: Boolean) {
+        publicationJob?.cancel()
+        publicationJob = null
+        closeThinkingBlock()
+        textBuffer.setLength(0)
+        thinkingBuffer.setLength(0)
+        _streamingContent.value = ""
+        _thinkingContent.value = ""
+        publishedFirstChunk = false
+        _messages.value = emptyList()
+        _error.value = null
+        currentTurnFlushed = false
+        regenerating = false
+        compactionMessageId = null
+        debugMessageId = null
+        clearPendingDebugEstimates()
+        generationId++
+        if (activeTurn == null) {
+            _isGenerating.value = running
+            return
+        }
+        if (activeTurn.imageContextOmittedIds.isNotEmpty()) {
+            append(AccumulatedMessage.System(
+                id = nextId(),
+                timestamp = System.currentTimeMillis(),
+                content = "部分历史图片已超出本轮图片上下文，仍可查看；如需继续询问这些图片，请重新附图。",
+            ))
+        }
+        activeTurn.debugPrompt?.let { handleEvent(it) }
+        for (element in activeTurn.timeline) {
+            val item = element as? JsonObject ?: continue
+            when (item["kind"]?.jsonPrimitive?.contentOrNull) {
+                "thinking" -> append(AccumulatedMessage.Thinking(
+                    id = nextId(),
+                    timestamp = System.currentTimeMillis(),
+                    content = item["content"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    active = false,
+                ))
+                "tool_call" -> {
+                    val args = item["args"]?.let { args ->
+                        if (args is JsonObject) args.toString() else args.jsonPrimitive.contentOrNull ?: "{}"
+                    } ?: "{}"
+                    append(AccumulatedMessage.ToolCall(
+                        id = nextId(),
+                        timestamp = System.currentTimeMillis(),
+                        callId = item["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        name = item["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        args = args,
+                    ))
+                }
+                "tool_result" -> append(AccumulatedMessage.ToolResult(
+                    id = nextId(),
+                    timestamp = System.currentTimeMillis(),
+                    callId = item["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    name = item["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    output = item["output"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    success = item["success"]?.jsonPrimitive?.booleanOrNull,
+                ))
+            }
+        }
+        if (activeTurn.text.isNotEmpty()) {
+            textBuffer.append(activeTurn.text)
+            _streamingContent.value = activeTurn.text
+            publishedFirstChunk = true
+        }
+        if (activeTurn.thinking.isNotEmpty()) {
+            _thinkingContent.value = activeTurn.thinking
+        }
+        _isGenerating.value = running
+    }
+
+    /** Clears the live turn projection after persisted history takes over. */
+    fun clearLiveProjection(keepError: Boolean = true) {
+        publicationJob?.cancel()
+        publicationJob = null
+        closeThinkingBlock()
+        textBuffer.setLength(0)
+        thinkingBuffer.setLength(0)
+        _streamingContent.value = ""
+        _thinkingContent.value = ""
+        publishedFirstChunk = false
+        _messages.value = emptyList()
+        _isGenerating.value = false
+        if (!keepError) _error.value = null
+        currentTurnFlushed = false
+        regenerating = false
+        compactionMessageId = null
+        debugMessageId = null
+        clearPendingDebugEstimates()
+        generationId++
+    }
 
     /** Starts collecting [session] events inside [scope]. */
     fun startIn(scope: CoroutineScope) {
@@ -414,7 +528,15 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             is ChatEvent.BackgroundJobCompleted,
             is ChatEvent.AskUserRequested,
             is ChatEvent.AskUserAcknowledged,
-            is ChatEvent.ToolCallRequested -> {}
+            is ChatEvent.ToolCallRequested,
+            is ChatEvent.SessionSnapshot,
+            is ChatEvent.SessionSnapshotChunk,
+            is ChatEvent.SessionResumed,
+            is ChatEvent.ResyncRequired,
+            is ChatEvent.TransportNotice,
+            is ChatEvent.AgentStarted,
+            is ChatEvent.AgentEnded,
+            is ChatEvent.UnknownEvent -> {}
         }
     }
 

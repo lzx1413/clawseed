@@ -17,6 +17,7 @@ import dev.clawseed.sdk.android.cetp.ExternalToolBridge
 object ClawSeedAndroid {
     @Volatile private var _context: Context? = null
     @Volatile private var _config: ClawSeedConfig? = null
+    @Volatile private var _chatSessionStore: ChatSessionStore? = null
     @Volatile private var _sessionManager: SessionManager? = null
     @Volatile private var _gatewayClient: GatewayClient? = null
     @Volatile private var _externalToolBridge: ExternalToolBridge? = null
@@ -40,22 +41,38 @@ object ClawSeedAndroid {
             _externalToolBridge = ExternalToolBridge(context.applicationContext).also {
                 it.startWatching()
             }
-            // Create the process-wide SessionManager eagerly under the same lock
-            // so Service and UI can never race into two separate instances.
+            // Create the process-wide store and SessionManager eagerly under the
+            // same lock so Service and UI never race into separate instances.
+            val store = _chatSessionStore ?: ChatSessionStore().also { _chatSessionStore = it }
             if (_sessionManager == null) {
-                _sessionManager = SessionManager(config)
+                _sessionManager = SessionManager(config, chatStoreProvider = { store })
             }
             _initialized = true
             initLock.notifyAll()
         }
     }
 
+    /** Returns the singleton app-level chat session projection store. */
+    fun chatSessionStore(): ChatSessionStore {
+        _chatSessionStore?.let { return it }
+        synchronized(initLock) {
+            return _chatSessionStore ?: ChatSessionStore().also { _chatSessionStore = it }
+        }
+    }
+
+    /** Store accessor that does not allocate before SDK initialization. */
+    fun chatSessionStoreOrNull(): ChatSessionStore? = _chatSessionStore
+
     /** Returns the singleton [SessionManager] for the current process. */
     fun sessionManager(): SessionManager {
         _sessionManager?.let { return it }
         val config = _config ?: error("ClawSeedAndroid not initialized. Call init() first.")
         synchronized(initLock) {
-            return _sessionManager ?: SessionManager(config).also { _sessionManager = it }
+            if (_sessionManager == null) {
+                val store = _chatSessionStore ?: ChatSessionStore().also { _chatSessionStore = it }
+                _sessionManager = SessionManager(config, chatStoreProvider = { store })
+            }
+            return _sessionManager!!
         }
     }
 

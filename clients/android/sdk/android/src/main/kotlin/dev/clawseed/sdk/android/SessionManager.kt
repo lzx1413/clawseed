@@ -48,17 +48,21 @@ class SessionManager internal constructor(
     private val externalToolAttacher: (ToolRegistry) -> Unit = { registry ->
         runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(registry) }
     },
+    private val chatStoreProvider: () -> ChatSessionStore? = {
+        runCatching { ClawSeedAndroid.chatSessionStoreOrNull() }.getOrNull()
+    },
 ) {
     private val poolMutex = Mutex()
     private val accessCounter = AtomicLong()
-    private val generatingSessions = ConcurrentHashMap.newKeySet<String>()
-    private val generationObservers = ConcurrentHashMap<String, Job>()
-    private val _generatingSessionCount = MutableStateFlow(0)
-    /** Number of pooled sessions with an active Agent turn. */
-    val generatingSessionCount: StateFlow<Int> = _generatingSessionCount.asStateFlow()
-    private val _generatingSessionIds = MutableStateFlow<Set<String>>(emptySet())
-    /** IDs of pooled sessions with an active Agent turn. */
-    val generatingSessionIds: StateFlow<Set<String>> = _generatingSessionIds.asStateFlow()
+    private val fallbackGeneratingSessions = ConcurrentHashMap.newKeySet<String>()
+    private val _fallbackGeneratingCount = MutableStateFlow(0)
+    private val _fallbackGeneratingIds = MutableStateFlow<Set<String>>(emptySet())
+    /** Number of sessions with an active Agent turn (derived from the app-level store). */
+    val generatingSessionCount: StateFlow<Int>
+        get() = chatStoreProvider()?.generatingSessionCount ?: _fallbackGeneratingCount
+    /** IDs of sessions with an active Agent turn (derived from the app-level store). */
+    val generatingSessionIds: StateFlow<Set<String>>
+        get() = chatStoreProvider()?.generatingSessionIds ?: _fallbackGeneratingIds
     private val _pooledSessions = MutableStateFlow<Map<String, ClawSeedSession>>(emptyMap())
     /** Snapshot used by UI caches to release state when a session leaves the pool. */
     val pooledSessions = _pooledSessions.asStateFlow()
@@ -99,41 +103,22 @@ class SessionManager internal constructor(
         _activeSession.value = sessions[sessionId]
     }
 
-    /** Generating sessions can temporarily exceed the idle-cache limit. */
+    /**
+     * Generation state is owned by [ChatSessionStore]; this compatibility hook
+     * only maintains a fallback set when no store is wired (unit tests/embedded).
+     */
     fun setSessionGenerating(sessionId: String, generating: Boolean) {
+        if (chatStoreProvider() != null) return
         if (generating) {
-            // A late accumulator callback must not resurrect a session that was already
-            // removed from the pool and released by the manager.
             if (!sessions.containsKey(sessionId)) return
-            if (generatingSessions.add(sessionId)) {
-                _generatingSessionIds.value = generatingSessions.toSet()
+            if (fallbackGeneratingSessions.add(sessionId)) {
+                _fallbackGeneratingIds.value = fallbackGeneratingSessions.toSet()
             }
-        } else if (generatingSessions.remove(sessionId)) {
-            _generatingSessionIds.value = generatingSessions.toSet()
+        } else if (fallbackGeneratingSessions.remove(sessionId)) {
+            _fallbackGeneratingIds.value = fallbackGeneratingSessions.toSet()
             scope.launch { poolMutex.withLock { evictIfNeeded() } }
         }
-        _generatingSessionCount.update { generatingSessions.size }
-    }
-
-    private fun observeGenerationEvents(sessionId: String, session: ClawSeedSession) {
-        if (generationObservers.containsKey(sessionId)) return
-        val observer = scope.launch {
-            session.events.collect { event ->
-                when (event) {
-                    is ChatEvent.TextChunk,
-                    is ChatEvent.ThinkingChunk,
-                    is ChatEvent.ToolCallStarted,
-                    is ChatEvent.ToolCallRequested,
-                    is ChatEvent.ContextCompactionStarted,
-                    is ChatEvent.ContextCompactionProgress -> setSessionGenerating(sessionId, true)
-                    is ChatEvent.Done,
-                    is ChatEvent.Error,
-                    is ChatEvent.Aborted -> setSessionGenerating(sessionId, false)
-                    else -> Unit
-                }
-            }
-        }
-        generationObservers[sessionId] = observer
+        _fallbackGeneratingCount.value = fallbackGeneratingSessions.size
     }
 
     /**
@@ -168,14 +153,14 @@ class SessionManager internal constructor(
             if (existing != null) {
                 val state = existing.connectionState.value
                 if (state == ConnectionState.CONNECTED) {
-                    observeGenerationEvents(sessionId, existing)
+                    chatStoreProvider()?.attach(sessionId, existing)
                     activate(sessionId)
                     attachExternalTools(existing)
                     return existing
                 }
                 if (state == ConnectionState.DISCONNECTED) {
                     existing.connect(sessionId, persona)
-                    observeGenerationEvents(sessionId, existing)
+                    chatStoreProvider()?.attach(sessionId, existing)
                     activate(sessionId)
                     attachExternalTools(existing)
                     return existing
@@ -188,7 +173,7 @@ class SessionManager internal constructor(
                     }
                 }
                 if (existing.connectionState.value == ConnectionState.CONNECTED) {
-                    observeGenerationEvents(sessionId, existing)
+                    chatStoreProvider()?.attach(sessionId, existing)
                     activate(sessionId)
                     attachExternalTools(existing)
                     return existing
@@ -206,7 +191,7 @@ class SessionManager internal constructor(
             val realSessionId = waitForSessionId(session, sessionId)
                 ?: error("Session did not receive an ID")
             sessions[realSessionId] = session
-            observeGenerationEvents(realSessionId, session)
+            chatStoreProvider()?.attach(realSessionId, session)
             activate(realSessionId)
             _pooledSessions.value = sessions.toMap()
             attachExternalTools(session)
@@ -239,12 +224,12 @@ class SessionManager internal constructor(
 
     private suspend fun disconnectLocked(sessionId: String) {
         val session = sessions.remove(sessionId) ?: return
-        generationObservers.remove(sessionId)?.cancel()
+        chatStoreProvider()?.detach(sessionId, session)
         lastAccessTime.remove(sessionId)
-        if (generatingSessions.remove(sessionId)) {
-            _generatingSessionIds.value = generatingSessions.toSet()
+        if (fallbackGeneratingSessions.remove(sessionId)) {
+            _fallbackGeneratingIds.value = fallbackGeneratingSessions.toSet()
         }
-        _generatingSessionCount.update { generatingSessions.size }
+        _fallbackGeneratingCount.value = fallbackGeneratingSessions.size
         _pooledSessions.value = sessions.toMap()
         if (_activeSessionId.value == sessionId) {
             _activeSessionId.value = null
@@ -321,7 +306,6 @@ class SessionManager internal constructor(
     /** Test-only: add a session to the pool directly. */
     internal fun addSessionToPoolForTest(sessionId: String, session: ClawSeedSession) {
         sessions[sessionId] = session
-        observeGenerationEvents(sessionId, session)
         _pooledSessions.value = sessions.toMap()
         touch(sessionId)
     }
@@ -335,7 +319,7 @@ class SessionManager internal constructor(
     private suspend fun evictIfNeeded() {
         while (sessions.size > maxPoolSize) {
             val oldestIdle = lastAccessTime.entries
-                .filter { it.key != _activeSessionId.value && it.key !in generatingSessions }
+                .filter { it.key != _activeSessionId.value && it.key !in generatingSessionIds.value }
                 .minByOrNull { it.value } ?: break
             disconnectLocked(oldestIdle.key)
         }

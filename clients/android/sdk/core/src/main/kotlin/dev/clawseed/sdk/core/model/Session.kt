@@ -80,6 +80,28 @@ data class SessionMessage(
     val success: Boolean? = null,
     /** Media v2 references carried by a user message; bytes are fetched by id. */
     val media: List<MediaRef> = emptyList(),
+    /** Stable persisted row id, when provided by the gateway. */
+    val id: String? = null,
+    /** Turn that produced this message, when known. */
+    @SerialName("turn_id") val turnId: String? = null,
+    /** Delivery status: `complete`, `streaming` or `interrupted`. */
+    val status: String = "complete",
+)
+
+/** Persisted history plus the gateway's committed-history watermark. */
+data class SessionHistory(
+    val messages: List<SessionMessage>,
+    @SerialName("history_version") val historyVersion: Long = 0,
+)
+
+/** Runtime-authoritative session state exposed by REST `/state`. */
+data class SessionRuntimeState(
+    val sessionId: String,
+    val state: String,
+    val epoch: String? = null,
+    val seq: Long? = null,
+    @SerialName("turn_id") val turnId: String? = null,
+    @SerialName("history_version") val historyVersion: Long = 0,
 )
 
 internal fun parseIsoToEpochMillis(iso: String): Long {

@@ -43,6 +43,10 @@ internal class DefaultClawSeedSession(
     override val sessionInfo: StateFlow<SessionInfo?> = _sessionInfo.asStateFlow()
     private val _pendingQuestion = MutableStateFlow<ChatEvent.AskUserRequested?>(null)
     override val pendingQuestion: StateFlow<ChatEvent.AskUserRequested?> = _pendingQuestion.asStateFlow()
+    private val _snapshot = MutableStateFlow<ChatEvent.SessionSnapshot?>(null)
+    override val snapshot: StateFlow<ChatEvent.SessionSnapshot?> = _snapshot.asStateFlow()
+    private val _syncState = MutableStateFlow(ChatSyncState())
+    override val syncState: StateFlow<ChatSyncState> = _syncState.asStateFlow()
 
     override val connectionState: StateFlow<ConnectionState> = chatClient.connectionState
     override val events: SharedFlow<ChatEvent> = chatClient.events
@@ -72,12 +76,53 @@ internal class DefaultClawSeedSession(
                     )
                 }
                 when (event) {
+                    is ChatEvent.SessionStarted -> {
+                        val epoch = event.epoch ?: _syncState.value.epoch
+                        val sameEpoch = epoch == _syncState.value.epoch
+                        _syncState.value = _syncState.value.copy(
+                            epoch = epoch,
+                            lastSeq = if (sameEpoch) _syncState.value.lastSeq else null,
+                            synced = false,
+                            error = null,
+                        )
+                    }
+                    is ChatEvent.SessionSnapshot -> {
+                        _snapshot.value = event
+                        _pendingQuestion.value = event.activeTurn?.pendingQuestion
+                        chatClient.updateSyncCursor(event.epoch, event.seq)
+                        _syncState.value = ChatSyncState(
+                            synced = true,
+                            epoch = event.epoch,
+                            lastSeq = event.seq,
+                            needsResync = false,
+                        )
+                    }
+                    is ChatEvent.SessionResumed -> {
+                        _syncState.value = _syncState.value.copy(
+                            synced = true,
+                            epoch = event.epoch,
+                            needsResync = false,
+                            error = null,
+                        )
+                    }
+                    is ChatEvent.ResyncRequired -> {
+                        _syncState.value = _syncState.value.copy(
+                            synced = false,
+                            needsResync = true,
+                            error = event.reason,
+                        )
+                    }
+                    is ChatEvent.TransportNotice -> {
+                        _syncState.value = _syncState.value.copy(error = event.message)
+                    }
                     is ChatEvent.AskUserRequested -> _pendingQuestion.value = event
                     is ChatEvent.AskUserAcknowledged -> if (
                         event.requestId == _pendingQuestion.value?.requestId &&
                         event.status in setOf("accepted", "not_pending")
                     ) _pendingQuestion.value = null
-                    ChatEvent.Aborted -> _pendingQuestion.value = null
+                    is ChatEvent.Aborted, is ChatEvent.Done, is ChatEvent.Error -> {
+                        _pendingQuestion.value = null
+                    }
                     else -> Unit
                 }
             }
@@ -128,6 +173,23 @@ internal class DefaultClawSeedSession(
         answer: kotlinx.serialization.json.JsonElement?,
     ) {
         chatClient.sendAskUserResponse(request, status, answer)
+    }
+
+    override fun updateSyncCursor(epoch: String?, lastSeq: Long?) {
+        chatClient.updateSyncCursor(epoch, lastSeq)
+        _syncState.value = _syncState.value.copy(
+            epoch = epoch ?: _syncState.value.epoch,
+            lastSeq = lastSeq,
+        )
+    }
+
+    override fun clearSyncCursor() {
+        chatClient.clearSyncCursor()
+        _syncState.value = _syncState.value.copy(synced = false, lastSeq = null, needsResync = true)
+    }
+
+    override fun requestSync() {
+        chatClient.requestSync()
     }
 
     override fun close() {

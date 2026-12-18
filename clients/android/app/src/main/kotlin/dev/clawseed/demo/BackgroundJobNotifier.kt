@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 object BackgroundJobNotifier {
     private val deliveredJobs = ConcurrentHashMap.newKeySet<String>()
     private val deliveredChatEvents = ConcurrentHashMap.newKeySet<String>()
+    private val deliveredTurns = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var appInForeground = false
@@ -78,12 +79,12 @@ object BackgroundJobNotifier {
         notificationManager.notify(event.jobId.hashCode(), notification)
     }
 
-    fun notifyChatCompleted(context: Context, sessionId: String?, response: String) {
-        notifyChatResult(context, sessionId, succeeded = true, detail = response)
+    fun notifyChatCompleted(context: Context, sessionId: String?, response: String, turnId: String? = null) {
+        notifyChatResult(context, sessionId, succeeded = true, detail = response, turnId = turnId)
     }
 
-    fun notifyChatFailed(context: Context, sessionId: String?, error: String) {
-        notifyChatResult(context, sessionId, succeeded = false, detail = error)
+    fun notifyChatFailed(context: Context, sessionId: String?, error: String, turnId: String? = null) {
+        notifyChatResult(context, sessionId, succeeded = false, detail = error, turnId = turnId)
     }
 
     private fun notifyChatResult(
@@ -91,11 +92,14 @@ object BackgroundJobNotifier {
         sessionId: String?,
         succeeded: Boolean,
         detail: String,
+        turnId: String? = null,
     ) {
         if (appInForeground || sessionId.isNullOrBlank()) return
         val cleanDetail = detail.replace(Regex("\\s+"), " ").trim()
         val eventKey = "$sessionId:$succeeded:$cleanDetail"
-        if (!deliveredChatEvents.add(eventKey)) return
+        if (turnId != null) {
+            if (!deliveredTurns.add("$sessionId:$turnId")) return
+        } else if (!deliveredChatEvents.add(eventKey)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED

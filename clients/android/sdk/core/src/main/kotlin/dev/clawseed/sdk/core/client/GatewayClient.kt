@@ -8,6 +8,8 @@ import dev.clawseed.sdk.core.model.PersonaInfo
 import dev.clawseed.sdk.core.model.PersonaUpsert
 import dev.clawseed.sdk.core.model.ProviderInfo
 import dev.clawseed.sdk.core.model.SessionMessage
+import dev.clawseed.sdk.core.model.SessionHistory
+import dev.clawseed.sdk.core.model.SessionRuntimeState
 import dev.clawseed.sdk.core.model.SessionSummary
 import dev.clawseed.sdk.core.model.SkillDetail
 import dev.clawseed.sdk.core.model.SkillInfo
@@ -54,9 +56,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
@@ -336,13 +341,53 @@ class GatewayClient(
     }
 
     /** Loads stored message history for one session. */
-    suspend fun sessionMessages(sessionId: String): Result<List<SessionMessage>> = withContext(Dispatchers.IO) {
+    suspend fun sessionMessages(sessionId: String): Result<List<SessionMessage>> =
+        sessionHistory(sessionId).map { it.messages }
+
+    /** Loads persisted history together with its `history_version` watermark. */
+    suspend fun sessionHistory(sessionId: String): Result<SessionHistory> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url("$baseUrl/api/sessions/$sessionId/messages").addAuth().build()
             val body = execute(req).getOrThrow()
             val element = json.parseToJsonElement(body).jsonObject
-            val arr = element["messages"]?.jsonArray ?: return@runCatching emptyList()
-            arr.map { json.decodeFromJsonElement(SessionMessage.serializer(), it) }
+            val arr = element["messages"]?.jsonArray
+            val messages = arr?.map {
+                val obj = it.jsonObject
+                val normalized = buildJsonObject {
+                    obj.forEach { (key, value) ->
+                        // Gateway emits numeric row ids; normalize to the SDK's string id.
+                        if (key == "id" && value !is JsonNull) {
+                            put(key, JsonPrimitive(value.jsonPrimitive.content))
+                        } else {
+                            put(key, value)
+                        }
+                    }
+                }
+                val message = json.decodeFromJsonElement(SessionMessage.serializer(), normalized)
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull
+                if (message.id == null && id != null) message.copy(id = id) else message
+            } ?: emptyList()
+            SessionHistory(
+                messages = messages,
+                historyVersion = element["history_version"]?.jsonPrimitive?.longOrNull ?: 0,
+            )
+        }
+    }
+
+    /** Runtime-authoritative session state, including epoch/seq/history_version. */
+    suspend fun sessionState(sessionId: String): Result<SessionRuntimeState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$baseUrl/api/sessions/$sessionId/state").addAuth().build()
+            val body = execute(req).getOrThrow()
+            val element = json.parseToJsonElement(body).jsonObject
+            SessionRuntimeState(
+                sessionId = element["session_id"]?.jsonPrimitive?.contentOrNull ?: sessionId,
+                state = element["state"]?.jsonPrimitive?.contentOrNull ?: "idle",
+                epoch = element["epoch"]?.jsonPrimitive?.contentOrNull,
+                seq = element["seq"]?.jsonPrimitive?.longOrNull,
+                turnId = element["turn_id"]?.jsonPrimitive?.contentOrNull,
+                historyVersion = element["history_version"]?.jsonPrimitive?.longOrNull ?: 0,
+            )
         }
     }
 

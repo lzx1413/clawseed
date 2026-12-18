@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
@@ -21,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
 
 class ChatClientTest {
@@ -154,4 +157,97 @@ class ChatClientTest {
             server.shutdown()
         }
     }
+    @Test
+    fun reconnectCarriesCursorQueryAndSnapshotChunksReassemble() = runBlocking {
+        val server = MockWebServer()
+        val chunks = listOf(
+            """{"type":"session_snapshot","session_id":"s1","epoch":"ep1","seq":3,"state":"idle","history_version":2,"active_turn":null}""",
+        )
+        val splitAt = chunks[0].length / 2
+        val first = chunks[0].substring(0, splitAt)
+        val second = chunks[0].substring(splitAt)
+        fun chunkFrame(index: Int, piece: String) = """{"type":"session_snapshot_chunk","session_id":"s1","epoch":"ep1","seq":3,"snapshot_id":"snap-1","chunk_index":$index,"chunk_count":2,"chunk":${kotlinx.serialization.json.JsonPrimitive(piece)}}"""
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(chunkFrame(0, first))
+                    webSocket.send(chunkFrame(1, second))
+                }
+            }),
+        )
+        server.start()
+        val client = ChatClient(
+            url = server.url("/ws/chat").toString().replaceFirst("http://", "ws://"),
+            authTokenProvider = { null },
+            toolRegistry = ToolRegistry(),
+            reconnectPolicy = ReconnectPolicy.None,
+        )
+        try {
+            val snapshot = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000) {
+                    client.events.filterIsInstance<ChatEvent.SessionSnapshot>().first()
+                }
+            }
+            client.connect("s1")
+            val received = snapshot.await()
+            assertEquals("ep1", received.epoch)
+            assertEquals(3L, received.seq)
+            assertEquals("idle", received.state)
+            assertEquals(2L, received.historyVersion)
+            val request = server.takeRequest(1, TimeUnit.SECONDS)
+            assertEquals("s1", request?.requestUrl?.queryParameter("session_id"))
+            assertEquals(null, request?.requestUrl?.queryParameter("last_seq"))
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun reconnectUsesUpdatedCursorInQueryParams() = runBlocking {
+        val server = MockWebServer()
+        repeat(2) { index ->
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (index == 0) {
+                            webSocket.close(1001, "restart")
+                        } else {
+                            webSocket.send("""{"type":"session_start","session_id":"s1","epoch":"ep1"}""")
+                        }
+                    }
+                }),
+            )
+        }
+        server.start()
+        val client = ChatClient(
+            url = server.url("/ws/chat").toString().replaceFirst("http://", "ws://"),
+            authTokenProvider = { null },
+            toolRegistry = ToolRegistry(),
+            reconnectPolicy = ReconnectPolicy.ExponentialBackoff(
+                initialDelayMs = 200,
+                maxDelayMs = 250,
+                maxAttempts = 3,
+            ),
+        )
+        try {
+            client.connect("s1")
+            withTimeout(5_000) {
+                while (server.requestCount < 1) delay(10)
+            }
+            client.updateSyncCursor("ep1", 42L)
+            withTimeout(5_000) {
+                while (server.requestCount < 2) delay(10)
+            }
+            val first = server.takeRequest(1, TimeUnit.SECONDS)
+            val second = server.takeRequest(1, TimeUnit.SECONDS)
+            assertEquals(null, first?.requestUrl?.queryParameter("last_seq"))
+            assertEquals("42", second?.requestUrl?.queryParameter("last_seq"))
+            assertEquals("ep1", second?.requestUrl?.queryParameter("epoch"))
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
 }

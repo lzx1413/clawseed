@@ -13,7 +13,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.clawseed.demo.R
-import dev.clawseed.demo.BackgroundJobNotifier
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.data.FileChange
 import dev.clawseed.demo.data.LocalStore
@@ -32,6 +31,7 @@ import dev.clawseed.demo.scheduled.TaskRepeat
 import dev.clawseed.demo.scheduled.AlarmSchedule
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.android.ChatAccumulator
+import dev.clawseed.sdk.android.ChatSessionStore
 import dev.clawseed.sdk.core.ClawSeedSession
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.ChatEvent
@@ -152,15 +152,29 @@ internal data class SessionSlot(
     var pendingQuestion: ChatEvent.AskUserRequested? = null,
     var questionSubmitting: Boolean = false,
     val onGenerationStateChanged: (Boolean) -> Unit = {},
+    val storeHandle: ChatSessionStore.SessionHandle? = null,
 ) {
     fun close() {
         lifetimeJob?.cancel()
-        accumulator.stop()
+        // The app-level store owns event collection when attached; only legacy
+        // standalone slots stop their accumulator here.
+        if (storeHandle == null) accumulator.stop()
     }
 
     fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
     fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(), runId: String? = null): Boolean {
+        val handle = storeHandle
+        if (handle != null) {
+            return handle.sendMessage(
+                session = session,
+                content = content,
+                debug = debug,
+                media = media,
+                runId = runId,
+                expectedSessionId = expectedSessionId,
+            )
+        }
         if ((content.isBlank() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
         if (expectedSessionId != null && session.sessionInfo.value?.sessionId != expectedSessionId) return false
         accumulator.addUserMessage(content, media)
@@ -183,6 +197,11 @@ internal data class SessionSlot(
     }
 
     fun regenerate(debug: Boolean = false) {
+        val handle = storeHandle
+        if (handle != null) {
+            handle.regenerate(session, debug)
+            return
+        }
         if (accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return
         prepareRegenerate()
         // Register generation before writing to the socket for the same reason
@@ -1018,6 +1037,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private var abortingAccumulator: ChatAccumulator? = null
     private var accumulatorObservationJob: Job? = null
     private var sessionObservationJob: Job? = null
+    private var storeObservationJob: Job? = null
     private var authEventJob: Job? = null
     private var activeProviderRequestId: String? = null
     private val queuedAuthPrompts = ArrayDeque<AuthPrompt>()
@@ -1091,8 +1111,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         queuedAuthPrompts.mapNotNull { it.requestId }.forEach {
             ClawSeedAndroid.externalToolBridge().cancelPendingAction(it)
         }
-        sessionSlots.values.forEach { it.close() }
-        sessionSlots.clear()
+        // Chat projection and event collection live in the app-level store;
+        // Activity/ViewModel destruction only detaches UI observation.
         tts.shutdown()
         super.onCleared()
     }
@@ -1291,6 +1311,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         // collected in the background so the response is preserved.
         accumulatorObservationJob?.cancel()
         sessionObservationJob?.cancel()
+        storeObservationJob?.cancel()
         connectJob?.cancel()
         currentSlot = null
         migrateNewDraft = sessionId == null
@@ -1342,13 +1363,26 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
      * while the user was viewing a different session.
      */
     private fun reuseExistingSlot(sessionId: String) {
-        val slot = sessionSlots[sessionId]!!
+        val slot = sessionSlots[sessionId] ?: return
         currentSession = slot.session
         currentSlot = slot
         currentSessionId = sessionId
         accumulator = slot.accumulator
+        slot.storeHandle?.let { handle ->
+            slot.pendingQuestion = handle.pendingQuestion.value
+            slot.questionSubmitting = handle.questionSubmitting.value
+            viewModelScope.launch {
+                val entries = withContext(Dispatchers.Default) {
+                    mapHistoryMessages(slot.session, handle.sessionId, handle.history.value)
+                }
+                slot.history = entries
+                if (currentSlot === slot) {
+                    _uiState.value = _uiState.value.copy(messages = slot.messages())
+                }
+            }
+        }
 
-        // Populate UI from the existing accumulator's current state
+        // Populate UI from the live store projection / accumulator state
         val existingMessages = slot.messages()
 
         val isStreaming = slot.accumulator.streamingContent.value.isNotEmpty()
@@ -1383,6 +1417,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         // Resume observation
         observeAccumulator(slot)
         observeConnectionState(slot.session)
+        observeStoreHandle(slot)
         observeAuthEvents()
     }
 
@@ -1416,109 +1451,41 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     registeredSession = session
                 }
 
-                val history = if (sessionId != null) loadHistory(session, sessionId) else emptyList()
+                val handle = sid?.let { ClawSeedAndroid.chatSessionStore().attach(it, session) }
+                val history = if (handle != null) {
+                    withContext(Dispatchers.Default) {
+                        mapHistoryMessages(session, handle.sessionId, handle.history.value)
+                    }
+                } else {
+                    emptyList()
+                }
 
-                // Cancel old observation jobs (don't reset old accumulator)
                 accumulatorObservationJob?.cancel()
                 sessionObservationJob?.cancel()
+                storeObservationJob?.cancel()
 
-                // Set up new accumulator
-                val acc = ChatAccumulator(session)
-                acc.startIn(viewModelScope)
+                val acc = handle?.accumulator ?: ChatAccumulator(session).also { it.startIn(viewModelScope) }
                 accumulator = acc
                 val slot = SessionSlot(
                     session = session,
                     accumulator = acc,
                     history = history,
-                    pendingQuestion = session.pendingQuestion.value,
-                    onGenerationStateChanged = sid?.let { generationSessionId ->
-                        { generating ->
-                            sessionManager().setSessionGenerating(generationSessionId, generating)
-                        }
-                    } ?: {},
+                    pendingQuestion = handle?.pendingQuestion?.value ?: session.pendingQuestion.value,
+                    questionSubmitting = handle?.questionSubmitting?.value ?: false,
+                    storeHandle = handle,
                 )
                 currentSlot = slot
+                currentSession = session
+                currentSessionId = sid
 
-                // Save to pool immediately so it survives future switches
                 if (sid != null) {
                     sessionSlots.put(sid, slot)?.close()
-                    slot.lifetimeJob = viewModelScope.launch {
-                        launch {
-                            acc.isGenerating.collect { sessionManager().setSessionGenerating(sid, it) }
-                        }
-                        launch {
-                            session.connectionState.collect { state ->
-                                if (state == ConnectionState.DISCONNECTED && acc.isGenerating.value) {
-                                    acc.failTurn(getApplication<Application>().getString(R.string.chat_connection_interrupted))
-                                }
-                            }
-                        }
-                        launch {
-                            session.pendingQuestion.collect { question ->
-                                slot.pendingQuestion = question
-                                if (currentSlot === slot) _uiState.value = _uiState.value.copy(
-                                    pendingQuestion = question,
-                                    questionSubmitting = if (question == null) false else slot.questionSubmitting,
-                                )
-                            }
-                        }
-                        launch {
-                            session.events.collect { event ->
-                                when (event) {
-                                    is ChatEvent.Done -> BackgroundJobNotifier.notifyChatCompleted(
-                                        getApplication<Application>(), sid, event.fullResponse,
-                                    )
-                                    is ChatEvent.Error -> BackgroundJobNotifier.notifyChatFailed(
-                                        getApplication<Application>(), sid, event.message,
-                                    )
-                                    is ChatEvent.BackgroundJobCompleted -> BackgroundJobNotifier.notifyIfBackground(
-                                        getApplication<Application>(), event, sid,
-                                    )
-                                    is ChatEvent.AskUserRequested -> {
-                                        slot.pendingQuestion = event
-                                        slot.questionSubmitting = false
-                                        if (currentSlot === slot) _uiState.value = _uiState.value.copy(
-                                            pendingQuestion = event,
-                                            questionSubmitting = false,
-                                        )
-                                    }
-                                    is ChatEvent.AskUserAcknowledged -> {
-                                        if (slot.pendingQuestion?.requestId == event.requestId) {
-                                            if (event.status == "accepted" || event.status == "not_pending") {
-                                                slot.pendingQuestion = null
-                                                slot.questionSubmitting = false
-                                                if (currentSlot === slot) _uiState.value = _uiState.value.copy(
-                                                    pendingQuestion = null,
-                                                    questionSubmitting = false,
-                                                )
-                                            } else {
-                                                slot.questionSubmitting = false
-                                                if (currentSlot === slot) _uiState.value = _uiState.value.copy(
-                                                    questionSubmitting = false,
-                                                    error = event.error ?: "回答未被接受",
-                                                )
-                                            }
-                                        }
-                                    }
-                                    ChatEvent.Aborted -> {
-                                        slot.pendingQuestion = null
-                                        slot.questionSubmitting = false
-                                        if (currentSlot === slot) _uiState.value = _uiState.value.copy(
-                                            pendingQuestion = null,
-                                            questionSubmitting = false,
-                                        )
-                                    }
-                                    else -> Unit
-                                }
-                            }
-                        }
-                    }
+                    reuseExistingSlot(sid)
+                } else {
+                    observeAccumulator(slot)
+                    observeConnectionState(session)
+                    observeAuthEvents()
                 }
-
-                // Observe accumulator state
-                observeAccumulator(slot)
-                observeConnectionState(session)
-                observeAuthEvents()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -1667,6 +1634,11 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         val slot = currentSlot ?: return
         val request = slot.pendingQuestion ?: return
         if (slot.questionSubmitting) return
+        val handle = slot.storeHandle
+        if (handle != null) {
+            handle.answerQuestion(status, answer)
+            return
+        }
         slot.questionSubmitting = true
         _uiState.value = _uiState.value.copy(questionSubmitting = true)
         runCatching { slot.session.answerQuestion(request, status, answer) }
@@ -1679,14 +1651,54 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             }
     }
 
-    private suspend fun loadHistory(session: ClawSeedSession, sessionId: String): List<ChatEntry> {
-        return withContext(Dispatchers.Default) {
-            session.gateway.sessionMessages(sessionId).map { msgs ->
-                fileStore.load()
-                fileStore.reconcile(ChatImageDrafts.key(session.gateway, sessionId), msgs.flatMap { it.media }.map { it.mediaId }.toSet())
+    private suspend fun mapHistoryMessages(
+        session: ClawSeedSession,
+        sessionId: String,
+        messages: List<SessionMessage>,
+    ): List<ChatEntry> {
+        fileStore.load()
+        fileStore.reconcile(
+            ChatImageDrafts.key(session.gateway, sessionId),
+            messages.flatMap { it.media }.map { it.mediaId }.toSet(),
+        )
+        return mapPersistedSessionMessages(messages)
+    }
 
-                mapPersistedSessionMessages(msgs)
-            }.getOrThrow()
+    private fun observeStoreHandle(slot: SessionSlot) {
+        val handle = slot.storeHandle ?: return
+        storeObservationJob?.cancel()
+        storeObservationJob = viewModelScope.launch {
+            launch {
+                handle.history.collect { messages ->
+                    val entries = withContext(Dispatchers.Default) {
+                        mapHistoryMessages(slot.session, handle.sessionId, messages)
+                    }
+                    slot.history = entries
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(messages = slot.messages())
+                    }
+                }
+            }
+            launch {
+                handle.pendingQuestion.collect { question ->
+                    slot.pendingQuestion = question
+                    if (question == null) slot.questionSubmitting = false
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(
+                            pendingQuestion = question,
+                            questionSubmitting = if (question == null) false else slot.questionSubmitting,
+                        )
+                    }
+                }
+            }
+            launch {
+                handle.questionSubmitting.collect { submitting ->
+                    slot.questionSubmitting = submitting
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(questionSubmitting = submitting)
+                    }
+                }
+            }
         }
     }
 
@@ -1782,10 +1794,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             launch {
                 session.connectionState.collect { state ->
                     if (currentSlot?.session !== session) return@collect
-                    if (state != ConnectionState.CONNECTED && accumulator?.isGenerating?.value == true) {
-                        resetStreamingSpeech()
-                        accumulator?.failTurn(getApplication<Application>().getString(R.string.chat_connection_interrupted))
-                    }
+                    // A transport drop no longer fails the turn: the gateway keeps
+                    // running and the store reconciles via snapshot/REST on reconnect.
                     val error = if (state == ConnectionState.CONNECTED) null else _uiState.value.error
                     _uiState.value = _uiState.value.copy(connState = state, error = error)
                 }
@@ -2015,12 +2025,18 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     }
 
     fun abortGeneration() {
+        val slot = currentSlot ?: return
         val acc = accumulator ?: return
         if (abortJob?.isActive == true && abortingAccumulator === acc) return
         resetStreamingSpeech()
         tts.stop()
-        val session = currentSession
+        val handle = slot.storeHandle
         abortingAccumulator = acc
+        if (handle != null) {
+            abortJob = handle.abort(slot.session)
+            return
+        }
+        val session = currentSession
         val generationId = acc.generationId
         abortJob = viewModelScope.launch {
             try {
