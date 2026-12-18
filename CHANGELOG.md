@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.4.6 — 2026-12-18
+
+### Android
+
+- Scheduled tasks now support selecting an execution persona (分身) in the add/edit dialog, including a default-persona option that follows the app's current default. Existing-chat tasks stay bound to their chat's persona, and changing the persona of a dedicated task rebinds it to a fresh session.
+- "Run now" on an AI scheduled task now opens the target session directly and executes the message there with live streaming: existing mode opens the bound chat, dedicated mode reuses or creates its task chat, and new-session mode creates a fresh chat. Run results are recorded on the task, and manual runs no longer disable one-shot tasks or cancel their pending alarm.
+- Hardened scheduled-task scheduling and persistence: one-time per-process bootstrap, atomic default task seeding, persisted `nextTriggerAt` for stale-trigger rejection, partial-JSON store protection, sanitized task import with immediate rescheduling, and resilient task editing.
+- Improved alarm reliability: reschedule on app update, time/timezone changes, and exact-alarm permission changes; declare full-screen intent permission; avoid duplicate alarm sound/vibration from the notification channel; clean up interrupted runs under coroutine cancellation and register the next repeating alarm as soon as a run is claimed.
+- MiMo TTS retries transient failures up to three times with exponential backoff before falling back to the system voice engine, and in-flight TTS synthesis requests are cancellable.
+- Local ONNX embedding models now load lazily on the first semantic-memory operation instead of at gateway startup, and are skipped entirely in BM25-only search mode, reducing cold-start time and idle memory use.
+
+### Runtime and tools
+
+- Introduced platform adapter boundaries across crates: platform-neutral `BindMount` naming, filesystem access adapters owning Android storage/extra-root policy, local embedding provisioners, command/runtime and plugin runtime adapters with capability-driven tool registration, injected platform prompt info and cron shell selection, credential-file writes through provider fs helpers, and a gateway safe file opener.
+- Added English and Chinese platform adapter documentation and updated module docs for the new boundaries.
+- Switched scripted Rust checks, builds, tests, and coverage to the release profile, and added release unit-test variants for the Android app and SDK modules.
+- Bumped the Rust workspace and embedded SDK version to 0.7.6.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), and 1,856 workspace tests pass.
+- Android app unit tests, debug build, and local emulator checks for scheduled-task editing, persona selection, and Run Now session navigation pass; the signed release APK is produced by the Android APK workflow.
+
 ## 2.4.5 — 2026-12-16
 
 ### Android

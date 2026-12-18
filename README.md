@@ -49,7 +49,7 @@ Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachment
 
 ## News
 
-- **ClawSeed Android 2.4.5** — automatic update checks add a red dot next to About when a new release is available, reasoning effort controls now follow protocol and model capabilities (with a per-channel switch for custom providers), the attachment panel dismisses correctly when tapping the composer, personas inherit provider/model display cleanly, OpenCode Go Anthropic routing and Responses API image input are fixed, on Rust runtime 0.7.5. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.6** — scheduled tasks gain selectable execution personas and Run Now opens the target chat to execute live, with more reliable alarms, scheduling persistence, and import handling; MiMo TTS retries transient failures and local embedding models load on demand; the runtime adopts platform adapters across filesystem, tools, memory, and gateway boundaries, on Rust runtime 0.7.6. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 
