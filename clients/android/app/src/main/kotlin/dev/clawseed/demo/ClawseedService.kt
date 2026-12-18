@@ -104,9 +104,11 @@ class ClawseedService : Service() {
     private var alarmMediaPlayer: MediaPlayer? = null
     private var alarmVibrator: Vibrator? = null
     private val ringingAlarmIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private var generationKeepAliveJob: Job? = null
-    private val executionKeepAlive = ExecutionKeepAlive(android.os.SystemClock.elapsedRealtime())
-    private var chatWakeLock: PowerManager.WakeLock? = null
+    private var workMonitorJob: Job? = null
+    private val workLeases = WorkLeaseTracker()
+    private var workWakeLock: PowerManager.WakeLock? = null
+    @Volatile private var activeTaskLabel: String? = null
+    @Volatile private var activeTaskLeaseToken: String? = null
 
     override fun onBind(intent: Intent): IBinder {
         isBound = true
@@ -185,7 +187,7 @@ class ClawseedService : Service() {
                             this@ClawseedService,
                             gateway.localConfig(),
                         )
-                        startGenerationKeepAlive()
+                        startWorkLeaseMonitor()
                         isReady = true
                         withContext(Dispatchers.Main) {
                             readyCallbacks.forEach { it() }
@@ -219,7 +221,7 @@ class ClawseedService : Service() {
 
         ClawSeedAndroid.init(this, gateway.localConfig())
         isReady = true
-        startGenerationKeepAlive()
+        startWorkLeaseMonitor()
         withContext(Dispatchers.Main) {
             readyCallbacks.forEach { it() }
             readyCallbacks.clear()
@@ -241,9 +243,14 @@ class ClawseedService : Service() {
         stopAlarmSound()
         ringingAlarmIds.clear()
         serviceJob?.cancel()
-        generationKeepAliveJob?.cancel()
-        generationKeepAliveJob = null
-        releaseChatWakeLock()
+        workMonitorJob?.cancel()
+        workMonitorJob = null
+        activeTaskLabel = null
+        activeTaskLeaseToken = null
+        // Force-clean every lease and drop the WakeLock regardless of how the
+        // service is being torn down (user stop, system reclaim or crash path).
+        workLeases.clear(nowMs())
+        releaseWorkWakeLock()
         // IMPORTANT: stop gateway BEFORE cancelling the coroutine scope.
         // The old code did supervisorJob.cancel() first, then scope.launch { gateway.stop() }
         // on a cancelled scope — so gateway.stop() never ran, leaving a zombie process
@@ -263,6 +270,7 @@ class ClawseedService : Service() {
     @Synchronized
     fun dismissAlarm(taskId: String) {
         ringingAlarmIds.remove(taskId)
+        releaseLease(WorkLeaseTracker.alarm(taskId))
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(taskId.hashCode())
         if (ringingAlarmIds.isEmpty()) stopAlarmSound()
         unbindSignal.trySend(Unit)
@@ -285,10 +293,10 @@ class ClawseedService : Service() {
                     // Woken by unbind, fall through to shutdown check
                 }
             }
-            if (!isBound && taskChannel.isEmpty && ringingAlarmIds.isEmpty() && !hasActiveChatGeneration() && !hasActiveCommands()) {
+            if (!isBound && taskChannel.isEmpty && ringingAlarmIds.isEmpty() && !hasActiveWork()) {
                 val stopCandidateId = latestStartId
                 delay(REBIND_GRACE_PERIOD_MS)
-                if (isBound || !taskChannel.isEmpty || ringingAlarmIds.isNotEmpty() || hasActiveChatGeneration() || hasActiveCommands()) {
+                if (isBound || !taskChannel.isEmpty || ringingAlarmIds.isNotEmpty() || hasActiveWork()) {
                     continue
                 }
                 // Signal intent to stop, but don't exit the loop.
@@ -321,101 +329,111 @@ class ClawseedService : Service() {
             return
         }
 
-        val defaultPersona = LocalStore(this).defaultPersonaName.first() ?: "default"
-        val claimed = store.claim(taskId, plannedAt, defaultPersona = defaultPersona)
-        if (claimed == null) {
-            val current = store.tasksAsList().find { it.id == taskId }
-            if (current?.enabled == true) {
-                ScheduledTaskManager.scheduleAlarm(this, current)
-            } else {
-                ScheduledTaskManager.cancelAlarm(this, taskId)
-            }
-            return
-        }
-        if (claimed.enabled && claimed.nextTriggerAt != null) {
-            runCatching { ScheduledTaskManager.scheduleAlarm(this, claimed) }
-        }
-        val run = claimed.runs.last()
-        val finalSessionId = run.sessionId
-        updateNotification(getString(R.string.svc_notification_executing, claimed.name))
-
+        val leaseToken = WorkLeaseTracker.scheduledTask(taskId)
+        activeTaskLeaseToken = leaseToken
+        acquireLease(leaseToken, SCHEDULED_TASK_LEASE_MS)
         var session: dev.clawseed.sdk.core.ClawSeedSession? = null
         var responseJob: Job? = null
         try {
-            val activeSession = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
-            session = activeSession
-            registerServiceTools(activeSession)
-            validateScheduledTarget(activeSession.gateway, run)
-            activeSession.connect(finalSessionId, run.persona?.takeIf { it != "default" })
-            runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(activeSession.tools) }
-
-            val connected = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                while (activeSession.connectionState.value != dev.clawseed.sdk.core.model.ConnectionState.CONNECTED) {
-                    kotlinx.coroutines.delay(200)
+            val defaultPersona = LocalStore(this).defaultPersonaName.first() ?: "default"
+            val claimed = store.claim(taskId, plannedAt, defaultPersona = defaultPersona)
+            if (claimed == null) {
+                val current = store.tasksAsList().find { it.id == taskId }
+                if (current?.enabled == true) {
+                    ScheduledTaskManager.scheduleAlarm(this, current)
+                } else {
+                    ScheduledTaskManager.cancelAlarm(this, taskId)
                 }
-                true
-            } ?: false
-            if (!connected) throw IllegalStateException(getString(R.string.svc_connection_timeout))
+                return
+            }
+            if (claimed.enabled && claimed.nextTriggerAt != null) {
+                runCatching { ScheduledTaskManager.scheduleAlarm(this, claimed) }
+            }
+            val run = claimed.runs.last()
+            val finalSessionId = run.sessionId
+            activeTaskLabel = claimed.name
+            updateNotification(getString(R.string.svc_notification_executing, claimed.name))
 
-            val responseBuilder = StringBuilder()
-            var error: String? = null
-            responseJob = scope.launch {
-                activeSession.events.collect { event ->
-                    when (event) {
-                        is dev.clawseed.sdk.core.model.ChatEvent.Done -> {
-                            if (event.runId == null || event.runId == run.id) {
-                                responseBuilder.clear()
-                                responseBuilder.append(event.fullResponse)
+            try {
+                val activeSession = dev.clawseed.sdk.core.ClawSeed.createSession(gateway.localConfig())
+                session = activeSession
+                registerServiceTools(activeSession)
+                validateScheduledTarget(activeSession.gateway, run)
+                activeSession.connect(finalSessionId, run.persona?.takeIf { it != "default" })
+                runCatching { ClawSeedAndroid.externalToolBridge().attachToRegistry(activeSession.tools) }
+
+                val connected = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                    while (activeSession.connectionState.value != dev.clawseed.sdk.core.model.ConnectionState.CONNECTED) {
+                        kotlinx.coroutines.delay(200)
+                    }
+                    true
+                } ?: false
+                if (!connected) throw IllegalStateException(getString(R.string.svc_connection_timeout))
+
+                val responseBuilder = StringBuilder()
+                var error: String? = null
+                responseJob = scope.launch {
+                    activeSession.events.collect { event ->
+                        when (event) {
+                            is dev.clawseed.sdk.core.model.ChatEvent.Done -> {
+                                if (event.runId == null || event.runId == run.id) {
+                                    responseBuilder.clear()
+                                    responseBuilder.append(event.fullResponse)
+                                }
                             }
+                            is dev.clawseed.sdk.core.model.ChatEvent.Error -> error = event.message
+                            else -> Unit
                         }
-                        is dev.clawseed.sdk.core.model.ChatEvent.Error -> error = event.message
-                        else -> Unit
+                    }
+                }
+                activeSession.sendMessageWithRunId(claimed.message, run.id)
+                store.markDispatched(taskId, run.id)
+                val completed = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
+                    while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(500)
+                    responseBuilder.isNotEmpty() || error != null
+                } ?: false
+                responseJob.cancel()
+                activeSession.disconnect()
+
+                val response = responseBuilder.toString()
+                if (completed && response.isNotBlank() && error == null) {
+                    store.finishRun(taskId, run.id, TaskStatus.SUCCESS, response)
+                    showTaskResultNotification(claimed, response, finalSessionId)
+                } else {
+                    val message = error ?: response.ifBlank { getString(R.string.svc_no_response) }
+                    store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
+                    showTaskErrorNotification(claimed, message, finalSessionId)
+                }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        store.finishRun(taskId, run.id, TaskStatus.FAILED, getString(R.string.task_error_interrupted))
+                    }
+                }
+                throw e
+            } catch (e: Exception) {
+                val message = e.message ?: getString(R.string.svc_execution_failed)
+                store.finishRun(
+                    taskId,
+                    run.id,
+                    TaskStatus.FAILED,
+                    message,
+                    pause = e is ScheduledTargetUnavailable,
+                )
+                showTaskErrorNotification(claimed, message, finalSessionId)
+            } finally {
+                responseJob?.cancel()
+                withContext(NonCancellable) {
+                    runCatching { session?.disconnect() }
+                    runCatching {
+                        ScheduledTaskManager.onTaskFired(this@ClawseedService, taskId, consumeOnce = plannedAt != null)
                     }
                 }
             }
-            activeSession.sendMessageWithRunId(claimed.message, run.id)
-            store.markDispatched(taskId, run.id)
-            val completed = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
-                while (responseBuilder.isEmpty() && error == null) kotlinx.coroutines.delay(500)
-                responseBuilder.isNotEmpty() || error != null
-            } ?: false
-            responseJob.cancel()
-            activeSession.disconnect()
-
-            val response = responseBuilder.toString()
-            if (completed && response.isNotBlank() && error == null) {
-                store.finishRun(taskId, run.id, TaskStatus.SUCCESS, response)
-                showTaskResultNotification(claimed, response, finalSessionId)
-            } else {
-                val message = error ?: response.ifBlank { getString(R.string.svc_no_response) }
-                store.finishRun(taskId, run.id, TaskStatus.FAILED, message)
-                showTaskErrorNotification(claimed, message, finalSessionId)
-            }
-        } catch (e: CancellationException) {
-            withContext(NonCancellable) {
-                runCatching {
-                    store.finishRun(taskId, run.id, TaskStatus.FAILED, getString(R.string.task_error_interrupted))
-                }
-            }
-            throw e
-        } catch (e: Exception) {
-            val message = e.message ?: getString(R.string.svc_execution_failed)
-            store.finishRun(
-                taskId,
-                run.id,
-                TaskStatus.FAILED,
-                message,
-                pause = e is ScheduledTargetUnavailable,
-            )
-            showTaskErrorNotification(claimed, message, finalSessionId)
         } finally {
-            responseJob?.cancel()
-            withContext(NonCancellable) {
-                runCatching { session?.disconnect() }
-                runCatching {
-                    ScheduledTaskManager.onTaskFired(this@ClawseedService, taskId, consumeOnce = plannedAt != null)
-                }
-            }
+            activeTaskLeaseToken = null
+            activeTaskLabel = null
+            releaseLease(leaseToken)
         }
     }
 
@@ -446,6 +464,9 @@ class ClawseedService : Service() {
             autoStore.recordFailure(message)
             showTaskErrorNotification(task, message)
         }
+        activeTaskLeaseToken = WorkLeaseTracker.WEBDAV_BACKUP
+        acquireLease(WorkLeaseTracker.WEBDAV_BACKUP, WEBDAV_BACKUP_LEASE_MS)
+        activeTaskLabel = task.name
         try {
             if (!auto.enabled) return
             if (auto.wifiOnly && !isUnmeteredNetwork()) {
@@ -500,6 +521,9 @@ class ClawseedService : Service() {
             fail(message)
             store.updateTaskById(taskId) { it.copy(lastRunAt = System.currentTimeMillis(), lastStatus = TaskStatus.FAILED, lastError = message.take(200)) }
         } finally {
+            activeTaskLeaseToken = null
+            activeTaskLabel = null
+            releaseLease(WorkLeaseTracker.WEBDAV_BACKUP)
             ScheduledTaskManager.onTaskFired(this, taskId, consumeOnce = consumeOnce)
         }
     }
@@ -709,6 +733,7 @@ class ClawseedService : Service() {
 
         // Play alarm sound and vibration directly — bypasses notification channel restrictions
         ringingAlarmIds.add(task.id)
+        acquireLease(WorkLeaseTracker.alarm(task.id), ALARM_LEASE_MS)
         startAlarmSound()
     }
 
@@ -877,37 +902,82 @@ class ClawseedService : Service() {
         }
     }
 
-    private fun startGenerationKeepAlive() {
-        generationKeepAliveJob?.cancel()
+    private fun startWorkLeaseMonitor() {
+        workMonitorJob?.cancel()
         val sessionManager = ClawSeedAndroid.sessionManager()
-        generationKeepAliveJob = scope.launch {
-            // Acquire immediately on generation, then release only after an
-            // authoritative background-job poll. A finished chat can leave jobs running.
+        workMonitorJob = scope.launch {
+            // Register generation synchronously from the shared count so locking
+            // the screen immediately after send/regenerate already holds a lease.
             val generationWatcher = launch {
                 sessionManager.generatingSessionCount.collect { count ->
-                    executionKeepAlive.generationChanged(count, android.os.SystemClock.elapsedRealtime())
-                    if (count > 0) {
-                        acquireChatWakeLock()
-                    }
+                    workLeases.update(
+                        WorkLeaseTracker.CHAT_GENERATION,
+                        count > 0,
+                        CHAT_GENERATION_LEASE_MS,
+                        nowMs(),
+                    )
+                    syncWorkWakeLock()
+                    unbindSignal.trySend(Unit)
                 }
             }
             try {
                 while (true) {
                     val running = gateway.state.value as? GatewayState.Running
+                    val now = nowMs()
                     if (running == null) {
-                        releaseChatWakeLock()
+                        // No gateway means no in-flight turns or background commands.
+                        workLeases.update(
+                            WorkLeaseTracker.CHAT_GENERATION,
+                            active = false,
+                            ttlMs = CHAT_GENERATION_LEASE_MS,
+                            nowMs = now,
+                        )
+                        workLeases.update(
+                            WorkLeaseTracker.BACKGROUND_COMMAND,
+                            active = false,
+                            ttlMs = BACKGROUND_COMMAND_LEASE_MS,
+                            nowMs = now,
+                        )
+                        workLeases.sweep(now)
+                        syncWorkWakeLock()
                     } else {
-                        // Keep the previous lease on transient HTTP failures.
-                        val pollRevision = executionKeepAlive.pollRevision()
+                        // Transient HTTP failures keep the previous bounded lease.
                         val count = ClawSeedAndroid.gatewayClient().activeBackgroundJobCount().getOrNull()
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        executionKeepAlive.polled(pollRevision, count, now)
+                        workLeases.update(
+                            WorkLeaseTracker.BACKGROUND_COMMAND,
+                            count?.let { it > 0 },
+                            BACKGROUND_COMMAND_LEASE_MS,
+                            now,
+                        )
                         val generating = sessionManager.generatingSessionCount.value > 0
-                        if (generating || executionKeepAlive.shouldKeepAlive(now)) acquireChatWakeLock()
-                        else releaseChatWakeLock()
+                        if (generating) {
+                            workLeases.update(
+                                WorkLeaseTracker.CHAT_GENERATION,
+                                active = true,
+                                ttlMs = CHAT_GENERATION_LEASE_MS,
+                                nowMs = now,
+                            )
+                        }
+                        for (id in ringingAlarmIds) {
+                            workLeases.update(
+                                WorkLeaseTracker.alarm(id),
+                                active = true,
+                                ttlMs = ALARM_LEASE_MS,
+                                nowMs = now,
+                            )
+                        }
+                        // Long-running tasks/backups renew their lease while in flight.
+                        activeTaskLeaseToken?.let { workLeases.renew(it, now) }
+                        workLeases.sweep(now)
+                        syncWorkWakeLock()
+                        val activeTokens = workLeases.activeTokens(now)
                         updateNotification(when {
-                            generating -> getString(R.string.svc_notification_chat_generating)
-                            executionKeepAlive.hasBackgroundCommands() -> getString(R.string.svc_notification_background_commands)
+                            generating || WorkLeaseTracker.CHAT_GENERATION in activeTokens ->
+                                getString(R.string.svc_notification_chat_generating)
+                            activeTaskLabel != null ->
+                                getString(R.string.svc_notification_executing, activeTaskLabel)
+                            WorkLeaseTracker.BACKGROUND_COMMAND in activeTokens ->
+                                getString(R.string.svc_notification_background_commands)
                             else -> getString(R.string.svc_notification_running, running.port)
                         })
                     }
@@ -916,7 +986,7 @@ class ClawseedService : Service() {
                 }
             } finally {
                 generationWatcher.cancel()
-                releaseChatWakeLock()
+                releaseWorkWakeLock()
             }
         }
     }
@@ -925,21 +995,39 @@ class ClawseedService : Service() {
         runCatching { ClawSeedAndroid.sessionManager().generatingSessionCount.value > 0 }
             .getOrDefault(false)
 
-    private fun hasActiveCommands(): Boolean = gateway.state.value is GatewayState.Running &&
-        executionKeepAlive.shouldKeepAlive(android.os.SystemClock.elapsedRealtime())
+    private fun hasActiveWork(): Boolean =
+        workLeases.isActive(nowMs()) || hasActiveChatGeneration()
 
-    private fun acquireChatWakeLock() {
-        val lock = chatWakeLock ?: getSystemService(PowerManager::class.java)
-            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clawseed:chat_generation")
-            ?.also {
-                it.setReferenceCounted(false)
-                chatWakeLock = it
-            } ?: return
-        if (!lock.isHeld) runCatching { lock.acquire(ExecutionKeepAlive.LEASE_MS) }
+    private fun nowMs(): Long = android.os.SystemClock.elapsedRealtime()
+
+    private fun acquireLease(token: String, ttlMs: Long) {
+        workLeases.acquire(token, ttlMs, nowMs())
+        syncWorkWakeLock()
     }
 
-    private fun releaseChatWakeLock() {
-        chatWakeLock?.let { lock ->
+    private fun releaseLease(token: String) {
+        workLeases.release(token, nowMs())
+        syncWorkWakeLock()
+    }
+
+    private fun syncWorkWakeLock() {
+        if (workLeases.isActive(nowMs())) acquireWorkWakeLock() else releaseWorkWakeLock()
+    }
+
+    @Synchronized
+    private fun acquireWorkWakeLock() {
+        val lock = workWakeLock ?: getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clawseed:work_lease")
+            ?.also {
+                it.setReferenceCounted(false)
+                workWakeLock = it
+            } ?: return
+        if (!lock.isHeld) runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+    }
+
+    @Synchronized
+    private fun releaseWorkWakeLock() {
+        workWakeLock?.let { lock ->
             if (lock.isHeld) runCatching { lock.release() }
         }
     }
@@ -973,6 +1061,12 @@ class ClawseedService : Service() {
 
     companion object {
         private const val REBIND_GRACE_PERIOD_MS = 1_000L
+        private const val CHAT_GENERATION_LEASE_MS = WorkLeaseTracker.MAX_TTL_MS
+        private const val BACKGROUND_COMMAND_LEASE_MS = WorkLeaseTracker.MAX_TTL_MS
+        private const val SCHEDULED_TASK_LEASE_MS = 10 * 60 * 1000L
+        private const val WEBDAV_BACKUP_LEASE_MS = 30 * 60 * 1000L
+        private const val ALARM_LEASE_MS = 10 * 60 * 1000L
+        private const val WAKE_LOCK_TIMEOUT_MS = WorkLeaseTracker.MAX_TTL_MS
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_PLANNED_AT = "planned_at"
         const val EXTRA_ALARM_DISMISS = "alarm_dismiss"

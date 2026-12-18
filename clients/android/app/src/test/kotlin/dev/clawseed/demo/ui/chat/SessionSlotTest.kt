@@ -233,9 +233,49 @@ class SessionSlotTest {
         assertTrue(gate.tryAcquire(8))
     }
 
+    @Test fun regenerateRegistersGenerationBeforeWritingToSocket() {
+        val session = FakeSession()
+        val acc = ChatAccumulator(session)
+        val registered = mutableListOf<Boolean>()
+        val slot = SessionSlot(session, acc, onGenerationStateChanged = { registered += it })
+        slot.sendMessage("question")
+        acc.failTurn("failed")
+        registered.clear()
+
+        var registeredBeforeCall = false
+        session.onRegenerate = {
+            registeredBeforeCall = registered.lastOrNull() == true
+        }
+        slot.regenerate()
+
+        assertTrue(registeredBeforeCall)
+        assertEquals(listOf(true), registered)
+        assertEquals(1, session.regenerationCount)
+    }
+
+    @Test fun failedRegenerateClearsSynchronousGenerationRegistration() {
+        val session = FakeSession().apply {
+            regenerateFailure = IllegalStateException("socket closed")
+        }
+        val acc = ChatAccumulator(session)
+        val registered = mutableListOf<Boolean>()
+        val slot = SessionSlot(session, acc, onGenerationStateChanged = { registered += it })
+        slot.sendMessage("question")
+        acc.failTurn("failed")
+        registered.clear()
+
+        slot.regenerate()
+
+        assertEquals(listOf(true, false), registered)
+        assertEquals("socket closed", acc.error.value)
+        assertFalse(acc.isGenerating.value)
+    }
+
     private class FakeSession : ClawSeedSession {
         val sentMessages = mutableListOf<String>()
         var regenerationCount = 0
+        var onRegenerate: (() -> Unit)? = null
+        var regenerateFailure: Throwable? = null
         override val connectionState = MutableStateFlow(ConnectionState.CONNECTED)
         override val sessionInfo = MutableStateFlow<SessionInfo?>(null)
         override val events = MutableSharedFlow<ChatEvent>()
@@ -244,7 +284,11 @@ class SessionSlotTest {
         override suspend fun connect(sessionId: String?, persona: String?) = Unit
         override suspend fun disconnect() = Unit
         override fun sendMessage(content: String, debug: Boolean) { sentMessages.add(content) }
-        override fun regenerate(debug: Boolean) { regenerationCount++ }
+        override fun regenerate(debug: Boolean) {
+            regenerationCount++
+            onRegenerate?.invoke()
+            regenerateFailure?.let { throw it }
+        }
         override suspend fun abort() = Unit
         override fun close() = Unit
     }

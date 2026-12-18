@@ -185,8 +185,15 @@ internal data class SessionSlot(
     fun regenerate(debug: Boolean = false) {
         if (accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return
         prepareRegenerate()
+        // Register generation before writing to the socket for the same reason
+        // as sendMessage: locking the screen right after regenerate must keep
+        // the service awake while the turn runs.
+        onGenerationStateChanged(true)
         runCatching { session.regenerate(debug) }
-            .onFailure { accumulator.failTurn(it.message ?: "Failed to regenerate response") }
+            .onFailure {
+                onGenerationStateChanged(false)
+                accumulator.failTurn(it.message ?: "Failed to regenerate response")
+            }
     }
 
     fun prepareRegenerate() {

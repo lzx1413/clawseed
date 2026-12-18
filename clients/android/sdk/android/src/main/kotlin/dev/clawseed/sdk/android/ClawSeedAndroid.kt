@@ -15,11 +15,11 @@ import dev.clawseed.sdk.android.cetp.ExternalToolBridge
  * and exposes singleton helpers.
  */
 object ClawSeedAndroid {
-    private var _context: Context? = null
-    private var _config: ClawSeedConfig? = null
-    private var _sessionManager: SessionManager? = null
-    private var _gatewayClient: GatewayClient? = null
-    private var _externalToolBridge: ExternalToolBridge? = null
+    @Volatile private var _context: Context? = null
+    @Volatile private var _config: ClawSeedConfig? = null
+    @Volatile private var _sessionManager: SessionManager? = null
+    @Volatile private var _gatewayClient: GatewayClient? = null
+    @Volatile private var _externalToolBridge: ExternalToolBridge? = null
     private var _downloadProgressFlow: StateFlow<EmbeddingDownloadProgress?> = MutableStateFlow(null).asStateFlow()
     @Volatile
     private var _initialized = false
@@ -40,6 +40,11 @@ object ClawSeedAndroid {
             _externalToolBridge = ExternalToolBridge(context.applicationContext).also {
                 it.startWatching()
             }
+            // Create the process-wide SessionManager eagerly under the same lock
+            // so Service and UI can never race into two separate instances.
+            if (_sessionManager == null) {
+                _sessionManager = SessionManager(config)
+            }
             _initialized = true
             initLock.notifyAll()
         }
@@ -47,11 +52,11 @@ object ClawSeedAndroid {
 
     /** Returns the singleton [SessionManager] for the current process. */
     fun sessionManager(): SessionManager {
+        _sessionManager?.let { return it }
         val config = _config ?: error("ClawSeedAndroid not initialized. Call init() first.")
-        if (_sessionManager == null) {
-            _sessionManager = SessionManager(config)
+        synchronized(initLock) {
+            return _sessionManager ?: SessionManager(config).also { _sessionManager = it }
         }
-        return _sessionManager!!
     }
 
     /** Returns a [GatewayClient] configured from the latest [init] call. */
