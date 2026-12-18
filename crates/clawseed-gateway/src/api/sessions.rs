@@ -1,4 +1,5 @@
 use super::{AppState, require_auth};
+use crate::session_runtime::DeleteOutcome;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -24,6 +25,7 @@ pub async fn handle_api_sessions_list(
     };
 
     let all_metadata = backend.list_sessions_with_metadata();
+    let snapshots = state.session_runtimes.snapshots().await;
     let registry = state.workspaces.lock();
     let gw_sessions: Vec<serde_json::Value> = all_metadata
         .iter()
@@ -34,7 +36,21 @@ pub async fn handle_api_sessions_list(
                 .and_then(|id| registry.get(id))
                 .or_else(|| meta.cwd.as_deref().and_then(|p| registry.find_by_path(p)))
                 .map(|w| w.title);
-            session_entry_json(meta, title.as_deref())
+            let (runtime_state, turn_id): (Option<String>, Option<String>) =
+                if let Some(snapshot) = snapshots.get(&meta.key) {
+                    (Some(snapshot.state.clone()), snapshot.turn_id.clone())
+                } else {
+                    match backend.get_session_state(&meta.key) {
+                        Ok(Some(ss)) => (Some(ss.state), ss.turn_id),
+                        _ => (None, None),
+                    }
+                };
+            session_entry_json(
+                meta,
+                title.as_deref(),
+                runtime_state.as_deref().unwrap_or("idle"),
+                turn_id.as_deref(),
+            )
         })
         .collect();
 
@@ -45,6 +61,8 @@ pub async fn handle_api_sessions_list(
 pub(super) fn session_entry_json(
     meta: &crate::session_backend::SessionMetadata,
     workspace_title: Option<&str>,
+    state: &str,
+    turn_id: Option<&str>,
 ) -> Option<serde_json::Value> {
     let session_id = meta.key.strip_prefix("gw_")?;
     let mut entry = serde_json::json!({
@@ -52,7 +70,12 @@ pub(super) fn session_entry_json(
         "created_at": meta.created_at.to_rfc3339(),
         "last_activity": meta.last_activity.to_rfc3339(),
         "message_count": meta.message_count,
+        "state": state,
+        "running": state == "running",
     });
+    if let Some(turn_id) = turn_id {
+        entry["turn_id"] = serde_json::Value::String(turn_id.to_string());
+    }
     if let Some(name) = &meta.name {
         entry["name"] = serde_json::Value::String(name.clone());
     }
@@ -118,6 +141,7 @@ pub async fn handle_api_session_messages(
         .into_iter()
         .map(|m| {
             serde_json::json!({
+                "id": m.id,
                 "role": m.role,
                 "content": m.content,
                 "presentation": m.presentation,
@@ -125,6 +149,8 @@ pub async fn handle_api_session_messages(
                 "attachments": m.attachments,
                 "media": m.media,
                 "timeline": m.timeline,
+                "turn_id": m.turn_id,
+                "status": m.status,
             })
         })
         .collect();
@@ -132,6 +158,7 @@ pub async fn handle_api_session_messages(
     Json(serde_json::json!({
         "session_id": id,
         "messages": messages,
+        "history_version": backend.history_version(&session_key),
         "session_persistence": true,
     }))
     .into_response()
@@ -203,50 +230,54 @@ pub async fn handle_api_session_delete(
         }
     }
 
-    // 2. Cancel any in-flight turn (same mechanism as the abort endpoint).
-    let token = state
-        .cancel_tokens
-        .lock()
-        .expect("cancel_tokens lock poisoned")
-        .get(&session_key)
-        .cloned();
-    if let Some(token) = token {
-        token.cancel();
-        if let Some(turn_id) = state
-            .active_turn_ids
-            .lock()
-            .expect("active_turn_ids lock poisoned")
-            .get(&session_key)
-            .cloned()
-        {
-            state.ask_user_manager.cancel_turn(&id, &turn_id);
+    // 2. Delegate to the live runtime when present: cancel any running turn,
+    //    wait for TurnFinished, then purge data. Without a runtime, use the
+    //    session actor queue as a write barrier for any legacy in-flight writer.
+    if let Some(runtime) = state.session_runtimes.get(&session_key) {
+        match runtime.delete().await {
+            DeleteOutcome::Deleted => {}
+            DeleteOutcome::Failed(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(
+                        serde_json::json!({"error": format!("Failed to delete session: {error}")}),
+                    ),
+                )
+                    .into_response();
+            }
+            DeleteOutcome::Busy => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": "Session is deleting; retry shortly",
+                        "code": "SESSION_DELETING",
+                    })),
+                )
+                    .into_response();
+            }
         }
-    }
-
-    // Wait for the session actor queue so no turn is mid-write during purge.
-    let _guard = match state.session_queue.acquire(&session_key).await {
-        Ok(guard) => guard,
-        Err(e) => {
-            tracing::warn!(session_key, error = %e, "session delete busy");
+    } else {
+        let _guard = match state.session_queue.acquire(&session_key).await {
+            Ok(guard) => guard,
+            Err(e) => {
+                tracing::warn!(session_key, error = %e, "session delete busy");
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": "Session is busy; retry shortly",
+                        "code": "SESSION_BUSY",
+                    })),
+                )
+                    .into_response();
+            }
+        };
+        if let Err(e) = backend.purge_session_data(&session_key) {
             return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "Session is busy; retry shortly",
-                    "code": "SESSION_BUSY",
-                })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("Failed to delete session: {e}")})),
             )
                 .into_response();
         }
-    };
-
-    // 3. Purge persisted data. The tombstone stays so retries are idempotent
-    //    and late writes keep failing.
-    if let Err(e) = backend.purge_session_data(&session_key) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("Failed to delete session: {e}")})),
-        )
-            .into_response();
     }
 
     let purge_memory = params
@@ -334,20 +365,40 @@ pub async fn handle_api_sessions_running(
         .into_response();
     };
 
-    let running = backend.list_running_sessions();
-    let sessions: Vec<serde_json::Value> = running
-        .into_iter()
-        .filter_map(|meta| {
-            let session_id = meta.key.strip_prefix("gw_")?;
-            Some(serde_json::json!({
-                "session_id": session_id,
-                "created_at": meta.created_at.to_rfc3339(),
-                "last_activity": meta.last_activity.to_rfc3339(),
-                "message_count": meta.message_count,
-            }))
+    let snapshots = state.session_runtimes.snapshots().await;
+    let mut sessions: Vec<serde_json::Value> = snapshots
+        .values()
+        .filter(|snapshot| snapshot.state == "running")
+        .map(|snapshot| {
+            let mut entry = serde_json::json!({
+                "session_id": snapshot.session_id,
+                "state": snapshot.state,
+                "epoch": snapshot.epoch,
+                "seq": snapshot.seq,
+            });
+            if let Some(turn_id) = &snapshot.turn_id {
+                entry["turn_id"] = serde_json::Value::String(turn_id.clone());
+            }
+            entry
         })
         .collect();
-
+    // DB fallback only for sessions with no live runtime.
+    for meta in backend.list_running_sessions() {
+        if snapshots.contains_key(&meta.key) {
+            continue;
+        }
+        let Some(session_id) = meta.key.strip_prefix("gw_") else {
+            continue;
+        };
+        sessions.push(serde_json::json!({
+            "session_id": session_id,
+            "created_at": meta.created_at.to_rfc3339(),
+            "last_activity": meta.last_activity.to_rfc3339(),
+            "message_count": meta.message_count,
+            "state": "running",
+            "running": true,
+        }));
+    }
     Json(serde_json::json!({ "sessions": sessions })).into_response()
 }
 
@@ -370,11 +421,32 @@ pub async fn handle_api_session_state(
     };
 
     let session_key = format!("gw_{id}");
+    if let Some(runtime) = state.session_runtimes.get(&session_key)
+        && let Some(snapshot) = runtime.snapshot().await
+    {
+        let mut resp = serde_json::json!({
+            "session_id": id,
+            "state": snapshot.state,
+            "epoch": snapshot.epoch,
+            "seq": snapshot.seq,
+            "history_version": snapshot.history_version,
+            "active_turn": snapshot.active_turn.as_ref().map(|turn| turn.to_json()),
+        });
+        if let Some(turn_id) = snapshot.turn_id {
+            resp["turn_id"] = serde_json::Value::String(turn_id);
+        }
+        if let Some(started) = snapshot.turn_started_at {
+            resp["turn_started_at"] = serde_json::Value::String(started.to_rfc3339());
+        }
+        return Json(resp).into_response();
+    }
     match backend.get_session_state(&session_key) {
         Ok(Some(ss)) => {
             let mut resp = serde_json::json!({
                 "session_id": id,
                 "state": ss.state,
+                "history_version": ss.history_version,
+                "active_turn": null,
             });
             if let Some(turn_id) = ss.turn_id {
                 resp["turn_id"] = serde_json::Value::String(turn_id);
@@ -423,30 +495,17 @@ pub async fn handle_api_session_abort(
     }
 
     let session_key = format!("gw_{id}");
-
-    // Look up and cancel the token. Hold the lock only long enough to
-    // clone the token — cancellation itself does not need the lock.
-    let token = state
-        .cancel_tokens
-        .lock()
-        .expect("cancel_tokens lock poisoned")
-        .get(&session_key)
-        .cloned();
-
-    if let Some(token) = token {
-        token.cancel();
-        if let Some(turn_id) = state
-            .active_turn_ids
-            .lock()
-            .expect("active_turn_ids lock poisoned")
-            .get(&session_key)
-            .cloned()
-        {
-            state.ask_user_manager.cancel_turn(&id, &turn_id);
+    let outcome = match state.session_runtimes.get(&session_key) {
+        Some(runtime) => runtime.abort().await,
+        None => crate::session_runtime::AbortOutcome::NoActiveResponse,
+    };
+    match outcome {
+        crate::session_runtime::AbortOutcome::Aborted => {
+            tracing::info!(session_key, "session abort requested");
+            Json(serde_json::json!({ "status": "aborted" })).into_response()
         }
-        tracing::info!(session_key, "session abort requested");
-        Json(serde_json::json!({ "status": "aborted" })).into_response()
-    } else {
-        Json(serde_json::json!({ "status": "no_active_response" })).into_response()
+        crate::session_runtime::AbortOutcome::NoActiveResponse => {
+            Json(serde_json::json!({ "status": "no_active_response" })).into_response()
+        }
     }
 }

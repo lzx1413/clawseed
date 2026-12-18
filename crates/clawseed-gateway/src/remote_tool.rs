@@ -12,12 +12,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clawseed_api::tool::{ContentBlock, MediaReference, Tool, ToolPresentation, ToolResult};
 use clawseed_api::tool_context::ToolContext;
-use tokio::sync::{mpsc, oneshot};
+use parking_lot::Mutex;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::session_backend::SessionBackend;
 
 /// Default timeout for remote tool invocations (30 seconds).
 const REMOTE_TOOL_TIMEOUT_SECS: u64 = 30;
+/// Default wait for a provider to come online before failing a remote tool call.
+const DEFAULT_AVAILABILITY_WAIT_SECS: u64 = 5;
+
+/// Opaque per-connection identity used to bind remote tool providers.
+pub type ConnectionId = u64;
 
 /// Specification for a remote tool registered by WebSocket client.
 /// Re-exported from ws.rs for convenience.
@@ -68,6 +74,239 @@ pub struct RemoteToolAsset {
     pub path: String,
     /// Opaque media id (`med_*`) owned by the current session.
     pub media_id: String,
+}
+
+/// Dispatches remote tool calls to the WebSocket connection that provides them.
+///
+/// A session may have several live connections. Each connection owns its tool
+/// specs and request channel; routing prefers the connection that initiated the
+/// current turn, then the most recent registration. Once a call is sent to a
+/// specific connection it is never re-dispatched to another provider.
+pub struct RemoteToolHub {
+    inner: Mutex<HubInner>,
+    generation: watch::Sender<u64>,
+    wait_timeout: Duration,
+}
+
+struct HubInner {
+    providers: HashMap<ConnectionId, ProviderEntry>,
+    next_order: u64,
+    asset_store: Option<Arc<dyn SessionBackend>>,
+}
+
+struct ProviderEntry {
+    order: u64,
+    specs: HashMap<String, RemoteToolSpec>,
+    tx: mpsc::Sender<RemoteToolRequest>,
+}
+
+enum DispatchError {
+    NotConnected,
+}
+
+impl RemoteToolHub {
+    pub fn new(asset_store: Option<Arc<dyn SessionBackend>>) -> Self {
+        let wait_secs = std::env::var("CLAWSEED_REMOTE_TOOL_WAIT_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|&secs| secs > 0)
+            .unwrap_or(DEFAULT_AVAILABILITY_WAIT_SECS);
+        Self::with_wait_timeout(asset_store, Duration::from_secs(wait_secs))
+    }
+
+    pub fn with_wait_timeout(
+        asset_store: Option<Arc<dyn SessionBackend>>,
+        wait_timeout: Duration,
+    ) -> Self {
+        let (generation, _) = watch::channel(0u64);
+        Self {
+            inner: Mutex::new(HubInner {
+                providers: HashMap::new(),
+                next_order: 1,
+                asset_store,
+            }),
+            generation,
+            wait_timeout,
+        }
+    }
+
+    fn bump_generation(&self) {
+        self.generation.send_modify(|generation| *generation += 1);
+    }
+
+    /// Replace the tool specs registered by [connection_id].
+    pub fn register_tools(
+        &self,
+        connection_id: ConnectionId,
+        specs: Vec<RemoteToolSpec>,
+        tx: mpsc::Sender<RemoteToolRequest>,
+    ) {
+        let mut inner = self.inner.lock();
+        let order = inner.next_order;
+        inner.next_order += 1;
+        let mut merged = inner
+            .providers
+            .remove(&connection_id)
+            .map(|provider| provider.specs)
+            .unwrap_or_default();
+        for spec in specs {
+            merged.insert(spec.name.clone(), spec);
+        }
+        inner.providers.insert(
+            connection_id,
+            ProviderEntry {
+                order,
+                specs: merged,
+                tx,
+            },
+        );
+        drop(inner);
+        self.bump_generation();
+    }
+
+    /// Remove [connection_id]'s providers and return tool names that no other
+    /// connection in this session still provides.
+    pub fn unregister_connection(&self, connection_id: ConnectionId) -> Vec<String> {
+        let mut inner = self.inner.lock();
+        let Some(entry) = inner.providers.remove(&connection_id) else {
+            return Vec::new();
+        };
+        let mut orphaned = Vec::new();
+        for name in entry.specs.keys() {
+            if !inner
+                .providers
+                .values()
+                .any(|provider| provider.specs.contains_key(name))
+            {
+                orphaned.push(name.clone());
+            }
+        }
+        drop(inner);
+        self.bump_generation();
+        orphaned
+    }
+
+    /// Tool specs registered by one connection (used by `get_registered_tools`).
+    pub fn connection_tools(&self, connection_id: ConnectionId) -> Vec<RemoteToolSpec> {
+        let inner = self.inner.lock();
+        inner
+            .providers
+            .get(&connection_id)
+            .map(|provider| provider.specs.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Union of every online provider's specs; the latest registration wins on
+    /// name conflicts.
+    pub fn current_specs(&self) -> Vec<RemoteToolSpec> {
+        let inner = self.inner.lock();
+        let mut ordered: Vec<(&ProviderEntry, &RemoteToolSpec)> = inner
+            .providers
+            .values()
+            .flat_map(|provider| provider.specs.values().map(move |spec| (provider, spec)))
+            .collect();
+        ordered.sort_by_key(|(provider, spec)| (spec.name.clone(), provider.order));
+        let mut specs: HashMap<String, RemoteToolSpec> = HashMap::new();
+        for (_, spec) in ordered {
+            specs.insert(spec.name.clone(), spec.clone());
+        }
+        let mut specs: Vec<RemoteToolSpec> = specs.into_values().collect();
+        specs.sort_by(|left, right| left.name.cmp(&right.name));
+        specs
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner
+            .lock()
+            .providers
+            .values()
+            .all(|p| p.specs.is_empty())
+    }
+
+    pub fn build_tools(self: &Arc<Self>, preferred: Option<ConnectionId>) -> Vec<Box<dyn Tool>> {
+        self.current_specs()
+            .into_iter()
+            .map(|spec| {
+                Box::new(RemoteTool::from_hub(
+                    spec.name,
+                    spec.description,
+                    spec.parameters,
+                    Arc::clone(self),
+                    preferred,
+                )) as Box<dyn Tool>
+            })
+            .collect()
+    }
+
+    fn asset_store(&self) -> Option<Arc<dyn SessionBackend>> {
+        self.inner.lock().asset_store.clone()
+    }
+
+    fn choose_provider(
+        &self,
+        tool_name: &str,
+        preferred: Option<ConnectionId>,
+    ) -> Option<(ConnectionId, mpsc::Sender<RemoteToolRequest>)> {
+        let inner = self.inner.lock();
+        let candidates: Vec<(ConnectionId, u64, &mpsc::Sender<RemoteToolRequest>)> = inner
+            .providers
+            .iter()
+            .filter(|(_, provider)| provider.specs.contains_key(tool_name))
+            .map(|(id, provider)| (*id, provider.order, &provider.tx))
+            .collect();
+        if let Some(preferred) = preferred
+            && let Some((id, _, tx)) = candidates.iter().find(|(id, _, _)| *id == preferred)
+        {
+            return Some((*id, (*tx).clone()));
+        }
+        candidates
+            .into_iter()
+            .max_by_key(|(_, order, _)| *order)
+            .map(|(id, _, tx)| (id, (*tx).clone()))
+    }
+
+    /// Pick a provider (waiting up to the configured window for one to appear)
+    /// and send the request exactly once.
+    async fn dispatch(
+        &self,
+        call_id: String,
+        tool_name: &str,
+        args: serde_json::Value,
+        preferred: Option<ConnectionId>,
+    ) -> Result<oneshot::Receiver<RemoteToolResult>, DispatchError> {
+        let deadline = tokio::time::Instant::now() + self.wait_timeout;
+        let mut generation = self.generation.subscribe();
+        loop {
+            if let Some((_connection_id, tx)) = self.choose_provider(tool_name, preferred) {
+                let (response_tx, response_rx) = oneshot::channel();
+                let request = RemoteToolRequest {
+                    call_id: call_id.clone(),
+                    tool_name: tool_name.to_string(),
+                    args: args.clone(),
+                    response_tx,
+                };
+                match tx.send(request).await {
+                    Ok(()) => return Ok(response_rx),
+                    Err(_) => {
+                        // The provider went away before receiving the call;
+                        // nothing was dispatched to it, so retry selection.
+                        self.bump_generation();
+                        continue;
+                    }
+                }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(DispatchError::NotConnected);
+            }
+            if tokio::time::timeout(remaining, generation.changed())
+                .await
+                .is_err()
+            {
+                return Err(DispatchError::NotConnected);
+            }
+        }
+    }
 }
 
 /// Handle shared between ws.rs and RemoteTool instances.
@@ -129,6 +368,14 @@ impl RemoteToolRegistryHandle {
 ///
 /// When executed, sends a request to the WebSocket handler which forwards
 /// `tool_call_request` to the client. Waits for `tool_result` response.
+enum RemoteToolBackend {
+    Legacy(Arc<RemoteToolRegistryHandle>),
+    Hub {
+        hub: Arc<RemoteToolHub>,
+        preferred: Option<ConnectionId>,
+    },
+}
+
 pub struct RemoteTool {
     /// Tool name
     name: String,
@@ -136,12 +383,11 @@ pub struct RemoteTool {
     description: String,
     /// JSON schema for parameters
     parameters: serde_json::Value,
-    /// Handle for sending requests to ws.rs
-    handle: Arc<RemoteToolRegistryHandle>,
+    backend: RemoteToolBackend,
 }
 
 impl RemoteTool {
-    /// Create a new remote tool wrapper.
+    /// Create a new remote tool wrapper backed by a single connection handle.
     pub fn new(
         name: String,
         description: String,
@@ -152,7 +398,23 @@ impl RemoteTool {
             name,
             description,
             parameters,
-            handle,
+            backend: RemoteToolBackend::Legacy(handle),
+        }
+    }
+
+    /// Create a remote tool routed through a session-wide provider hub.
+    pub fn from_hub(
+        name: String,
+        description: String,
+        parameters: serde_json::Value,
+        hub: Arc<RemoteToolHub>,
+        preferred: Option<ConnectionId>,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            parameters,
+            backend: RemoteToolBackend::Hub { hub, preferred },
         }
     }
 }
@@ -177,32 +439,57 @@ impl Tool for RemoteTool {
         ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult> {
         let call_id = uuid::Uuid::new_v4().to_string();
-        let (response_tx, response_rx) = oneshot::channel();
-
-        let request = RemoteToolRequest {
-            call_id,
-            tool_name: self.name.clone(),
-            args,
-            response_tx,
+        let (response_rx, store, disconnected_error) = match &self.backend {
+            RemoteToolBackend::Legacy(handle) => {
+                let (response_tx, response_rx) = oneshot::channel();
+                let request = RemoteToolRequest {
+                    call_id,
+                    tool_name: self.name.clone(),
+                    args,
+                    response_tx,
+                };
+                // Send request to ws.rs handler
+                if handle.request_tx.send(request).await.is_err() {
+                    return Ok(ToolResult {
+                        media: Vec::new(),
+                        success: false,
+                        output: String::new(),
+                        error: Some("WebSocket handler not available".into()),
+                        presentation: None,
+                    });
+                }
+                (
+                    response_rx,
+                    handle.asset_store.clone(),
+                    "Response channel closed",
+                )
+            }
+            RemoteToolBackend::Hub { hub, preferred } => {
+                let response_rx = match hub.dispatch(call_id, &self.name, args, *preferred).await {
+                    Ok(rx) => rx,
+                    Err(DispatchError::NotConnected) => {
+                        return Ok(ToolResult {
+                            media: Vec::new(),
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!(
+                                "client_not_connected: no online client provides tool {}",
+                                self.name
+                            )),
+                            presentation: None,
+                        });
+                    }
+                };
+                (response_rx, hub.asset_store(), "client_disconnected")
+            }
         };
 
-        // Send request to ws.rs handler
-        if self.handle.request_tx.send(request).await.is_err() {
-            return Ok(ToolResult {
-                media: Vec::new(),
-                success: false,
-                output: String::new(),
-                error: Some("WebSocket handler not available".into()),
-                presentation: None,
-            });
-        }
-
-        // Wait for response with timeout
+        // Wait for response with timeout. Once dispatched, a call is never
+        // re-sent to another provider even if this connection drops.
         match tokio::time::timeout(Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS), response_rx).await
         {
-            Ok(Ok(result)) => {
-                let mut result = result;
-                materialize_remote_media(&self.handle, ctx, &mut result).await?;
+            Ok(Ok(mut result)) => {
+                materialize_remote_media_with_store(store.as_ref(), ctx, &mut result).await?;
                 Ok(ToolResult {
                     media: Vec::new(),
                     success: result.success,
@@ -215,7 +502,7 @@ impl Tool for RemoteTool {
                 media: Vec::new(),
                 success: false,
                 output: String::new(),
-                error: Some("Response channel closed".into()),
+                error: Some(disconnected_error.into()),
                 presentation: None,
             }),
             Err(_) => Ok(ToolResult {
@@ -231,8 +518,8 @@ impl Tool for RemoteTool {
     }
 }
 
-async fn materialize_remote_media(
-    handle: &RemoteToolRegistryHandle,
+async fn materialize_remote_media_with_store(
+    store: Option<&Arc<dyn SessionBackend>>,
     ctx: &dyn ToolContext,
     result: &mut RemoteToolResult,
 ) -> anyhow::Result<()> {
@@ -272,11 +559,9 @@ async fn materialize_remote_media(
         return Ok(());
     }
 
-    let backend = handle
-        .asset_store
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Media storage unavailable for remote tool output"))?
-        .clone();
+    let backend = store
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Media storage unavailable for remote tool output"))?;
     let user = ctx
         .user_context()
         .ok_or_else(|| anyhow::anyhow!("Missing session identity"))?;
@@ -716,5 +1001,152 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         assert!(names.contains(&"tool1"));
         assert!(names.contains(&"tool2"));
+    }
+    fn hub_spec(name: &str) -> RemoteToolSpec {
+        RemoteToolSpec {
+            name: name.into(),
+            description: format!("{name} tool"),
+            parameters: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_routes_to_preferred_provider_and_isolates_unregister() {
+        let hub = Arc::new(RemoteToolHub::with_wait_timeout(
+            None,
+            Duration::from_millis(50),
+        ));
+        let (tx_a, mut rx_a) = mpsc::channel(8);
+        let (tx_b, mut rx_b) = mpsc::channel(8);
+        hub.register_tools(1, vec![hub_spec("shared")], tx_a);
+        hub.register_tools(2, vec![hub_spec("shared")], tx_b);
+
+        let tool = hub
+            .build_tools(Some(1))
+            .into_iter()
+            .find(|tool| tool.name() == "shared")
+            .expect("shared tool");
+        let task = tokio::spawn(async move {
+            tool.execute(serde_json::json!({}), &StubToolContext)
+                .await
+                .unwrap()
+        });
+        let req = rx_a
+            .recv()
+            .await
+            .expect("preferred connection gets request");
+        req.response_tx
+            .send(RemoteToolResult {
+                success: true,
+                output: "from-a".into(),
+                error: None,
+                presentation: None,
+                assets: Vec::new(),
+            })
+            .unwrap();
+        let result = task.await.unwrap();
+        assert!(result.success);
+        assert_eq!(result.output, "from-a");
+        assert!(rx_b.try_recv().is_err());
+
+        // Disconnecting connection 1 keeps connection 2's provider alive.
+        assert!(hub.unregister_connection(1).is_empty());
+        assert_eq!(hub.connection_tools(2).len(), 1);
+        let orphaned = hub.unregister_connection(2);
+        assert_eq!(orphaned, vec!["shared".to_string()]);
+        assert!(hub.current_specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hub_dispatched_provider_disconnect_fails_without_replay() {
+        let hub = Arc::new(RemoteToolHub::with_wait_timeout(
+            None,
+            Duration::from_millis(50),
+        ));
+        let (tx_a, mut rx_a) = mpsc::channel(8);
+        let (tx_b, mut rx_b) = mpsc::channel(8);
+        hub.register_tools(1, vec![hub_spec("device_info")], tx_a);
+        hub.register_tools(2, vec![hub_spec("device_info")], tx_b);
+
+        let tool = hub
+            .build_tools(Some(1))
+            .into_iter()
+            .find(|tool| tool.name() == "device_info")
+            .expect("device tool");
+        let task = tokio::spawn(async move {
+            tool.execute(serde_json::json!({}), &StubToolContext)
+                .await
+                .unwrap()
+        });
+        let req = rx_a
+            .recv()
+            .await
+            .expect("request reached preferred connection");
+        // Connection drops without responding (simulating disconnect).
+        drop(req);
+        let result = task.await.unwrap();
+        assert!(!result.success);
+        assert!(result.error.unwrap().contains("client_disconnected"));
+        assert!(
+            rx_b.try_recv().is_err(),
+            "dispatched call must not be replayed to another provider"
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_waits_for_late_provider_then_dispatches() {
+        let hub = Arc::new(RemoteToolHub::with_wait_timeout(
+            None,
+            Duration::from_millis(500),
+        ));
+        let tool = RemoteTool::from_hub(
+            "late_tool".into(),
+            "Late".into(),
+            serde_json::json!({"type": "object"}),
+            hub.clone(),
+            None,
+        );
+        let task = tokio::spawn(async move {
+            tool.execute(serde_json::json!({}), &StubToolContext)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let (tx, mut rx) = mpsc::channel(8);
+        hub.register_tools(7, vec![hub_spec("late_tool")], tx);
+        let req = rx.recv().await.expect("late provider receives request");
+        req.response_tx
+            .send(RemoteToolResult {
+                success: true,
+                output: "late".into(),
+                error: None,
+                presentation: None,
+                assets: Vec::new(),
+            })
+            .unwrap();
+        let result = task.await.unwrap();
+        assert!(result.success);
+        assert_eq!(result.output, "late");
+    }
+
+    #[tokio::test]
+    async fn hub_without_provider_times_out_with_client_not_connected() {
+        let hub = Arc::new(RemoteToolHub::with_wait_timeout(
+            None,
+            Duration::from_millis(30),
+        ));
+        let tool = RemoteTool::from_hub(
+            "missing_tool".into(),
+            "Missing".into(),
+            serde_json::json!({"type": "object"}),
+            hub,
+            None,
+        );
+        let result = tool
+            .execute(serde_json::json!({}), &StubToolContext)
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert!(result.error.unwrap().contains("client_not_connected"));
     }
 }

@@ -19,6 +19,7 @@ pub mod remote_tool;
 mod session_attachments;
 pub mod session_backend;
 pub mod session_queue;
+pub mod session_runtime;
 pub mod session_sqlite;
 pub mod static_files;
 pub mod tls;
@@ -186,14 +187,9 @@ pub struct AppState {
     pub session_queue: Arc<session_queue::SessionActorQueue>,
     /// Shared canvas store for Live Canvas (A2UI) system
     pub canvas_store: CanvasStore,
-    /// Per-session cancellation tokens for aborting in-flight agent responses.
-    /// Key is session_key (e.g. `gw_<session_id>`), value is the token for the
-    /// current turn. Entries are inserted before each turn and removed after
-    /// completion (normal or cancelled).
-    pub cancel_tokens: Arc<
-        std::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
-    >,
-    pub active_turn_ids: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Per-session actor runtimes; authority for running state, active turn,
+    /// abort/delete and remote-tool routing.
+    pub session_runtimes: Arc<session_runtime::SessionRuntimeRegistry>,
     /// In-process structured interaction broker shared by all WebSocket sessions.
     pub ask_user_manager: Arc<ask_user::AskUserManager>,
     /// Registered workspaces (anchor + user project directories).
@@ -380,6 +376,8 @@ pub async fn run_gateway(
             let _ = background_event_tx.send(value);
         });
     let ask_user_manager = Arc::new(ask_user::AskUserManager::new(event_tx.clone()));
+    let session_runtimes = Arc::new(session_runtime::SessionRuntimeRegistry::new());
+    ask_user_manager.bind_runtimes(session_runtimes.clone());
 
     let (composio_key, composio_entity_id) = if config.composio.enabled {
         (
@@ -506,6 +504,17 @@ pub async fn run_gateway(
     };
 
     let session_backend = sqlite_backend.map(|backend| backend as Arc<dyn SessionBackend>);
+    if let Some(ref backend) = session_backend {
+        match backend.recover_interrupted_sessions() {
+            Ok(count) if count > 0 => {
+                tracing::info!(count, "Recovered sessions interrupted by restart");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Failed to recover interrupted sessions");
+            }
+        }
+    }
 
     // ── Workspace registry (anchor + registered project directories) ──
     let workspaces = {
@@ -798,8 +807,7 @@ pub async fn run_gateway(
         path_prefix: path_prefix.unwrap_or("").to_string(),
         web_dist_dir,
         canvas_store,
-        cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-        active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        session_runtimes,
         ask_user_manager,
         workspaces,
     };

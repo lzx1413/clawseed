@@ -1,0 +1,877 @@
+//! End-to-end tests for connection-independent session runtimes.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use clawseed_agent::security::pairing::PairingGuard;
+use clawseed_agent::tool_registry::DefaultToolRegistry;
+use clawseed_api::memory_traits::Memory;
+use clawseed_gateway::AppState;
+use clawseed_gateway::api::{
+    handle_api_session_abort, handle_api_session_delete, handle_api_session_messages,
+    handle_api_session_state, handle_api_sessions_list, handle_api_sessions_running,
+};
+use clawseed_gateway::session_backend::SessionBackend;
+use clawseed_gateway::session_sqlite::SqliteSessionBackend;
+use clawseed_gateway::ws::handle_ws_chat;
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
+use parking_lot::Mutex;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+struct MockMemory;
+
+#[async_trait::async_trait]
+impl Memory for MockMemory {
+    fn name(&self) -> &str {
+        "mock"
+    }
+    async fn store(
+        &self,
+        _key: &str,
+        _content: &str,
+        _category: clawseed_api::memory_traits::MemoryCategory,
+        _session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn recall(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _session_id: Option<&str>,
+        _since: Option<&str>,
+        _until: Option<&str>,
+        _search_mode: Option<clawseed_api::memory_traits::SearchMode>,
+    ) -> anyhow::Result<Vec<clawseed_api::memory_traits::MemoryEntry>> {
+        Ok(Vec::new())
+    }
+    async fn get(
+        &self,
+        _key: &str,
+    ) -> anyhow::Result<Option<clawseed_api::memory_traits::MemoryEntry>> {
+        Ok(None)
+    }
+    async fn list(
+        &self,
+        _category: Option<&clawseed_api::memory_traits::MemoryCategory>,
+        _session_id: Option<&str>,
+    ) -> anyhow::Result<Vec<clawseed_api::memory_traits::MemoryEntry>> {
+        Ok(Vec::new())
+    }
+    async fn forget(&self, _key: &str) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    async fn count(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+    async fn health_check(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Clone)]
+enum MockReply {
+    Text { chunks: Vec<String>, delay_ms: u64 },
+    ToolCalls(Vec<clawseed_api::provider::ToolCall>),
+}
+
+impl MockReply {
+    fn text(chunks: &[&str], delay_ms: u64) -> Self {
+        Self::Text {
+            chunks: chunks.iter().map(|s| (*s).to_string()).collect(),
+            delay_ms,
+        }
+    }
+}
+
+type MockQueue = Arc<Mutex<VecDeque<MockReply>>>;
+
+async fn mock_chat(State(queue): State<MockQueue>, body: String) -> impl IntoResponse {
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_stream = parsed["stream"].as_bool().unwrap_or(false);
+    let reply = queue
+        .lock()
+        .pop_front()
+        .unwrap_or_else(|| MockReply::text(&["done"], 0));
+    let (chunks, tool_calls, delay_ms) = match reply {
+        MockReply::Text { chunks, delay_ms } => (chunks, Vec::new(), delay_ms),
+        MockReply::ToolCalls(calls) => (Vec::new(), calls, 0),
+    };
+    let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
+    if !is_stream {
+        let content = chunks.concat();
+        let tool_calls_json: Vec<serde_json::Value> = tool_calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| {
+                serde_json::json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                    "index": index
+                })
+            })
+            .collect();
+        return axum::Json(serde_json::json!({
+            "id": chat_id,
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": if tool_calls_json.is_empty() { serde_json::Value::Null } else { serde_json::Value::Array(tool_calls_json) },
+                },
+                "finish_reason": if tool_calls.is_empty() { "stop" } else { "tool_calls" }
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        }))
+        .into_response();
+    }
+
+    let role_chunk = serde_json::json!({
+        "id": chat_id,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]
+    })
+    .to_string();
+    let mut content_frames = Vec::new();
+    for chunk in &chunks {
+        content_frames.push(format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"content": chunk}, "finish_reason": null}]
+            })
+        ));
+    }
+    let mut tool_frames = Vec::new();
+    for (index, call) in tool_calls.iter().enumerate() {
+        tool_frames.push(format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {
+                    "tool_calls": [{
+                        "index": index,
+                        "id": call.id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments}
+                    }]
+                }, "finish_reason": null}]
+            })
+        ));
+    }
+    let finish = if tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    let finish_frame = format!(
+        "data: {}\n\n",
+        serde_json::json!({
+            "id": chat_id,
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]
+        })
+    );
+    let mut usage_frame = String::new();
+    if parsed
+        .pointer("/stream_options/include_usage")
+        .and_then(|value| value.as_bool())
+        == Some(true)
+    {
+        usage_frame = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices": [],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            })
+        );
+    }
+
+    if delay_ms == 0 {
+        let mut body = format!("data: {role_chunk}\n\n");
+        body.push_str(&content_frames.concat());
+        body.push_str(&tool_frames.concat());
+        body.push_str(&finish_frame);
+        body.push_str(&usage_frame);
+        body.push_str("data: [DONE]\n\n");
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream".to_string())],
+            body,
+        )
+            .into_response();
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(32);
+    tokio::spawn(async move {
+        let _ = tx.send(Ok(format!("data: {role_chunk}\n\n"))).await;
+        for frame in content_frames {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            if tx.send(Ok(frame)).await.is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Ok(finish_frame)).await;
+        if !usage_frame.is_empty() {
+            let _ = tx.send(Ok(usage_frame)).await;
+        }
+        let _ = tx.send(Ok("data: [DONE]\n\n".to_string())).await;
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/event-stream".to_string())],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+fn make_config(
+    api_addr: std::net::SocketAddr,
+    workspace: &std::path::Path,
+) -> clawseed_config::schema::Config {
+    let mut config = clawseed_config::schema::Config {
+        workspace_dir: workspace.to_path_buf(),
+        ..Default::default()
+    };
+    config.user_model.enabled = false;
+    config.providers.fallback = Some("openai".into());
+    config.providers.models.insert(
+        "openai".into(),
+        clawseed_config::schema::ModelProviderConfig {
+            vision: Default::default(),
+            api_key: Some("test-key".into()),
+            base_url: Some(format!("http://{api_addr}/v1")),
+            model: Some("test-model".into()),
+            name: None,
+            api_path: None,
+            temperature: None,
+            models: vec!["test-model".into()],
+            timeout_secs: None,
+            extra_headers: Default::default(),
+            wire_api: None,
+            max_tokens: None,
+            context_window_tokens: None,
+            model_context_windows: Default::default(),
+            reasoning_effort: None,
+            reasoning_levels: None,
+            provider_extra: None,
+            merge_system_into_user: false,
+        },
+    );
+    config
+}
+
+fn make_state(config: clawseed_config::schema::Config, api_addr: std::net::SocketAddr) -> AppState {
+    let provider: Arc<dyn clawseed_api::provider::Provider> = Arc::from(
+        clawseed_providers::create_resilient_provider_with_options(
+            "openai",
+            Some("test-key"),
+            Some(&format!("http://{api_addr}/v1")),
+            &clawseed_config::schema::ReliabilityConfig {
+                max_retries: 0,
+                ..Default::default()
+            },
+            &clawseed_providers::ProviderRuntimeOptions::default(),
+        )
+        .unwrap(),
+    );
+    AppState {
+        config: Arc::new(Mutex::new(config)),
+        provider,
+        model: "test-model".into(),
+        temperature: 0.0,
+        mem: Arc::new(MockMemory),
+        user_profile_store: None,
+        auto_save: false,
+        webhook_secret_hash: None,
+        pairing: Arc::new(PairingGuard::new(false, &[])),
+        trust_forwarded_headers: false,
+        rate_limiter: Arc::new(clawseed_gateway::GatewayRateLimiter::new(100, 100, 100)),
+        auth_limiter: Arc::new(clawseed_gateway::auth_rate_limit::AuthRateLimiter::new()),
+        idempotency_store: Arc::new(clawseed_gateway::IdempotencyStore::new(
+            Duration::from_secs(300),
+            1000,
+        )),
+        observer: Arc::new(clawseed_agent::observability::NoopObserver),
+        tool_registry: Arc::new(DefaultToolRegistry::new()),
+        shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
+        shared_tool_sources: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+        plugin_sessions: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+        tools_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        skill_index: Arc::new(parking_lot::RwLock::new(Vec::new())),
+        skills_excluded: Arc::new(std::sync::Mutex::new(Vec::new())),
+        cost_tracker: None,
+        event_tx: tokio::sync::broadcast::channel(64).0,
+        event_buffer: Arc::new(clawseed_gateway::EventBuffer::new(16)),
+        maintenance_lock: Default::default(),
+        shutdown_tx: tokio::sync::watch::channel(false).0,
+        node_registry: Arc::new(clawseed_gateway::NodeRegistry::new(16)),
+        session_backend: None,
+        session_queue: Arc::new(clawseed_gateway::session_queue::SessionActorQueue::new(
+            8, 30, 600,
+        )),
+        workspaces: Arc::new(parking_lot::Mutex::new(
+            clawseed_gateway::workspace_registry::WorkspaceRegistry::ephemeral(),
+        )),
+        path_prefix: String::new(),
+        web_dist_dir: None,
+        canvas_store: clawseed_agent::tools::CanvasStore::new(),
+        session_runtimes: Arc::new(
+            clawseed_gateway::session_runtime::SessionRuntimeRegistry::new(),
+        ),
+        ask_user_manager: Arc::new(clawseed_gateway::ask_user::AskUserManager::new(
+            tokio::sync::broadcast::channel(1).0,
+        )),
+    }
+}
+
+struct TestEnv {
+    addr: std::net::SocketAddr,
+    state: AppState,
+    backend: Arc<SqliteSessionBackend>,
+    _tmp: tempfile::TempDir,
+    _api_task: tokio::task::JoinHandle<()>,
+    _gateway_task: tokio::task::JoinHandle<()>,
+}
+
+async fn setup(replies: Vec<MockReply>) -> TestEnv {
+    setup_with(replies, |_| {}).await
+}
+
+async fn setup_with(replies: Vec<MockReply>, configure: impl FnOnce(&mut AppState)) -> TestEnv {
+    let tmp = tempfile::tempdir().unwrap();
+    let queue: MockQueue = Arc::new(Mutex::new(replies.into_iter().collect()));
+    let api = Router::new()
+        .route("/v1/chat/completions", post(mock_chat))
+        .with_state(queue);
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_task = tokio::spawn(async move { axum::serve(api_listener, api).await.unwrap() });
+
+    let config = make_config(api_addr, tmp.path());
+    let mut state = make_state(config, api_addr);
+    let backend = Arc::new(SqliteSessionBackend::new(tmp.path()).unwrap());
+    state.session_backend = Some(backend.clone());
+    configure(&mut state);
+    let app = Router::new()
+        .route("/ws/chat", get(handle_ws_chat))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gateway_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    TestEnv {
+        addr,
+        state,
+        backend,
+        _tmp: tmp,
+        _api_task: api_task,
+        _gateway_task: gateway_task,
+    }
+}
+
+async fn connect(
+    addr: std::net::SocketAddr,
+    session_id: &str,
+) -> (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    serde_json::Value,
+) {
+    let (socket, _) = connect_async(format!(
+        "ws://{addr}/ws/chat?session_id={session_id}&name=TestSession"
+    ))
+    .await
+    .unwrap();
+    let (mut tx, mut rx) = socket.split();
+    let started = expect_type(&mut rx, "session_start").await;
+    tx.send(Message::Text("{\"type\":\"connect\"}".into()))
+        .await
+        .unwrap();
+    expect_type(&mut rx, "connected").await;
+    (tx, rx, started)
+}
+
+async fn expect_type(
+    rx: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    expected: &str,
+) -> serde_json::Value {
+    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            msg = rx.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if value["type"].as_str() == Some(expected) {
+                            return value;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => panic!("closed while waiting for {expected}"),
+                    Some(Err(error)) => panic!("ws error while waiting for {expected}: {error}"),
+                    _ => {}
+                }
+            }
+            _ = &mut deadline => panic!("timeout waiting for {expected}"),
+        }
+    }
+}
+
+async fn response_json(response: axum::response::Response) -> serde_json::Value {
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn wait_for_idle(state: &AppState, session_id: &str) {
+    let key = format!("gw_{session_id}");
+    for _ in 0..200 {
+        if let Some(runtime) = state.session_runtimes.get(&key)
+            && let Some(snapshot) = runtime.snapshot().await
+            && snapshot.state == "idle"
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("session {session_id} never became idle");
+}
+
+#[tokio::test]
+async fn disconnect_mid_turn_keeps_running_and_persists_result() {
+    let env = setup(vec![MockReply::text(&["hello ", "world", "!"], 150)]).await;
+    let (mut tx, mut rx, started) = connect(env.addr, "disc").await;
+    assert!(started["epoch"].is_string());
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let chunk = expect_type(&mut rx, "chunk").await;
+    assert!(chunk["seq"].as_u64().is_some());
+    assert!(chunk["turn_id"].is_string());
+
+    // While running, REST state exposes live progress and history_version excludes
+    // streaming placeholder updates.
+    let live = response_json(
+        handle_api_session_state(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("disc".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(live["state"], "running");
+    assert_eq!(live["history_version"], 1);
+    assert!(live["active_turn"]["text"].is_string());
+    assert!(
+        live["active_turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("hello ")
+    );
+    assert_eq!(live["epoch"], started["epoch"]);
+    assert!(live["seq"].as_u64().unwrap() >= 2);
+
+    let list = response_json(
+        handle_api_sessions_list(State(env.state.clone()), HeaderMap::new())
+            .await
+            .into_response(),
+    )
+    .await;
+    let entry = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["session_id"] == "disc")
+        .unwrap();
+    assert_eq!(entry["state"], "running");
+    assert_eq!(entry["running"], true);
+    assert!(entry["turn_id"].is_string());
+    let running = response_json(
+        handle_api_sessions_running(State(env.state.clone()), HeaderMap::new())
+            .await
+            .into_response(),
+    )
+    .await;
+    assert!(
+        running["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["session_id"] == "disc")
+    );
+
+    let streaming = response_json(
+        handle_api_session_messages(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("disc".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    let messages = streaming["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["status"], "streaming");
+    assert!(messages[1]["turn_id"].is_string());
+    assert_eq!(streaming["history_version"], 1);
+
+    // Dropping the socket must not cancel the turn.
+    drop(tx);
+    drop(rx);
+    wait_for_idle(&env.state, "disc").await;
+
+    let history = env.backend.load_with_presentations("gw_disc");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[1].content, "hello world!");
+    assert_eq!(history[1].status, "complete");
+    assert!(history[1].turn_id.is_some());
+    assert_eq!(env.backend.history_version("gw_disc"), 2);
+
+    let final_state = response_json(
+        handle_api_session_state(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("disc".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(final_state["state"], "idle");
+    assert!(final_state["active_turn"].is_null());
+    assert_eq!(final_state["history_version"], 2);
+}
+
+#[tokio::test]
+async fn rest_abort_after_disconnect_persists_interrupted_turn() {
+    let env = setup(vec![MockReply::text(&["partial ", "answer"], 250)]).await;
+    let (mut tx, mut rx, _) = connect(env.addr, "abort-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+    drop(tx);
+    drop(rx);
+
+    let aborted = response_json(
+        handle_api_session_abort(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("abort-me".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(aborted["status"], "aborted");
+    wait_for_idle(&env.state, "abort-me").await;
+
+    let history = env.backend.load_with_presentations("gw_abort-me");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].status, "interrupted");
+    assert!(history[1].content.contains("partial"));
+    assert!(history[1].content.contains("[interrupted by user]"));
+    assert_eq!(env.backend.history_version("gw_abort-me"), 2);
+}
+
+#[tokio::test]
+async fn delete_during_turn_waits_for_exit_and_purges() {
+    let env = setup(vec![MockReply::text(&["long ", "answer"], 200)]).await;
+    let (mut tx, mut rx, _) = connect(env.addr, "delete-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+
+    let deleted = response_json(
+        handle_api_session_delete(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("delete-me".to_string()),
+            axum::extract::Query(HashMap::new()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(deleted["deleted"], true);
+    assert!(env.backend.is_session_deleted("gw_delete-me").unwrap());
+    assert!(env.backend.load("gw_delete-me").is_empty());
+    assert!(env.state.session_runtimes.get("gw_delete-me").is_none());
+}
+
+#[tokio::test]
+async fn concurrent_regenerate_allows_only_one_turn() {
+    let env = setup(vec![
+        MockReply::text(&["original"], 0),
+        MockReply::text(&["regenerated"], 150),
+    ])
+    .await;
+    let (mut tx1, mut rx1, _) = connect(env.addr, "regen").await;
+    let (mut tx2, mut rx2, _) = connect(env.addr, "regen").await;
+    tx1.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx1, "done").await;
+    expect_type(&mut rx2, "done").await;
+
+    let frame = serde_json::json!({"type": "regenerate"}).to_string();
+    tx1.send(Message::Text(frame.clone().into())).await.unwrap();
+    tx2.send(Message::Text(frame.into())).await.unwrap();
+
+    async fn collect_outcome(
+        rx: &mut futures_util::stream::SplitStream<
+            tokio_tungstenite::WebSocketStream<
+                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+            >,
+        >,
+    ) -> (bool, bool) {
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        let mut saw_done = false;
+        let mut saw_busy = false;
+        loop {
+            tokio::select! {
+                msg = rx.next() => {
+                    match msg {
+                        Some(Ok(Message::Text(text))) => {
+                            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                            match value["type"].as_str() {
+                                Some("done") => saw_done = true,
+                                Some("error") if value["code"] == "SESSION_BUSY" => saw_busy = true,
+                                _ => {}
+                            }
+                            if saw_done {
+                                return (saw_done, saw_busy);
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => return (saw_done, saw_busy),
+                        _ => {}
+                    }
+                }
+                _ = &mut deadline => return (saw_done, saw_busy),
+            }
+        }
+    }
+    let ((done1, busy1), (done2, busy2)) =
+        tokio::join!(collect_outcome(&mut rx1), collect_outcome(&mut rx2));
+    assert!(done1 && done2, "both subscribers observe the winning done");
+    assert!(busy1 ^ busy2, "exactly one regenerate is rejected as busy");
+
+    let history = env.backend.load("gw_regen");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].content, "regenerated");
+}
+
+#[tokio::test]
+async fn ask_user_state_lives_in_runtime_and_answers_are_broadcast() {
+    let env = setup_with(
+        vec![
+            MockReply::ToolCalls(vec![clawseed_api::provider::ToolCall {
+                id: "call_q".into(),
+                name: "ask_user".into(),
+                arguments: r#"{"type":"text","question":"What is your name?"}"#.into(),
+            }]),
+            MockReply::text(&["Hello Ada"], 0),
+        ],
+        |state| {
+            let tool: Arc<dyn clawseed_api::tool::Tool> = Arc::new(
+                clawseed_tools::ask_user::AskUserTool::new(state.ask_user_manager.clone()),
+            );
+            *state.shared_builtin_tools.write() = Arc::from([tool]);
+        },
+    )
+    .await;
+    let (mut tx1, mut rx1, _) = connect(env.addr, "ask-user").await;
+    let (mut tx2, mut rx2, _) = connect(env.addr, "ask-user").await;
+    tx1.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "ask me"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    let request1 = expect_type(&mut rx1, "ask_user_request").await;
+    let request2 = expect_type(&mut rx2, "ask_user_request").await;
+    assert_eq!(request1["request_id"], request2["request_id"]);
+    assert_eq!(request1["question"], "What is your name?");
+    assert!(request1["seq"].as_u64().is_some());
+    assert!(request1["turn_id"].is_string());
+
+    let state_json = response_json(
+        handle_api_session_state(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("ask-user".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(state_json["state"], "running");
+    assert_eq!(
+        state_json["active_turn"]["pending_question"]["request_id"],
+        request1["request_id"]
+    );
+    assert_eq!(
+        state_json["active_turn"]["pending_question"]["question"],
+        "What is your name?"
+    );
+
+    tx2.send(Message::Text(
+        serde_json::json!({
+            "type": "ask_user_response",
+            "request_id": request1["request_id"],
+            "turn_id": request1["turn_id"],
+            "tool_call_id": request1["tool_call_id"],
+            "status": "accepted",
+            "answer": "Ada",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let ack = expect_type(&mut rx2, "ask_user_ack").await;
+    assert_eq!(ack["status"], "accepted");
+    let broadcast2 = expect_type(&mut rx2, "ask_user_acknowledged").await;
+    assert_eq!(broadcast2["status"], "accepted");
+    let broadcast1 = expect_type(&mut rx1, "ask_user_acknowledged").await;
+    assert_eq!(broadcast1["request_id"], request1["request_id"]);
+    let done = expect_type(&mut rx1, "done").await;
+    assert_eq!(done["full_response"], "Hello Ada");
+    let done2 = expect_type(&mut rx2, "done").await;
+    assert_eq!(done2["full_response"], "Hello Ada");
+    wait_for_idle(&env.state, "ask-user").await;
+}
+
+#[tokio::test]
+async fn remote_tool_registration_is_isolated_per_connection() {
+    let env = setup(vec![]).await;
+    let (mut tx1, mut rx1, _) = connect(env.addr, "remote-tools").await;
+    let (mut tx2, mut rx2, _) = connect(env.addr, "remote-tools").await;
+    let spec = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "description": "remote tool",
+            "parameters": {"type": "object", "properties": {}}
+        })
+    };
+    tx1.send(Message::Text(
+        serde_json::json!({
+            "type": "register_tools",
+            "tools": [spec("shared_tool"), spec("only_conn1_tool")]
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack1 = expect_type(&mut rx1, "tools_registered").await;
+    assert_eq!(ack1["registered"], 2);
+    tx2.send(Message::Text(
+        serde_json::json!({
+            "type": "register_tools",
+            "tools": [spec("shared_tool")]
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack2 = expect_type(&mut rx2, "tools_registered").await;
+    assert_eq!(ack2["registered"], 1);
+    assert!(env.state.tool_registry.get_entry("shared_tool").is_some());
+    assert!(
+        env.state
+            .tool_registry
+            .get_entry("only_conn1_tool")
+            .is_some()
+    );
+
+    drop(tx1);
+    drop(rx1);
+    for _ in 0..100 {
+        if env
+            .state
+            .tool_registry
+            .get_entry("only_conn1_tool")
+            .is_none()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        env.state
+            .tool_registry
+            .get_entry("only_conn1_tool")
+            .is_none()
+    );
+    assert!(
+        env.state.tool_registry.get_entry("shared_tool").is_some(),
+        "shared tool must survive while another connection still provides it"
+    );
+
+    // Connection 2 still lists and can use its registration.
+    tx2.send(Message::Text(
+        serde_json::json!({"type": "get_registered_tools"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let tools = expect_type(&mut rx2, "registered_tools").await;
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(tools["tools"][0]["name"], "shared_tool");
+}

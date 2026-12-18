@@ -24,6 +24,8 @@ pub trait MediaUploadHandle: Send {
 /// from `ChatMessage`: it is rendered by clients but never sent back to an LLM.
 #[derive(Debug, Clone)]
 pub struct PersistedMessage {
+    /// Stable row identity, when the backend exposes one.
+    pub id: Option<i64>,
     pub role: String,
     pub content: String,
     pub attachments: Vec<ImageAttachment>,
@@ -34,6 +36,25 @@ pub struct PersistedMessage {
     pub metrics: Option<clawseed_api::provider::ResponseMetrics>,
     /// UI-only thinking/tool timeline for the completed assistant turn.
     pub timeline: Option<serde_json::Value>,
+    /// Turn that produced this message, when known.
+    pub turn_id: Option<String>,
+    /// Delivery status: `complete`, `streaming` or `interrupted`.
+    pub status: String,
+}
+
+/// Atomic commit payload for a finished (or interrupted) assistant turn.
+pub struct AssistantTurnCommit<'a> {
+    pub turn_id: &'a str,
+    pub content: &'a str,
+    /// `complete` or `interrupted`.
+    pub status: &'a str,
+    /// Whether a `streaming` placeholder row was already written for this turn.
+    pub placeholder_saved: bool,
+    pub metrics: Option<&'a clawseed_api::provider::ResponseMetrics>,
+    pub presentation: Option<&'a ToolPresentation>,
+    pub timeline: Option<&'a serde_json::Value>,
+    pub enriched_user_content: Option<&'a str>,
+    pub compaction: Option<&'a ContextCompaction>,
 }
 
 /// Metadata for a persisted session.
@@ -68,6 +89,8 @@ pub struct SessionState {
     pub turn_id: Option<String>,
     /// When the current turn started (if running).
     pub turn_started_at: Option<DateTime<Utc>>,
+    /// Committed history watermark; streaming placeholder updates do not bump it.
+    pub history_version: u64,
 }
 
 /// Trait for session persistence backends.
@@ -277,6 +300,7 @@ pub trait SessionBackend: Send + Sync + 'static {
         self.load(session_key)
             .into_iter()
             .map(|message| PersistedMessage {
+                id: None,
                 role: message.role,
                 content: message.content,
                 attachments: message.attachments,
@@ -284,6 +308,8 @@ pub trait SessionBackend: Send + Sync + 'static {
                 presentation: None,
                 metrics: None,
                 timeline: None,
+                turn_id: None,
+                status: "complete".to_string(),
             })
             .collect()
     }
@@ -293,6 +319,73 @@ pub trait SessionBackend: Send + Sync + 'static {
 
     /// Update the last assistant message in a session (for streaming partial content).
     fn update_last(&self, session_key: &str, message: &ChatMessage) -> anyhow::Result<()>;
+
+    /// Write or update the streaming assistant placeholder for [turn_id].
+    /// Crash-recovery projection only: must not bump `history_version`.
+    fn append_streaming_placeholder(
+        &self,
+        session_key: &str,
+        _turn_id: &str,
+        content: &str,
+    ) -> anyhow::Result<()> {
+        self.append(session_key, &ChatMessage::assistant(content))
+    }
+
+    /// Update the streaming placeholder for [turn_id] without bumping
+    /// `history_version`.
+    fn update_streaming_placeholder(
+        &self,
+        session_key: &str,
+        _turn_id: &str,
+        content: &str,
+    ) -> anyhow::Result<()> {
+        self.update_last(session_key, &ChatMessage::assistant(content))
+    }
+
+    /// Commit a finished or interrupted assistant turn (plus UI-only metadata,
+    /// enriched user content and compaction) and bump `history_version`.
+    /// Implementations should make this atomic so clients never observe a
+    /// half-written turn.
+    fn commit_assistant_turn(
+        &self,
+        session_key: &str,
+        commit: &AssistantTurnCommit<'_>,
+    ) -> anyhow::Result<u64> {
+        let assistant = ChatMessage::assistant(commit.content);
+        if commit.placeholder_saved {
+            self.update_last(session_key, &assistant)?;
+        } else {
+            self.append(session_key, &assistant)?;
+        }
+        if let Some(metrics) = commit.metrics {
+            let _ = self.set_last_assistant_metrics(session_key, metrics);
+        }
+        if let Some(presentation) = commit.presentation {
+            let _ = self.set_last_assistant_presentation(session_key, presentation);
+        }
+        if let Some(timeline) = commit.timeline {
+            let _ = self.set_last_assistant_timeline(session_key, timeline);
+        }
+        if let Some(enriched) = commit.enriched_user_content {
+            let _ = self.update_last_user(session_key, &ChatMessage::user(enriched));
+        }
+        if let Some(compaction) = commit.compaction {
+            let _ = self.save_compaction(session_key, compaction);
+        }
+        Ok(self.history_version(session_key))
+    }
+
+    /// Committed history watermark for a session (0 for backends without one).
+    fn history_version(&self, _session_key: &str) -> u64 {
+        0
+    }
+
+    /// Startup recovery: sessions left `running` become idle and unfinished
+    /// `streaming` assistant placeholders are marked `interrupted` without
+    /// replaying any work. Returns the number of repaired sessions.
+    fn recover_interrupted_sessions(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
 
     /// Update the last user message in a session (to persist enriched content
     /// — timestamp prefix + memory context — so session resume preserves prompt

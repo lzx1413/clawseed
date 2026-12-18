@@ -155,6 +155,7 @@ pub async fn handle_api_workspace_sessions(
     let Some(workspace) = workspace else {
         return registry_error(RegistryError::NotFound);
     };
+    let snapshots = state.session_runtimes.snapshots().await;
     let sessions: Vec<serde_json::Value> = backend
         .list_sessions_with_metadata()
         .iter()
@@ -162,7 +163,23 @@ pub async fn handle_api_workspace_sessions(
             meta.workspace_id.as_deref() == Some(workspace.id.as_str())
                 || (is_default && meta.workspace_id.is_none())
         })
-        .filter_map(|meta| super::sessions::session_entry_json(meta, Some(&workspace.title)))
+        .filter_map(|meta| {
+            let (runtime_state, turn_id): (Option<String>, Option<String>) =
+                if let Some(snapshot) = snapshots.get(&meta.key) {
+                    (Some(snapshot.state.clone()), snapshot.turn_id.clone())
+                } else {
+                    match backend.get_session_state(&meta.key) {
+                        Ok(Some(ss)) => (Some(ss.state), ss.turn_id),
+                        _ => (None, None),
+                    }
+                };
+            super::sessions::session_entry_json(
+                meta,
+                Some(&workspace.title),
+                runtime_state.as_deref().unwrap_or("idle"),
+                turn_id.as_deref(),
+            )
+        })
         .collect();
     Json(serde_json::json!({ "sessions": sessions })).into_response()
 }

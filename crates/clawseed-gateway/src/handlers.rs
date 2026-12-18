@@ -833,8 +833,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -903,8 +902,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -1160,8 +1158,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -1246,8 +1243,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -1340,8 +1336,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -1409,8 +1404,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),
@@ -1483,8 +1477,7 @@ mod tests {
                 crate::workspace_registry::WorkspaceRegistry::ephemeral(),
             )),
             canvas_store: CanvasStore::new(),
-            cancel_tokens: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            active_turn_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            session_runtimes: Arc::new(crate::session_runtime::SessionRuntimeRegistry::new()),
             ask_user_manager: Arc::new(crate::ask_user::AskUserManager::new(
                 tokio::sync::broadcast::channel(1).0,
             )),

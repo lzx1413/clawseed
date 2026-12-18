@@ -792,6 +792,21 @@ impl Agent {
         }
     }
 
+    /// Replace the session's remote tool set with the currently available
+    /// specs (called at turn boundaries so disconnected providers disappear).
+    pub fn sync_remote_tools(&mut self, tools: Vec<Box<dyn Tool>>, session: String) {
+        if let Some(reg) = self
+            .tool_registry
+            .as_any()
+            .downcast_ref::<crate::tool_registry::DefaultToolRegistry>()
+        {
+            reg.unregister_by_source(&ToolSource::Remote {
+                session: session.clone(),
+            });
+        }
+        self.add_remote_tools(tools, session);
+    }
+
     /// Replace plugin-sourced tools with the current shared bundle and refresh
     /// admission filters. Built-in, MCP and Remote entries are untouched.
     ///

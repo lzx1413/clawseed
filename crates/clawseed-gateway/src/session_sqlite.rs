@@ -63,6 +63,7 @@ impl SqliteSessionBackend {
                 turn_id         TEXT,
                 turn_started_at TEXT,
                 user_id         TEXT,
+                history_version INTEGER NOT NULL DEFAULT 0,
                 created_at      TEXT NOT NULL,
                 last_activity   TEXT NOT NULL
             );
@@ -72,6 +73,8 @@ impl SqliteSessionBackend {
                 role        TEXT NOT NULL,
                 content     TEXT NOT NULL,
                 created_at  TEXT NOT NULL,
+                turn_id     TEXT,
+                status      TEXT NOT NULL DEFAULT 'complete',
                 FOREIGN KEY (session_key) REFERENCES sessions(session_key) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_key);
@@ -247,6 +250,34 @@ impl SqliteSessionBackend {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);",
         )?;
+
+        // History/turn metadata migration: per-turn status and committed
+        // history watermark (used for reconnect reconciliation).
+        let session_columns: std::collections::HashSet<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        if !session_columns.contains("history_version") {
+            conn.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN history_version INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        let message_columns: std::collections::HashSet<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        if !message_columns.contains("turn_id") {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN turn_id TEXT;")?;
+        }
+        if !message_columns.contains("status") {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'complete';",
+            )?;
+        }
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -677,7 +708,7 @@ impl SessionBackend for SqliteSessionBackend {
     fn load_with_presentations(&self, session_key: &str) -> Vec<PersistedMessage> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, tl.timeline_json, m.media_json
+            "SELECT m.id, m.role, m.content, p.presentation_json, m.attachments_json, stats.metrics_json, tl.timeline_json, m.media_json, m.turn_id, m.status
              FROM messages m
              LEFT JOIN message_presentations p ON p.message_id = m.id
              LEFT JOIN message_metrics stats ON stats.message_id = m.id
@@ -690,13 +721,16 @@ impl SessionBackend for SqliteSessionBackend {
         };
         let Ok(rows) = stmt.query_map(params![session_key], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                decode_attachments(row.get(3)?, 3)?,
-                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                decode_attachments(row.get(4)?, 4)?,
                 row.get::<_, Option<String>>(5)?,
-                decode_media(row.get(6)?, 6)?,
+                row.get::<_, Option<String>>(6)?,
+                decode_media(row.get(7)?, 7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
             ))
         }) else {
             return Vec::new();
@@ -704,6 +738,7 @@ impl SessionBackend for SqliteSessionBackend {
 
         rows.filter_map(|row| {
             let (
+                id,
                 role,
                 content,
                 presentation_json,
@@ -711,11 +746,14 @@ impl SessionBackend for SqliteSessionBackend {
                 metrics_json,
                 timeline_json,
                 media,
+                turn_id,
+                status,
             ) = row.ok()?;
             let presentation = presentation_json
                 .as_deref()
                 .and_then(|json| serde_json::from_str::<ToolPresentation>(json).ok());
             Some(PersistedMessage {
+                id: Some(id),
                 role,
                 content,
                 attachments,
@@ -727,6 +765,8 @@ impl SessionBackend for SqliteSessionBackend {
                 timeline: timeline_json
                     .as_deref()
                     .and_then(|json| serde_json::from_str(json).ok()),
+                turn_id,
+                status: status.unwrap_or_else(|| "complete".to_string()),
             })
         })
         .collect()
@@ -741,7 +781,7 @@ impl SessionBackend for SqliteSessionBackend {
             params![session_key, message.role, message.content, now, serde_json::to_string(&message.attachments)?, serde_json::to_string(&message.media)?],
         )?;
         conn.execute(
-            "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
+            "UPDATE sessions SET last_activity = ?1, history_version = history_version + 1 WHERE session_key = ?2",
             params![now, session_key],
         )?;
         Ok(())
@@ -758,7 +798,7 @@ impl SessionBackend for SqliteSessionBackend {
         )?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
-            "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
+            "UPDATE sessions SET last_activity = ?1, history_version = history_version + 1 WHERE session_key = ?2",
             params![now, session_key],
         )?;
         Ok(())
@@ -774,6 +814,217 @@ impl SessionBackend for SqliteSessionBackend {
             params![message.content, session_key],
         )?;
         Ok(())
+    }
+
+    fn append_streaming_placeholder(
+        &self,
+        session_key: &str,
+        turn_id: &str,
+        content: &str,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        self.ensure_session(&conn, session_key)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO messages (session_key, role, content, created_at, attachments_json, media_json, turn_id, status) VALUES (?1, 'assistant', ?2, ?3, '[]', '[]', ?4, 'streaming')",
+            params![session_key, content, now, turn_id],
+        )?;
+        conn.execute(
+            "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
+            params![now, session_key],
+        )?;
+        Ok(())
+    }
+
+    fn update_streaming_placeholder(
+        &self,
+        session_key: &str,
+        turn_id: &str,
+        content: &str,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        conn.execute(
+            "UPDATE messages SET content = ?1 WHERE id = (
+                SELECT id FROM messages WHERE session_key = ?2 AND turn_id = ?3 AND status = 'streaming' ORDER BY id DESC LIMIT 1
+            )",
+            params![content, session_key, turn_id],
+        )?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
+            params![now, session_key],
+        )?;
+        Ok(())
+    }
+
+    fn commit_assistant_turn(
+        &self,
+        session_key: &str,
+        commit: &super::session_backend::AssistantTurnCommit<'_>,
+    ) -> anyhow::Result<u64> {
+        let mut conn = self.conn.lock();
+        self.ensure_session(&conn, session_key)?;
+        let tx = conn.transaction()?;
+        Self::ensure_not_deleted(&tx, session_key)?;
+        let now = Utc::now().to_rfc3339();
+        let updated = if commit.placeholder_saved {
+            tx.execute(
+                "UPDATE messages SET content = ?1, status = ?2, turn_id = ?3 WHERE id = (
+                    SELECT id FROM messages WHERE session_key = ?4 AND turn_id = ?5 AND status = 'streaming' ORDER BY id DESC LIMIT 1
+                )",
+                params![commit.content, commit.status, commit.turn_id, session_key, commit.turn_id],
+            )?
+        } else {
+            0
+        };
+        let message_id = if updated > 0 {
+            tx.query_row(
+                "SELECT id FROM messages WHERE session_key = ?1 AND turn_id = ?2 ORDER BY id DESC LIMIT 1",
+                params![session_key, commit.turn_id],
+                |row| row.get::<_, i64>(0),
+            )?
+        } else {
+            tx.execute(
+                "INSERT INTO messages (session_key, role, content, created_at, attachments_json, media_json, turn_id, status) VALUES (?1, 'assistant', ?2, ?3, '[]', '[]', ?4, ?5)",
+                params![session_key, commit.content, now, commit.turn_id, commit.status],
+            )?;
+            tx.last_insert_rowid()
+        };
+        if let Some(metrics) = commit.metrics {
+            tx.execute(
+                "INSERT INTO message_metrics (message_id, metrics_json) VALUES (?1, ?2)
+                 ON CONFLICT(message_id) DO UPDATE SET metrics_json = excluded.metrics_json",
+                params![message_id, serde_json::to_string(metrics)?],
+            )?;
+        }
+        if let Some(presentation) = commit.presentation {
+            crate::media::validate_presentation_media(&tx, session_key, presentation)
+                .map_err(|error| anyhow::anyhow!("{}: {error}", error.code()))?;
+            tx.execute(
+                "INSERT INTO message_presentations (message_id, schema_version, presentation_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                    schema_version = excluded.schema_version,
+                    presentation_json = excluded.presentation_json",
+                params![
+                    message_id,
+                    presentation.version,
+                    serde_json::to_string(presentation)?
+                ],
+            )?;
+        }
+        if let Some(timeline) = commit.timeline {
+            tx.execute(
+                "INSERT INTO message_timelines (message_id, timeline_json) VALUES (?1, ?2)
+                 ON CONFLICT(message_id) DO UPDATE SET timeline_json = excluded.timeline_json",
+                params![message_id, serde_json::to_string(timeline)?],
+            )?;
+        }
+        if let Some(enriched) = commit.enriched_user_content {
+            tx.execute(
+                "UPDATE messages SET content = ?1 WHERE id = (
+                    SELECT id FROM messages WHERE session_key = ?2 AND role = 'user' ORDER BY id DESC LIMIT 1
+                )",
+                params![enriched, session_key],
+            )?;
+        }
+        if let Some(compaction) = commit.compaction {
+            tx.execute(
+                "INSERT INTO session_compactions (session_key, summary, source_chat_messages, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_key) DO UPDATE SET
+                    summary = excluded.summary,
+                    source_chat_messages = excluded.source_chat_messages,
+                    created_at = excluded.created_at",
+                params![
+                    session_key,
+                    compaction.summary,
+                    i64::try_from(compaction.source_chat_messages).unwrap_or(i64::MAX),
+                    now,
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE sessions SET last_activity = ?1, history_version = history_version + 1 WHERE session_key = ?2",
+            params![now, session_key],
+        )?;
+        let version: i64 = tx.query_row(
+            "SELECT history_version FROM sessions WHERE session_key = ?1",
+            params![session_key],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(version.max(0) as u64)
+    }
+
+    fn history_version(&self, session_key: &str) -> u64 {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT history_version FROM sessions WHERE session_key = ?1",
+            params![session_key],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|value| value.max(0) as u64)
+        .unwrap_or(0)
+    }
+
+    fn recover_interrupted_sessions(&self) -> anyhow::Result<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut repaired: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT session_key FROM sessions WHERE state = 'running'")?;
+            let keys: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            for key in keys {
+                tx.execute(
+                    "UPDATE sessions SET state = 'idle', turn_id = NULL, turn_started_at = NULL WHERE session_key = ?1",
+                    params![key],
+                )?;
+                repaired.insert(key);
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, session_key, content FROM messages WHERE status = 'streaming'",
+            )?;
+            let streaming: Vec<(i64, String, String)> = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            for (id, key, content) in streaming {
+                let interrupted = if content.is_empty() {
+                    "[interrupted by error]".to_string()
+                } else if content.ends_with("[interrupted by error]") {
+                    content
+                } else {
+                    format!("{content}\n\n[interrupted by error]")
+                };
+                tx.execute(
+                    "UPDATE messages SET content = ?1, status = 'interrupted' WHERE id = ?2",
+                    params![interrupted, id],
+                )?;
+                repaired.insert(key);
+            }
+        }
+        for key in &repaired {
+            tx.execute(
+                "UPDATE sessions SET history_version = history_version + 1 WHERE session_key = ?1",
+                params![key],
+            )?;
+        }
+        tx.commit()?;
+        Ok(repaired.len())
     }
 
     fn set_last_assistant_metrics(
@@ -1031,17 +1282,18 @@ impl SessionBackend for SqliteSessionBackend {
     fn get_session_state(&self, session_key: &str) -> anyhow::Result<Option<SessionState>> {
         let conn = self.conn.lock();
         match conn.query_row(
-            "SELECT state, turn_id, turn_started_at FROM sessions WHERE session_key = ?1 AND deleted_at IS NULL",
+            "SELECT state, turn_id, turn_started_at, history_version FROM sessions WHERE session_key = ?1 AND deleted_at IS NULL",
             params![session_key],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
                 ))
             },
         ) {
-            Ok((state, turn_id, turn_started_str)) => {
+            Ok((state, turn_id, turn_started_str, history_version)) => {
                 let turn_started_at = turn_started_str
                     .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                     .map(|dt| dt.with_timezone(&Utc));
@@ -1049,6 +1301,7 @@ impl SessionBackend for SqliteSessionBackend {
                     state,
                     turn_id,
                     turn_started_at,
+                    history_version: history_version.max(0) as u64,
                 }))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1092,17 +1345,18 @@ impl SessionBackend for SqliteSessionBackend {
             .ok();
         let (user_id, user_content) = last_user?;
         // Delete all messages after the last user message (the assistant turn)
-        conn.execute(
-            "DELETE FROM messages WHERE session_key = ?1 AND id > ?2",
-            params![session_key, user_id],
-        )
-        .ok();
+        let deleted = conn
+            .execute(
+                "DELETE FROM messages WHERE session_key = ?1 AND id > ?2",
+                params![session_key, user_id],
+            )
+            .unwrap_or(0);
         let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE sessions SET last_activity = ?1 WHERE session_key = ?2",
-            params![now, session_key],
-        )
-        .ok();
+        let increment = if deleted > 0 { 1 } else { 0 };
+        let _ = conn.execute(
+            "UPDATE sessions SET last_activity = ?1, history_version = history_version + ?2 WHERE session_key = ?3",
+            params![now, increment, session_key],
+        );
         Some(user_content)
     }
 
@@ -1831,5 +2085,71 @@ mod tests {
             backend.get_session_user("gw_a").unwrap().as_deref(),
             Some("owner")
         );
+    }
+    #[test]
+    fn history_version_tracks_committed_changes_not_streaming_placeholders() {
+        use crate::session_backend::{AssistantTurnCommit, SessionBackend};
+        let backend = fresh_backend();
+        let key = "gw_ver";
+        assert_eq!(SessionBackend::history_version(&backend, key), 0);
+        backend.append(key, &ChatMessage::user("hi")).unwrap();
+        assert_eq!(SessionBackend::history_version(&backend, key), 1);
+        backend
+            .append_streaming_placeholder(key, "t1", "partial")
+            .unwrap();
+        assert_eq!(SessionBackend::history_version(&backend, key), 1);
+        backend
+            .update_streaming_placeholder(key, "t1", "partial more")
+            .unwrap();
+        assert_eq!(SessionBackend::history_version(&backend, key), 1);
+        let timeline = serde_json::json!({"version": 1, "events": []});
+        let commit = AssistantTurnCommit {
+            turn_id: "t1",
+            content: "partial more done",
+            status: "complete",
+            placeholder_saved: true,
+            metrics: None,
+            presentation: None,
+            timeline: Some(&timeline),
+            enriched_user_content: Some("evolved"),
+            compaction: None,
+        };
+        let version = backend.commit_assistant_turn(key, &commit).unwrap();
+        assert_eq!(version, 2);
+        assert_eq!(SessionBackend::history_version(&backend, key), 2);
+        let messages = backend.load_with_presentations(key);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "evolved");
+        assert_eq!(messages[1].content, "partial more done");
+        assert_eq!(messages[1].turn_id.as_deref(), Some("t1"));
+        assert_eq!(messages[1].status, "complete");
+        assert!(messages[1].id.is_some());
+    }
+
+    #[test]
+    fn startup_recovery_marks_running_and_streaming_interrupted() {
+        use crate::session_backend::SessionBackend;
+        let backend = fresh_backend();
+        let key = "gw_recover";
+        backend.append(key, &ChatMessage::user("question")).unwrap();
+        backend
+            .append_streaming_placeholder(key, "turn-1", "partial answer")
+            .unwrap();
+        backend
+            .set_session_state(key, "running", Some("turn-1"))
+            .unwrap();
+        assert_eq!(backend.list_running_sessions().len(), 1);
+
+        let repaired = backend.recover_interrupted_sessions().unwrap();
+        assert_eq!(repaired, 1);
+        let state = backend.get_session_state(key).unwrap().unwrap();
+        assert_eq!(state.state, "idle");
+        assert!(state.turn_id.is_none());
+        let messages = backend.load_with_presentations(key);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].status, "interrupted");
+        assert!(messages[1].content.contains("partial answer"));
+        assert!(messages[1].content.contains("[interrupted by error]"));
+        assert_eq!(backend.recover_interrupted_sessions().unwrap(), 0);
     }
 }
