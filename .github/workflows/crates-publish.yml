@@ -110,11 +110,17 @@ jobs:
             exit 1
           fi
 
+          version_is_published() {
+            local crate="$1"
+            curl -fsS -A "clawseed-crates-publish" \
+              "https://crates.io/api/v1/crates/${crate}/${VERSION}" >/dev/null 2>&1
+          }
+
           wait_for_version() {
             local crate="$1"
             local attempt
             for attempt in $(seq 1 60); do
-              if cargo info "${crate}@${VERSION}" >/dev/null 2>&1; then
+              if version_is_published "${crate}"; then
                 echo "${crate} ${VERSION} is available in the crates.io index."
                 return 0
               fi
@@ -126,7 +132,7 @@ jobs:
           }
 
           for crate in "${CRATES[@]}"; do
-            if cargo info "${crate}@${VERSION}" >/dev/null 2>&1; then
+            if version_is_published "${crate}"; then
               echo "${crate} ${VERSION} is already published; skipping."
               continue
             fi
