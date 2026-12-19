@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "clawseed-agent"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "clawseed-api"
-version = "0.7.6"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "clawseed-gateway"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "clawseed-providers"
-version = "0.7.6"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "async-trait",

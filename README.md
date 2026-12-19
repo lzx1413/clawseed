@@ -49,7 +49,7 @@ Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachment
 
 ## News
 
-- **ClawSeed Android 2.4.7** — background turns survive disconnects and UI recreation through snapshot/cursor resync, unified work leases and wake locks, and background battery/network policy in permission settings; the gateway gains per-session runtimes with disconnect-safe turns, live state snapshots, and per-connection remote-tool routing, on Rust runtime 0.7.7. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.8** — hardened the agent turn loop against stream errors, cancellation races, truncated tool calls and tool-iteration overruns; made the system prompt byte-stable for provider prompt caching by moving user profile, stable memory references, skill index and active skill instructions into append-only, section-delta context with resume deduplication; reduced context growth and kept internal context blocks out of Android chat bubbles, on Rust runtime 0.7.8. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.4.8 — 2026-12-20
+
+### Android
+
+- Stripped `[Context]` and `[Context update]` prompt-enrichment blocks in chat UI history projection, so persisted enriched user messages for prompt-cache fidelity no longer appear as large internal context dumps in user bubbles; added unit tests for runtime-order and persisted-history stripping.
+- Updated the embedded Rust runtime to 0.7.8; `versionCode` 31 / `versionName` 2.4.8.
+
+### Agent runtime
+
+- Hardened the turn loop to fail closed on streaming errors, missing `Final` events, truncated tool-call responses and invalid native tool arguments instead of returning partial answers or executing tools with `{}`.
+- Unified streaming and non-streaming turn drivers, typed cancellation handling across streaming/fallback/compaction/tool execution, failure-path history rollback, single compaction check per iteration, usage request outside debug mode, streaming `<think>` filtering, XML tool-markup buffering, `ChunkReset` events between tool rounds, tool-wait cancellation, serialized interactive `ask_user` calls, and tool media propagation through hooks and events.
+- Made the system prompt byte-stable for provider prompt caching: user profile, stable Core-memory references, skill index and active skill instructions are injected as section-aware append-only deltas with hashed markers; resume hydrates persisted markers and skips unchanged context, reducing context growth while preserving prefix-cache hits.
+- Added `CLAUDE.md` context-budget and prompt-cache invariants requiring future prompt/history changes to evaluate token growth and cache-hit impact and include regression verification.
+
+### Gateway and providers
+
+- Updated gateway turn events for `ChunkReset` and tool-result media, adjusted cancellation outcome detection so completed turns stay complete, and kept streaming placeholder/timeline state aligned with the new events.
+- Preserved raw invalid tool-call arguments from OpenAI-compatible providers so the agent can report a tool argument error instead of silently executing with an empty object.
+
+### Crates and docs
+
+- Bumped changed workspace crates to 0.7.8: `clawseed-api`, `clawseed-providers`, `clawseed-agent`, and `clawseed-gateway`; unchanged crates retain their existing versions.
+- Updated `README.md` / `README_zh.md` release news and documented prompt-cache/context invariants in `CLAUDE.md`.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), all-features and no-default-features checks, and 1,891 workspace tests pass via `./tools/ci-local.sh` in a clean worktree at the release base commit.
+- Android `:sdk:core:test`, `:sdk:android:testDebugUnitTest`, and `:app:testDebugUnitTest` pass, and `assembleRelease` builds versionCode 31 / versionName 2.4.8 (unsigned locally, signed by CI).
+- Emulator mock-provider checks validated cache/context behavior before release: multi-turn baseline cache hit 96%–97%, memory-delta input growth reduced from +396 to +164 tokens, and resumed turns no longer re-inject unchanged context (96.9% cache hit).
+
 ## 2.4.7 — 2026-12-19
 
 ### Android
