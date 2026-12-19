@@ -49,7 +49,7 @@ Setup details: [Android guide](docs/en/android-demo.md) · [Media and attachment
 
 ## News
 
-- **ClawSeed Android 2.4.6** — scheduled tasks gain selectable execution personas and Run Now opens the target chat to execute live, with more reliable alarms, scheduling persistence, and import handling; MiMo TTS retries transient failures and local embedding models load on demand; the runtime adopts platform adapters across filesystem, tools, memory, and gateway boundaries, on Rust runtime 0.7.6. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.4.7** — background turns survive disconnects and UI recreation through snapshot/cursor resync, unified work leases and wake locks, and background battery/network policy in permission settings; the gateway gains per-session runtimes with disconnect-safe turns, live state snapshots, and per-connection remote-tool routing, on Rust runtime 0.7.7. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

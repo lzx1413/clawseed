@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.4.7 — 2026-12-19
+
+### Android
+
+- Added an app-level `ChatSessionStore` and session sync protocol: `ChatEvent` carries `seq`/`turn_id` metadata, the UI projects events through `ChatAccumulator`, snapshots and REST `history_version` restore state after Activity/ViewModel recreation or reconnect, sequence gaps trigger resync, pending questions and in-flight turns survive disconnects, notifications are deduplicated by `turn_id`, and connection loss no longer fails local generations.
+- Unified background keep-alive through `WorkLeaseTracker`: a single non-ref-counted `PARTIAL_WAKE_LOCK` backed by multi-source leases covers chat generation, scheduled AI tasks, WebDAV backups, background commands, and ringing alarms, with TTL/watchdog expiry, renewal, and idempotent release.
+- Merged background policy into Permission management: battery-optimization status and request flow, vendor background/auto-start settings routing with app-details fallback (vivo/iQOO, Xiaomi, Huawei/Honor, OPPO/realme/OnePlus, Samsung), and background network restriction status with a one-time toast when network was blocked while away.
+- Made `ClawSeedAndroid.sessionManager()` a lock-protected process-wide singleton shared by the service and UI.
+- Added unit tests for work leases, background policy, chat session store, cursor/chunk handling, and event sync parsing.
+
+### Gateway and runtime
+
+- Decoupled turns from WebSocket connections with per-session `SessionRuntime` actors: disconnects no longer cancel running turns, connections subscribe to runtime events and forward commands, and first-message/regenerate/abort/ask_user/delete are unified through the actor.
+- Added snapshot and cursor sync protocol: `seq`/`turn_id`-tagged events, `epoch` and `history_version`, a recent-event ring with event/byte limits, `session_resumed` replay, chunked `session_snapshot` fallback, `resync_required` for slow subscribers, and bounded per-subscriber queues that never block a running turn. **Protocol change:** Android clients and the gateway must be upgraded together.
+- Exposed live turn state (text, thinking, timeline, pending question, metrics, notices) through runtime snapshots and REST `/state`, moved `ask_user` pending state into the live turn, and updated REST session endpoints to prefer runtime authority with message metadata.
+- Persisted per-message `turn_id`/status, committed final turns atomically, surfaced `PERSISTENCE_FAILED` instead of broadcasting done on persistence failure, and recovered stale running/streaming rows at gateway startup.
+- Routed remote tools through a session `RemoteToolHub` bound to connection identity: multi-provider routing prefers the turn initiator, disconnecting removes only that connection's registrations, dispatched calls fail with `client_disconnected` without replay, and missing providers time out with `client_not_connected`.
+- Added gateway config fields `event_ring_max_events`, `event_ring_max_bytes`, `subscriber_queue_capacity`, and `snapshot_chunk_bytes`.
+- Added integration tests for disconnected turns, REST abort/delete during a turn, concurrent regenerate, `ask_user` broadcast, cursor replay/overflow, chunked snapshots, and remote-tool isolation.
+
+### Crates and docs
+
+- Bumped only the changed workspace crates to 0.7.7: `clawseed-config`, `clawseed-agent`, and `clawseed-gateway`; all other crates remain at 0.7.6.
+- Added the revised Android background/reconnect design document and a personal agent A2A architecture draft.
+
+### Verification
+
+- Rust formatting, Clippy (-D warnings), all-features and no-default-features checks, and 1,874 workspace tests pass via `./tools/ci-local.sh`.
+- Android `:sdk:core:test`, `:sdk:android:testDebugUnitTest`, and `:app:testDebugUnitTest` pass, and `assembleRelease` builds versionCode 30 / versionName 2.4.7 (unsigned locally, signed by CI).
+
 ## 2.4.6 — 2026-12-18
 
 ### Android

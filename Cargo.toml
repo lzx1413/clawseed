@@ -21,12 +21,12 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 clawseed-api = { version = "0.7.6", path = "crates/clawseed-api" }
-clawseed-config = { version = "0.7.6", path = "crates/clawseed-config" }
+clawseed-config = { version = "0.7.7", path = "crates/clawseed-config" }
 clawseed-providers = { version = "0.7.6", path = "crates/clawseed-providers" }
 clawseed-memory = { version = "0.7.6", path = "crates/clawseed-memory" }
 clawseed-tools = { version = "0.7.6", path = "crates/clawseed-tools" }
-clawseed-agent = { version = "0.7.6", path = "crates/clawseed-agent" }
-clawseed-gateway = { version = "0.7.6", path = "crates/clawseed-gateway" }
+clawseed-agent = { version = "0.7.7", path = "crates/clawseed-agent" }
+clawseed-gateway = { version = "0.7.7", path = "crates/clawseed-gateway" }
 clawseed = { version = "0.7.6", path = "crates/clawseed" }
 
 # Shared external dependencies

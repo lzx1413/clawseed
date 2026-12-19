@@ -49,7 +49,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 动态
 
-- **ClawSeed Android 2.4.6** — 定时任务支持选择执行分身，“立即执行”会直接进入对应会话并实时执行，同时加固闹钟、调度持久化和导入处理；MiMo TTS 对瞬时失败自动重试，本地 embedding 模型按需加载；运行时在文件系统、工具、记忆和 Gateway 等边界引入平台适配层，Rust runtime 升级至 0.7.6。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.4.7** — 断线或界面重建后通过快照与游标同步恢复后台会话，统一后台工作租约与 WakeLock，并将电池优化与后台网络策略整合进权限设置；Gateway 引入按会话常驻运行时，断线不再中断执行，支持实时状态快照与按连接隔离的远程工具路由，Rust runtime 升级至 0.7.7。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 
