@@ -181,6 +181,9 @@ body 分块直接写入暂存文件，内存占用与上传大小无关。中途
 | 参数 | 说明 |
 |------|------|
 | `media_ids` | `med_*` / `wm_*`，最多 8 个 |
+| `path` | 仅内嵌网关：相对当前会话 workspace（`session_start.cwd`）的媒体路径，找不到时回退到网关锚点 workspace；与 `media_ids` 互斥 |
+| `media_type` | 可选，`image` / `audio` / `video` / `document`；`path` 模式按内容自动识别（此参数作为识别失败时的提示），`wm_*` 缺少元数据时用于指定类型 |
+| `mime_type` | 可选，与检测到或会话记录的 MIME 校验 |
 
 输出 `version: 2`，图片走 `type: "media"` 块、文档走 `type: "file"` 块，items 内为 `media_id`。旧的 `attachment_ids` 参数已退役。
 

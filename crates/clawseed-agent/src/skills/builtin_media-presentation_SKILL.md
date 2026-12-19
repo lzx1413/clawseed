@@ -4,8 +4,14 @@
 
 显式展示当前会话已有的媒体时使用 Android 客户端提供的 `media_present` 工具，并传入
 `media_ids`（`med_` 或 `wm_`）。这些 ID 必须属于当前会话，可来自用户上传或工具产物。
-展示内嵌网关 workspace 里的文件时改用 `path`（workspace 相对路径），宿主会把它准入为
-会话媒体后返回 `media_id`。`media_ids` 与 `path` 只能选一个。
+展示内嵌网关当前会话 workspace 里的文件时改用 `path`（相对**当前会话 workspace**，
+即系统提示 `Working directory` 指向的目录）。若相对路径不在会话 workspace 中，会回退到
+网关锚点 workspace（`.clawseed/workspace`）查找，因此旧的 `personas/...` 等锚点相对路径
+仍可用；不能传绝对路径。客户端读取该文件并上传为会话媒体后返回 `media_id`。
+`media_ids` 与 `path` 只能选一个。`path` 模式按文件内容自动识别图片、音视频和文档，
+`media_type` / `mime_type` 仅作为识别失败时的提示，不会因猜测不一致而拒绝已识别的文件。
+只有引用缺少元数据的 `wm_` ID 时才需要显式传 `media_type`。`path` 仅适用于内嵌网关，
+远程网关请通过插件/工具产出已有 `media_id` 或 `presentation`。
 插件已经返回 `presentation` 时直接使用已有结果，不要再次调用 `media_present`。
 
 图片分析由视觉模型或图片处理插件完成。分析过程中需要展示图片时，再返回
@@ -88,7 +94,9 @@ manifest 必须显式声明 `"media_contract": 2`，并把 `permissions.media` �
 - 每项声明恰好携带 `path`、`data_base64`、`url` 之一。
 - `root` 默认 `out`。`root: "workspace"` 用于要留在项目里的产物，需要
   `permissions.media = "write"` 且 `permissions.workspace = "write"`；文件写入
-  `/workspace` 下后以 workspace 相对路径声明。`plugin` 目录只读，不能作为输出根。
+  `/workspace` 下后以 workspace 相对路径声明。插件 `/workspace` 固定为网关锚点
+  workspace（不是当前会话绑定的 persona/项目目录）；需要会话 workspace 内的持久产物时
+  由主会话文件工具直接写入。`plugin` 目录只读，不能作为输出根。
 - `data_base64` 上限 8 MiB；`url` 必须 HTTPS 且 `network=allow`，宿主下载后做
   SSRF 与大小校验。
 - 文档类产物用 `kind: "document"`，presentation 用 `type: "file"` 块。

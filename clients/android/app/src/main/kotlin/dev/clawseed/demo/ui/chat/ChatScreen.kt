@@ -343,9 +343,11 @@ fun ChatScreen(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val mediaGateway = viewModel.mediaGateway(uiState.currentSessionId)
-    val sessionMedia = remember(mediaGateway, uiState.currentSessionId) {
+    val sessionMedia = remember(mediaGateway, uiState.currentSessionId, uiState.currentWorkspaceCwd) {
         val id = uiState.currentSessionId
-        if (id != null && mediaGateway != null) SessionMedia(context, mediaGateway, id) else null
+        if (id != null && mediaGateway != null) {
+            SessionMedia(context, mediaGateway, id, uiState.currentWorkspaceCwd)
+        } else null
     }
     val lastAssistantId = remember(uiState.messages) {
         val last = uiState.messages.lastOrNull()

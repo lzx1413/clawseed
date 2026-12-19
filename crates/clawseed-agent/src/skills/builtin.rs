@@ -36,10 +36,11 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     },
     BuiltinSkill {
         name: "media-presentation",
-        version: "0.7.0",
+        version: "0.7.2",
         manifest: include_str!("builtin_media-presentation_manifest.toml"),
         skill_md: include_str!("builtin_media-presentation_SKILL.md"),
         legacy_hashes: &[
+            "a1d7467156f55fa16bdaa8944ab8c6dc976bad28b1a7309566835b349c4d2822",
             "80323bb48a8144f509b99d552c83700bf376a09f39b85301e617ab569c93d7ea",
             "69b38bb3be978cf6c8a82bcd63b9cbae818c2b287450ce860980fcb0c8e59744",
             "8c18128d00d6232d1aae9a5b87c0ccd70c0c9306df997df920ae550cd2ac5508",

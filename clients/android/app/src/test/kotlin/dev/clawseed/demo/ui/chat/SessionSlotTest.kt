@@ -200,6 +200,28 @@ class SessionSlotTest {
         assertFalse(tool.running)
     }
 
+    @Test fun mediaPresentationSurvivesATurnWithoutAssistantText() = runTest {
+        val session = FakeSession()
+        val acc = ChatAccumulator(session).also { it.startIn(backgroundScope) }
+        runCurrent()
+        val slot = SessionSlot(session, acc)
+        val presentation = parseToolPresentation(
+            Json.parseToJsonElement(
+                """{"version":2,"blocks":[{"type":"media","kind":"image","status":"done","items":[{"media_id":"med_abc","mime":"image/png","bytes":3,"name":"a.png"}]}]}""",
+            ),
+        )
+
+        acc.addUserMessage("show image")
+        session.events.emit(ChatEvent.ToolCallStarted("call-1", "media_present", kotlinx.serialization.json.buildJsonObject {}))
+        session.events.emit(ChatEvent.ToolCallCompleted("call-1", "media_present", "已请求", presentation = presentation))
+        session.events.emit(ChatEvent.Done(""))
+        runCurrent()
+
+        val assistant = slot.messages().filterIsInstance<ChatEntry.AssistantMessage>().single()
+        assertEquals("", assistant.content)
+        assertEquals(listOf(ContentBlock.Media::class), assistant.presentation?.blocks?.map { it::class })
+    }
+
     @Test fun automaticSendRejectsThePreviousSessionAndWaitsForAnIdleTurn() {
         val session = FakeSession()
         val acc = ChatAccumulator(session)

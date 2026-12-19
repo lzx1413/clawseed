@@ -181,6 +181,9 @@ Presentations can only come from tool results (`ToolResult.presentation`); the m
 | Parameter | Meaning |
 |-----------|---------|
 | `media_ids` | `med_*` / `wm_*`, at most 8 |
+| `path` | Embedded gateways only: media path relative to the current session workspace (`session_start.cwd`), falling back to the gateway anchor workspace; mutually exclusive with `media_ids` |
+| `media_type` | Optional `image` / `audio` / `video` / `document`; `path` mode detects from content (this is only a fallback hint), or types metadata-less `wm_*` ids |
+| `mime_type` | Optional; validated against the detected or recorded session media MIME |
 
 Output is `version: 2`: images use a `type: "media"` block, documents a `type: "file"` block, with `media_id` items. The former `attachment_ids` parameter is retired.
 

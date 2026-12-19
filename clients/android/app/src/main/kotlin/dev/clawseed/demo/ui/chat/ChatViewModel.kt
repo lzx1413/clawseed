@@ -334,6 +334,17 @@ internal data class SessionSlot(
             }
         }
 
+        if (pendingPresentationBlocks.isNotEmpty()) {
+            val last = accumulated.lastOrNull()
+            intermediate.add(ChatEntry.AssistantMessage(
+                id = "presentation-${last?.id ?: "turn"}",
+                timestamp = last?.timestamp ?: System.currentTimeMillis(),
+                content = "",
+                presentation = ToolPresentation(version = 1, blocks = pendingPresentationBlocks.toList()),
+            ))
+            pendingPresentationBlocks.clear()
+        }
+
         // Group consecutive ToolCallInfo items into ChatEntry.ToolInvocations
         val entries = collapseCompletedTurnActivities(groupToolCalls(intermediate))
         return Pair(entries, errors)
@@ -1504,13 +1515,13 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
     private fun registerTools(session: ClawSeedSession) {
         session.tools.register(
             name = "media_present",
-            description = "在 Android 客户端显示媒体。当前会话已有的媒体使用 media_ids（med_ 或 wm_）。path 仅适用于内嵌网关的 workspace 文件。插件已经返回 presentation 时不要调用此工具。",
+            description = "在 Android 客户端显示媒体。当前会话已有的媒体使用 media_ids（med_ 或 wm_）。path 仅适用于内嵌网关，是相对当前会话 workspace 的路径（找不到时回退到网关锚点 workspace）。插件已经返回 presentation 时不要调用此工具。",
             parameters = """{
                 "type":"object",
                 "properties":{
                     "media_ids":{"type":"array","items":{"type":"string"},"maxItems":8},
-                    "path":{"type":"string","description":"workspace 根目录下的相对媒体路径"},
-                    "media_type":{"type":"string","enum":["image","audio","video","document"]},
+                    "path":{"type":"string","description":"相对当前会话 workspace（或网关锚点 workspace）的媒体路径"},
+                    "media_type":{"type":"string","enum":["image","audio","video","document"],"description":"path 模式可省略，将按文件内容识别"},
                     "mime_type":{"type":"string"}
                 },
                 "additionalProperties":false
@@ -1518,7 +1529,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         ) { args ->
             try {
                 val path = args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                require(path == null || (!path.startsWith('/') && !path.contains(".."))) { "媒体路径必须是 workspace 内的相对路径" }
+                require(path == null || (!path.startsWith('/') && path.split('/').none { it == ".." })) {
+                    "媒体路径必须是 workspace 内的相对路径"
+                }
                 val mediaIds = args["media_ids"]?.jsonArray
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
                     .orEmpty()
@@ -1526,16 +1539,17 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 require(mediaIds.all { it.startsWith("med_") || it.startsWith("wm_") }) { "media_ids 必须是媒体 ID" }
                 require(path != null || mediaIds.isNotEmpty()) { "缺少 path 或 media_ids" }
                 require(path == null || mediaIds.isEmpty()) { "path 与 media_ids 只能选择一个" }
-                val mediaType = args["media_type"]?.jsonPrimitive?.contentOrNull ?: "image"
-                require(mediaType in setOf("image", "audio", "video", "document")) { "不支持的媒体类型" }
-                val mimeType = args["mime_type"]?.jsonPrimitive?.contentOrNull
-                val sessionId = session.sessionInfo.value?.sessionId ?: error("会话未连接")
-                val limits = session.sessionInfo.value?.mediaMaxBytes
+                val mediaType = args["media_type"]?.jsonPrimitive?.contentOrNull
+                require(mediaType == null || mediaType in setOf("image", "audio", "video", "document")) { "不支持的媒体类型" }
+                val mimeType = args["mime_type"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val info = session.sessionInfo.value ?: error("会话未连接")
+                val sessionId = info.sessionId
+                val limits = info.mediaMaxBytes
                 val refs: List<dev.clawseed.sdk.core.model.MediaRef?> = if (path != null) {
-                    val limit = limits?.limitFor(mediaType) ?: (200L * 1024 * 1024)
                     listOf(
                         withContext(Dispatchers.IO) {
-                            SessionMedia(getApplication(), session.gateway, sessionId).upload(path, mediaType, mimeType, limit)
+                            SessionMedia(getApplication(), session.gateway, sessionId, info.cwd)
+                                .upload(path, mimeType, limits)
                         },
                     )
                 } else {
@@ -1546,8 +1560,14 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         known[id] ?: if (id.startsWith("wm_")) null else error("media_ids 必须属于当前会话")
                     }
                 }
-                require(mimeType == null || refs.all { it == null || it.mime == mimeType }) { "mime_type 与当前会话媒体不匹配" }
-                val kind = refs.firstNotNullOfOrNull { it?.kind } ?: mediaType
+                if (path == null) {
+                    val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    require(normalizedMime == null || refs.all { it == null || it.mime.equals(normalizedMime, ignoreCase = true) }) {
+                        "mime_type 与当前会话媒体不匹配"
+                    }
+                    require(mediaType == null || refs.all { it == null || it.kind == mediaType }) { "media_type 与会话媒体不匹配" }
+                }
+                val kind = refs.firstNotNullOfOrNull { it?.kind } ?: mediaType ?: dev.clawseed.sdk.core.model.MediaKinds.IMAGE
                 require(refs.all { it == null || it.kind == kind }) { "一次只能展示同一类媒体" }
                 val items = buildJsonArray {
                     refs.forEachIndexed { index, ref ->
