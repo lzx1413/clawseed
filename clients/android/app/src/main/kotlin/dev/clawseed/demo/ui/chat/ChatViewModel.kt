@@ -84,11 +84,19 @@ const val STREAMING_ENTRY_ID = "__streaming__"
  * - Memory context block: [Memory context]...\n[/Memory context]\n\n
  */
 fun stripEnrichmentPrefixes(content: String): String {
-    // Strip timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
-    var result = content.replace(Regex("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [^\\]]+\\]\\s*"), "")
     // Strip memory context prefix: [Memory context]...\n[/Memory context]\n\n
-    result = result.replace(Regex("^\\[Memory context\\]\\n.*?\\n\\[/Memory context\\]\\n\\n"), "")
-    return result
+    // The block spans multiple lines, so [\s\S] is used instead of `.`.
+    val memoryContext = Regex("^\\[Memory context\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Memory context\\]\\r?\\n\\r?\\n")
+    // Strip timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
+    val timestamp = Regex("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [^\\]]+\\]\\s*")
+    // The gateway emits memory context before the timestamp, but accept either
+    // order so older or future persisted content is also cleaned up.
+    var result = content
+    while (true) {
+        val stripped = result.replace(timestamp, "").replace(memoryContext, "")
+        if (stripped == result) return result
+        result = stripped
+    }
 }
 
 internal fun normalizeSessionTitle(value: String): String? = value.trim().takeIf { it.isNotEmpty() }
