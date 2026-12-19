@@ -189,11 +189,15 @@ not part of the default OpenAI SDK behavior:
 
 - `User-Agent` — must identify ClawSeed (`clawseed/<version>`), not the HTTP
   library default. The built-in factory sets it.
-- `x-opencode-session` — a stable per-conversation id with the `ses_` prefix.
-  ClawSeed forwards the gateway/CLI session id; when a call has no conversation
-  context it derives a deterministic id from the system prompt and the first
-  user message. Profiles created by clients with generated ids (for example
-  `channel-<uuid>`) are matched to this provider by their base URL.
+- `x-opencode-session` — a stable `ses_`-prefixed cache/routing id. OpenCode Go
+  keys its prompt cache by this header, so ClawSeed derives it from the static
+  system prompt: conversations sharing the same persona/workspace system prompt
+  share one cache namespace and reuse the system+tools prefix across
+  conversations, while different system prompts hash apart. Requests without a
+  system message fall back to the explicit gateway/CLI session id or a
+  deterministic id from the conversation prefix. Profiles created by clients with
+  generated ids (for example `channel-<uuid>`) are matched to this provider by
+  their base URL.
 
 The `/responses` fallback is disabled for both OpenCode providers. `opencode`
 (Zen) uses `https://opencode.ai/zen/v1` and only needs the ClawSeed User-Agent.

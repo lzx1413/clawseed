@@ -34,8 +34,10 @@ pub struct OpenAiCompatibleProvider {
     timeout_secs: u64,
     /// Extra HTTP headers to include in all API requests.
     extra_headers: std::collections::HashMap<String, String>,
-    /// When set, every chat request carries a stable per-conversation id
-    /// under this header (for example `x-opencode-session`).
+    /// When set, every chat request carries a stable cache/routing id under
+    /// this header (for example `x-opencode-session`). OpenCode Go keys its
+    /// prompt cache by this header, so it is derived from the static system
+    /// prompt when available to share prefix caches across conversations.
     session_header: Option<String>,
     /// Stable session id used when a request has no conversation context.
     fallback_session_id: String,
@@ -327,14 +329,18 @@ impl OpenAiCompatibleProvider {
         result
     }
 
-    /// Compute the value for the provider's session header.
+    /// Compute the value for the provider's session/cache header.
     ///
-    /// An explicit conversation id (from `ChatRequest::session_id`) wins.
-    /// Otherwise derive a deterministic id from the stable conversation prefix
-    /// (system prompt + first user message) so repeated turns of the same
-    /// conversation reuse one id while different conversations diverge.
+    /// OpenCode Go keys its prompt cache by this header. Deriving it from the
+    /// static system prompt lets conversations with the same persona/workspace
+    /// share the cached system+tools prefix; different system prompts hash
+    /// apart. Only requests without a system message fall back to the explicit
+    /// conversation id or deterministic conversation-prefix id.
     fn session_id_for(&self, explicit: Option<&str>, messages: &[ChatMessage]) -> Option<String> {
         self.session_header.as_ref()?;
+        if let Some(id) = derive_system_session_id(messages) {
+            return Some(id);
+        }
         if let Some(id) = explicit.filter(|id| !id.trim().is_empty()) {
             return Some(normalize_session_id(id));
         }
@@ -657,6 +663,30 @@ pub(crate) fn normalize_session_id(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Derive a deterministic OpenCode cache namespace id from the static system
+/// prompt only. Conversations with the same system prompt (persona/workspace)
+/// share one provider cache namespace; different system prompts hash apart.
+pub(crate) fn derive_system_session_id(messages: &[ChatMessage]) -> Option<String> {
+    fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        *hash ^= 0xff;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut saw_system = false;
+    for message in messages.iter().filter(|message| message.role == "system") {
+        fnv1a_update(&mut hash, b"system\0");
+        fnv1a_update(&mut hash, message.content.as_bytes());
+        fnv1a_update(&mut hash, b"\0");
+        saw_system = true;
+    }
+    saw_system.then(|| format!("ses_sys_{hash:016x}"))
 }
 
 /// Derive a deterministic session id from the stable conversation prefix.
@@ -2790,7 +2820,10 @@ mod attachment_capability_tests {
 
 #[cfg(test)]
 mod session_header_tests {
-    use super::{AuthStyle, OpenAiCompatibleProvider, derive_session_id, normalize_session_id};
+    use super::{
+        AuthStyle, OpenAiCompatibleProvider, derive_session_id, derive_system_session_id,
+        normalize_session_id,
+    };
     use crate::traits::{ChatMessage, ChatRequest, Provider};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2812,6 +2845,67 @@ mod session_header_tests {
         let other = [ChatMessage::system("sys"), ChatMessage::user("other")];
         assert_eq!(derive_session_id(&first), derive_session_id(&later));
         assert_ne!(derive_session_id(&first), derive_session_id(&other));
+    }
+
+    #[test]
+    fn system_session_id_is_shared_across_conversations_with_same_system_prompt() {
+        let conversation_a = [
+            ChatMessage::system("static persona system"),
+            ChatMessage::user("hello from A"),
+        ];
+        let conversation_b = [
+            ChatMessage::system("static persona system"),
+            ChatMessage::user("a different question in B"),
+            ChatMessage::assistant("answer in B"),
+        ];
+        let other_persona = [
+            ChatMessage::system("different persona system"),
+            ChatMessage::user("hello from A"),
+        ];
+        let id_a = derive_system_session_id(&conversation_a).expect("system hash");
+        let id_b = derive_system_session_id(&conversation_b).expect("system hash");
+        let id_other = derive_system_session_id(&other_persona).expect("system hash");
+        assert!(id_a.starts_with("ses_sys_"));
+        assert_eq!(id_a, id_b, "same system prompt must share cache namespace");
+        assert_ne!(id_a, id_other, "different system prompt must hash apart");
+        assert_eq!(
+            derive_system_session_id(&[ChatMessage::user("no system")]),
+            None
+        );
+    }
+
+    #[test]
+    fn session_header_prefers_static_system_prefix_over_conversation_id() {
+        let provider = OpenAiCompatibleProvider::new(
+            "OpenCode Go",
+            "http://127.0.0.1:1/v1",
+            Some("test-key"),
+            AuthStyle::Bearer,
+        )
+        .with_session_header("x-opencode-session");
+        let conversation_a = [
+            ChatMessage::system("stable system"),
+            ChatMessage::user("question A"),
+        ];
+        let conversation_b = [
+            ChatMessage::system("stable system"),
+            ChatMessage::user("question B"),
+        ];
+        let id_a = provider
+            .session_id_for(Some("conv-a"), &conversation_a)
+            .expect("session id");
+        let id_b = provider
+            .session_id_for(Some("conv-b"), &conversation_b)
+            .expect("session id");
+        assert_eq!(id_a, id_b);
+        assert!(id_a.starts_with("ses_sys_"));
+        // Requests without a system message keep the explicit conversation id.
+        assert_eq!(
+            provider
+                .session_id_for(Some("conv-a"), &[ChatMessage::user("hello")])
+                .as_deref(),
+            Some("ses_conv-a")
+        );
     }
 
     #[tokio::test]

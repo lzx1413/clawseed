@@ -418,6 +418,9 @@ impl AnthropicProvider {
 
     fn session_id_for(&self, explicit: Option<&str>, messages: &[ChatMessage]) -> Option<String> {
         self.session_header.as_ref()?;
+        if let Some(id) = crate::compatible::derive_system_session_id(messages) {
+            return Some(id);
+        }
         if let Some(id) = explicit.filter(|id| !id.trim().is_empty()) {
             return Some(crate::compatible::normalize_session_id(id));
         }

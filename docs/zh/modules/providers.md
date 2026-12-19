@@ -184,8 +184,11 @@ pub fn create_resilient_provider_with_registry(
 
 - `User-Agent` — 必须标识 ClawSeed（`clawseed/<版本号>`），不能使用 HTTP 库默认值。
   内置 factory 会自动设置。
-- `x-opencode-session` — 带 `ses_` 前缀的稳定会话 ID。ClawSeed 转发网关/CLI 的会话
-  ID；没有会话上下文的调用会根据 system prompt 和首条 user 消息生成确定性 ID。
+- `x-opencode-session` — 带 `ses_` 前缀的稳定缓存/路由 ID。OpenCode Go 以此请求头
+  作为 prompt cache key，因此 ClawSeed 在有 system prompt 时从静态 system prompt
+  派生该值：相同 persona/workspace（相同 system prompt）的对话共享同一缓存命名空间，
+  可跨对话复用 system+tools 前缀缓存；不同 system prompt 会得到不同 hash。没有
+  system message 的请求才回退到显式网关/CLI 会话 ID 或基于对话前缀的确定性 ID。
   客户端用生成 ID（如 `channel-<uuid>`）创建的配置会按 base URL 自动匹配到该 provider。
 
 两个 OpenCode provider 都禁用了 `/responses` 回退。`opencode`（Zen）使用
