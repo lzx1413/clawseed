@@ -82,18 +82,25 @@ const val STREAMING_ENTRY_ID = "__streaming__"
  * These are invisible to the end-user and should not appear in the chat UI:
  * - Timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
  * - Memory context block: [Memory context]...\n[/Memory context]\n\n
+ * - Context snapshot block: [Context]...\n[/Context]\n\n
+ * - Context update block: [Context update]...\n[/Context update]\n\n
  */
 fun stripEnrichmentPrefixes(content: String): String {
-    // Strip memory context prefix: [Memory context]...\n[/Memory context]\n\n
-    // The block spans multiple lines, so [\s\S] is used instead of `.`.
+    // Multi-line enrichment blocks; [\s\S] is used instead of `.`.
     val memoryContext = Regex("^\\[Memory context\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Memory context\\]\\r?\\n\\r?\\n")
+    val contextSnapshot = Regex("^\\[Context\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Context\\]\\r?\\n\\r?\\n")
+    val contextUpdate = Regex("^\\[Context update\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Context update\\]\\r?\\n\\r?\\n")
     // Strip timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
     val timestamp = Regex("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [^\\]]+\\]\\s*")
-    // The gateway emits memory context before the timestamp, but accept either
-    // order so older or future persisted content is also cleaned up.
+    // The gateway emits blocks in any order before the timestamp, but accept any
+    // combination so older or future persisted content is also cleaned up.
     var result = content
     while (true) {
-        val stripped = result.replace(timestamp, "").replace(memoryContext, "")
+        val stripped = result
+            .replace(timestamp, "")
+            .replace(memoryContext, "")
+            .replace(contextSnapshot, "")
+            .replace(contextUpdate, "")
         if (stripped == result) return result
         result = stripped
     }

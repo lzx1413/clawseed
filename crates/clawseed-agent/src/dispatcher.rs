@@ -19,6 +19,8 @@ pub struct ToolExecutionResult {
     /// Client-facing structured content. It is intentionally omitted when
     /// formatting results for the provider, which only receives `output`.
     pub presentation: Option<ToolPresentation>,
+    /// Media produced by this call, admitted into the session media store.
+    pub media: Vec<clawseed_api::media::MediaRef>,
 }
 
 /// Trait for dispatching tool calls to and from the LLM.
@@ -72,6 +74,7 @@ impl XmlToolDispatcher {
                             name,
                             arguments,
                             tool_call_id: None,
+                            argument_error: None,
                         });
                     }
                     Err(e) => {
@@ -169,17 +172,31 @@ impl ToolDispatcher for NativeToolDispatcher {
         let calls = response
             .tool_calls
             .iter()
-            .map(|tc| ParsedToolCall {
-                name: tc.name.clone(),
-                arguments: serde_json::from_str(&tc.arguments).unwrap_or_else(|e| {
-                    tracing::warn!(
-                        tool = %tc.name,
-                        error = %e,
-                        "Failed to parse native tool call arguments as JSON; defaulting to empty object"
-                    );
-                    Value::Object(serde_json::Map::new())
-                }),
-                tool_call_id: Some(tc.id.clone()),
+            .map(|tc| {
+                let (arguments, argument_error) = match serde_json::from_str::<Value>(&tc.arguments)
+                {
+                    Ok(arguments) => (arguments, None),
+                    Err(error) => {
+                        tracing::warn!(
+                            tool = %tc.name,
+                            %error,
+                            "Failed to parse native tool call arguments as JSON"
+                        );
+                        (
+                            Value::Object(serde_json::Map::new()),
+                            Some(format!(
+                                "Invalid JSON arguments for tool '{}': {error}",
+                                tc.name
+                            )),
+                        )
+                    }
+                };
+                ParsedToolCall {
+                    name: tc.name.clone(),
+                    arguments,
+                    tool_call_id: Some(tc.id.clone()),
+                    argument_error,
+                }
             })
             .collect();
         (text, calls)
@@ -316,6 +333,7 @@ mod tests {
             success: true,
             tool_call_id: Some("tc1".into()),
             presentation: None,
+            media: Vec::new(),
         }]);
         match msg {
             ConversationMessage::ToolResults(results) => {
@@ -335,6 +353,7 @@ mod tests {
             success: true,
             tool_call_id: None,
             presentation: None,
+            media: Vec::new(),
         }]);
         let rendered = match msg {
             ConversationMessage::Chat(chat) => chat.content,

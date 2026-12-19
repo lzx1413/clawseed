@@ -885,6 +885,31 @@ description = "A test skill"
         has_activation_msg,
         "History should contain skill activation message"
     );
+    let system_content = agent
+        .history()
+        .iter()
+        .find_map(|msg| match msg {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.content.as_str()),
+            _ => None,
+        })
+        .expect("system message");
+    assert!(
+        !system_content.contains("<active_skill"),
+        "skill activation must not rewrite the cached system prompt"
+    );
+    let has_skill_instructions = agent.history().iter().any(|msg| {
+        if let ConversationMessage::ToolResults(results) = msg {
+            results
+                .iter()
+                .any(|r| r.content.contains("<active_skill name=\"test-skill\">"))
+        } else {
+            false
+        }
+    });
+    assert!(
+        has_skill_instructions,
+        "activated skill instructions should enter append-only tool history"
+    );
 }
 
 #[tokio::test]
@@ -1226,4 +1251,1181 @@ async fn compaction_keeps_current_turn_user_reference_valid() {
         .expect("current turn user should still be found after compaction");
     assert!(current.ends_with("] current request"), "{current}");
     assert!(agent.context_compaction().is_some());
+}
+
+// ── Agent loop robustness/cancellation regressions ──────────────────────────
+
+use clawseed_api::provider::{
+    BackgroundLimits, StopReason, StreamChunk, StreamError, StreamEvent, StreamOptions,
+    StreamResult, TokenUsage,
+};
+use futures_util::{StreamExt, stream};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+struct LoopTestHandles {
+    chat_calls: Arc<AtomicUsize>,
+    learning_calls: Arc<AtomicUsize>,
+    stream_options: Arc<Mutex<Option<StreamOptions>>>,
+}
+
+struct LoopTestProvider {
+    streams: Mutex<Vec<Vec<StreamResult<StreamEvent>>>>,
+    pending_after_stream: bool,
+    chat_responses: Mutex<Vec<anyhow::Result<ChatResponse>>>,
+    chat_calls: Arc<AtomicUsize>,
+    learning_calls: Arc<AtomicUsize>,
+    stream_options: Arc<Mutex<Option<StreamOptions>>>,
+}
+
+impl LoopTestProvider {
+    fn new(
+        streams: Vec<Vec<StreamResult<StreamEvent>>>,
+        chat_responses: Vec<anyhow::Result<ChatResponse>>,
+        pending_after_stream: bool,
+    ) -> (Self, LoopTestHandles) {
+        let chat_calls = Arc::new(AtomicUsize::new(0));
+        let learning_calls = Arc::new(AtomicUsize::new(0));
+        let stream_options = Arc::new(Mutex::new(None));
+        let handles = LoopTestHandles {
+            chat_calls: chat_calls.clone(),
+            learning_calls: learning_calls.clone(),
+            stream_options: stream_options.clone(),
+        };
+        (
+            Self {
+                streams: Mutex::new(streams),
+                pending_after_stream,
+                chat_responses: Mutex::new(chat_responses),
+                chat_calls,
+                learning_calls,
+                stream_options,
+            },
+            handles,
+        )
+    }
+}
+
+#[async_trait]
+impl Provider for LoopTestProvider {
+    async fn chat_with_system(
+        &self,
+        _system_prompt: Option<&str>,
+        _message: &str,
+        _model: &str,
+        _temperature: Option<f64>,
+    ) -> Result<String> {
+        Ok("ok".into())
+    }
+
+    async fn background_chat(
+        &self,
+        _request: ChatRequest<'_>,
+        _model: &str,
+        _temperature: Option<f64>,
+        _limits: BackgroundLimits,
+    ) -> Result<ChatResponse> {
+        self.learning_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(response(
+            r#"{"memories":[],"items":[]}"#,
+            StopReason::EndTurn,
+        ))
+    }
+
+    async fn chat(
+        &self,
+        _request: ChatRequest<'_>,
+        _model: &str,
+        _temperature: Option<f64>,
+    ) -> Result<ChatResponse> {
+        self.chat_calls.fetch_add(1, Ordering::SeqCst);
+        let mut guard = self.chat_responses.lock();
+        if guard.is_empty() {
+            return Ok(response("done", StopReason::EndTurn));
+        }
+        guard.remove(0)
+    }
+
+    fn stream_chat(
+        &self,
+        _request: ChatRequest<'_>,
+        _model: &str,
+        _temperature: Option<f64>,
+        options: StreamOptions,
+    ) -> stream::BoxStream<'static, StreamResult<StreamEvent>> {
+        *self.stream_options.lock() = Some(options);
+        let items = {
+            let mut guard = self.streams.lock();
+            if guard.is_empty() {
+                Vec::new()
+            } else {
+                guard.remove(0)
+            }
+        };
+        if self.pending_after_stream {
+            stream::iter(items)
+                .chain(stream::pending::<StreamResult<StreamEvent>>())
+                .boxed()
+        } else {
+            stream::iter(items).boxed()
+        }
+    }
+}
+
+struct LoopCountingTool {
+    name: &'static str,
+    calls: Arc<AtomicUsize>,
+    cancel_on_execute: Option<CancellationToken>,
+}
+
+#[async_trait]
+impl Tool for LoopCountingTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "counting test tool"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(token) = &self.cancel_on_execute {
+            token.cancel();
+        }
+        Ok(ToolResult {
+            media: Vec::new(),
+            success: true,
+            output: "ok".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+fn loop_test_agent(
+    provider: Box<dyn Provider>,
+    tools: Vec<Box<dyn Tool>>,
+    config: clawseed_config::schema::AgentConfig,
+    auto_infer: bool,
+) -> (Agent, tempfile::TempDir) {
+    loop_test_agent_with_dispatcher(
+        provider,
+        tools,
+        config,
+        auto_infer,
+        Box::new(NativeToolDispatcher),
+        None,
+    )
+}
+
+fn loop_test_agent_with_dispatcher(
+    provider: Box<dyn Provider>,
+    tools: Vec<Box<dyn Tool>>,
+    config: clawseed_config::schema::AgentConfig,
+    auto_infer: bool,
+    dispatcher: Box<dyn crate::dispatcher::ToolDispatcher>,
+    hook_runner: Option<Arc<crate::hooks::HookRunner>>,
+) -> (Agent, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(clawseed_memory::user_profile::SqliteUserProfileStore::new(dir.path()).unwrap());
+    let agent = Agent::builder()
+        .provider(provider)
+        .tools(tools)
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(dispatcher)
+        .workspace_dir(dir.path().to_path_buf())
+        .config(config)
+        .user_profile_store(store)
+        .user_context(UserContext {
+            user_id: "owner".into(),
+            session_id: Some("session-1".into()),
+            persona_id: None,
+        })
+        .user_model_config(clawseed_config::schema::UserModelConfig {
+            auto_infer,
+            ..Default::default()
+        })
+        .hook_runner(hook_runner)
+        .build()
+        .unwrap();
+    (agent, dir)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_error_after_output_does_not_return_partial_answer_or_schedule_learning() {
+    let events = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta("partial"))),
+        Err(StreamError::Provider("connection reset".into())),
+    ];
+    let (provider, handles) = LoopTestProvider::new(vec![events], vec![], false);
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], Default::default(), true);
+    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    let error = agent
+        .turn_streamed_with_media("hello", vec![], vec![], tx, None, false)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Provider stream failed"),
+        "{error}"
+    );
+    assert_eq!(handles.chat_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "only system + user remain");
+    assert!(agent.current_turn_user_content().is_some());
+    agent.shutdown_learning().await;
+    assert_eq!(handles.learning_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_before_first_token_returns_cancel_error_without_non_streaming_fallback() {
+    let (provider, handles) = LoopTestProvider::new(vec![vec![]], vec![], true);
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], Default::default(), true);
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let error = agent
+        .turn_streamed_with_media("hello", vec![], vec![], tx, Some(token), false)
+        .await
+        .unwrap_err();
+    assert!(crate::agent_loop::is_tool_loop_cancelled(&error), "{error}");
+    assert_eq!(handles.chat_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "only system + user remain");
+    agent.shutdown_learning().await;
+    assert_eq!(handles.learning_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_after_stream_output_returns_cancel_error_without_completing_turn() {
+    let events = vec![Ok(StreamEvent::TextDelta(StreamChunk::delta("partial")))];
+    let (provider, handles) = LoopTestProvider::new(vec![events], vec![], true);
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], Default::default(), true);
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let error = agent
+        .turn_streamed_with_media("hello", vec![], vec![], tx, Some(token), false)
+        .await
+        .unwrap_err();
+    assert!(crate::agent_loop::is_tool_loop_cancelled(&error), "{error}");
+    assert_eq!(handles.chat_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "only system + user remain");
+    agent.shutdown_learning().await;
+    assert_eq!(handles.learning_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_during_tool_execution_discards_tool_history() {
+    let token = CancellationToken::new();
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool = LoopCountingTool {
+        name: "slow",
+        calls: tool_calls.clone(),
+        cancel_on_execute: Some(token.clone()),
+    };
+    let events = vec![
+        Ok(StreamEvent::ToolCall(clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "slow".into(),
+            arguments: "{}".into(),
+        })),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::ToolUse,
+        }),
+    ];
+    let (provider, handles) = LoopTestProvider::new(vec![events], vec![], false);
+    let (mut agent, _dir) = loop_test_agent(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        true,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    let error = agent
+        .turn_streamed_with_media("run", vec![], vec![], tx, Some(token), false)
+        .await
+        .unwrap_err();
+    assert!(crate::agent_loop::is_tool_loop_cancelled(&error), "{error}");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(handles.chat_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "tool call/results rolled back");
+    agent.shutdown_learning().await;
+    assert_eq!(handles.learning_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn final_tool_iteration_rejects_tool_calls_without_executing_them() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool = LoopCountingTool {
+        name: "count",
+        calls: tool_calls.clone(),
+        cancel_on_execute: None,
+    };
+    let chat = ChatResponse {
+        text: Some(String::new()),
+        tool_calls: vec![clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "count".into(),
+            arguments: "{}".into(),
+        }],
+        usage: None,
+        reasoning_content: None,
+        reasoning_blocks: Vec::new(),
+        stop_reason: StopReason::ToolUse,
+    };
+    let (provider, _handles) = LoopTestProvider::new(vec![], vec![Ok(chat)], false);
+    let config = clawseed_config::schema::AgentConfig {
+        max_tool_iterations: 1,
+        ..Default::default()
+    };
+    let (mut agent, _dir) =
+        loop_test_agent(Box::new(provider), vec![Box::new(tool)], config, false);
+    let error = agent.turn("run").await.unwrap_err();
+    assert!(
+        error.to_string().contains("maximum tool iterations"),
+        "{error}"
+    );
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "only system + user remain");
+}
+
+#[tokio::test]
+async fn truncated_tool_call_response_is_rejected() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool = LoopCountingTool {
+        name: "count",
+        calls: tool_calls.clone(),
+        cancel_on_execute: None,
+    };
+    let chat = ChatResponse {
+        text: Some("partial".into()),
+        tool_calls: vec![clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "count".into(),
+            arguments: "{}".into(),
+        }],
+        usage: None,
+        reasoning_content: None,
+        reasoning_blocks: Vec::new(),
+        stop_reason: StopReason::MaxTokens,
+    };
+    let (provider, _handles) = LoopTestProvider::new(vec![], vec![Ok(chat)], false);
+    let (mut agent, _dir) = loop_test_agent(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        false,
+    );
+    let error = agent.turn("run").await.unwrap_err();
+    assert!(error.to_string().contains("truncated"), "{error}");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(agent.history().len(), 2, "only system + user remain");
+}
+
+#[tokio::test]
+async fn invalid_tool_arguments_are_reported_without_executing_tool() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool = LoopCountingTool {
+        name: "count",
+        calls: tool_calls.clone(),
+        cancel_on_execute: None,
+    };
+    let bad_call = ChatResponse {
+        text: Some(String::new()),
+        tool_calls: vec![clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "count".into(),
+            arguments: "{not-json".into(),
+        }],
+        usage: None,
+        reasoning_content: None,
+        reasoning_blocks: Vec::new(),
+        stop_reason: StopReason::ToolUse,
+    };
+    let (provider, _handles) = LoopTestProvider::new(
+        vec![],
+        vec![Ok(bad_call), Ok(response("recovered", StopReason::EndTurn))],
+        false,
+    );
+    let (mut agent, _dir) = loop_test_agent(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        false,
+    );
+    let answer = agent.turn("run").await.unwrap();
+    assert_eq!(answer, "recovered");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+    let tool_output = agent
+        .history()
+        .iter()
+        .find_map(|message| match message {
+            ConversationMessage::ToolResults(results) => {
+                results.first().map(|result| result.content.clone())
+            }
+            _ => None,
+        })
+        .expect("invalid call should produce a tool result");
+    assert!(
+        tool_output.contains("Invalid JSON arguments"),
+        "{tool_output}"
+    );
+}
+
+#[tokio::test]
+async fn normal_streamed_turn_requests_usage_and_records_metrics() {
+    let events = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta("hi"))),
+        Ok(StreamEvent::Usage(TokenUsage {
+            input_tokens: Some(7),
+            output_tokens: Some(3),
+            cached_input_tokens: None,
+        })),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::EndTurn,
+        }),
+    ];
+    let (provider, handles) = LoopTestProvider::new(vec![events], vec![], false);
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], Default::default(), false);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let answer = agent
+        .turn_streamed_with_media("hello", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "hi");
+    {
+        let recorded = handles.stream_options.lock();
+        assert!(
+            recorded
+                .as_ref()
+                .expect("stream options recorded")
+                .count_tokens
+        );
+    }
+    let mut metrics = None;
+    while let Ok(event) = rx.try_recv() {
+        if let crate::agent::TurnEvent::Metrics(value) = event {
+            metrics = Some(value);
+        }
+    }
+    let metrics = metrics.expect("metrics event");
+    assert_eq!(metrics.input_tokens, Some(7));
+    assert_eq!(metrics.output_tokens, Some(3));
+}
+
+#[tokio::test]
+async fn failed_compaction_is_attempted_once_per_iteration() {
+    let (provider, handles) = LoopTestProvider::new(
+        vec![],
+        vec![
+            Err(anyhow::anyhow!("summary provider failure")),
+            Ok(response("done", StopReason::EndTurn)),
+        ],
+        false,
+    );
+    let config = clawseed_config::schema::AgentConfig {
+        context_compaction_enabled: true,
+        context_compaction_trigger_tokens: Some(500),
+        context_compaction_target_tokens: 256,
+        context_compaction_keep_recent_turns: Some(1),
+        ..Default::default()
+    };
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], config, false);
+    agent.seed_history(&[
+        clawseed_api::provider::ChatMessage::user("old question ".repeat(300)),
+        clawseed_api::provider::ChatMessage::assistant("old answer"),
+    ]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    let answer = agent
+        .turn_streamed_with_media("current request", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "done");
+    assert_eq!(
+        handles.chat_calls.load(Ordering::SeqCst),
+        2,
+        "one compaction attempt + one main request"
+    );
+}
+
+fn drain_turn_events(
+    mut rx: tokio::sync::mpsc::Receiver<crate::agent::TurnEvent>,
+) -> Vec<crate::agent::TurnEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+#[tokio::test]
+async fn xml_stream_does_not_leak_tool_markup_and_resets_intermediate_text() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool = LoopCountingTool {
+        name: "count",
+        calls: tool_calls.clone(),
+        cancel_on_execute: None,
+    };
+    let first = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta(
+            "Checking\n◁{\"name\":\"count\",\"arguments\":{}}▷",
+        ))),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::ToolUse,
+        }),
+    ];
+    let second = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta("Done"))),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::EndTurn,
+        }),
+    ];
+    let (provider, _handles) = LoopTestProvider::new(vec![first, second], vec![], false);
+    let (mut agent, _dir) = loop_test_agent_with_dispatcher(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        false,
+        Box::new(XmlToolDispatcher),
+        None,
+    );
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    let answer = agent
+        .turn_streamed_with_media("run", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "Done");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    let events = drain_turn_events(rx);
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            crate::agent::TurnEvent::Chunk { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, vec!["Checking", "Done"]);
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| !chunk.contains('◁') && !chunk.contains('▷'))
+    );
+    let reset_pos = events
+        .iter()
+        .position(|event| matches!(event, crate::agent::TurnEvent::ChunkReset))
+        .expect("chunk reset emitted between tool iterations");
+    let first_chunk_pos = events
+        .iter()
+        .position(|event| matches!(event, crate::agent::TurnEvent::Chunk { delta } if delta == "Checking"))
+        .unwrap();
+    let second_chunk_pos = events
+        .iter()
+        .position(
+            |event| matches!(event, crate::agent::TurnEvent::Chunk { delta } if delta == "Done"),
+        )
+        .unwrap();
+    assert!(first_chunk_pos < reset_pos && reset_pos < second_chunk_pos);
+}
+
+#[tokio::test]
+async fn streamed_think_tags_are_filtered_across_chunks() {
+    let events = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta("hello <thi"))),
+        Ok(StreamEvent::TextDelta(StreamChunk::delta(
+            "nk>secret</think>world",
+        ))),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::EndTurn,
+        }),
+    ];
+    let (provider, _handles) = LoopTestProvider::new(vec![events], vec![], false);
+    let (mut agent, _dir) = loop_test_agent(Box::new(provider), vec![], Default::default(), false);
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let answer = agent
+        .turn_streamed_with_media("hi", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "hello world");
+    assert!(!answer.contains("secret") && !answer.contains("<think>"));
+    let events = drain_turn_events(rx);
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            crate::agent::TurnEvent::Chunk { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, vec!["hello ", "world"]);
+    let last_assistant = agent
+        .history()
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            ConversationMessage::Chat(chat) if chat.role == "assistant" => {
+                Some(chat.content.clone())
+            }
+            _ => None,
+        })
+        .expect("assistant message");
+    assert_eq!(last_assistant, "hello world");
+}
+
+struct SerialProbeTool {
+    active: Arc<AtomicUsize>,
+    max_active: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for SerialProbeTool {
+    fn name(&self) -> &str {
+        "ask_user"
+    }
+
+    fn description(&self) -> &str {
+        "serial probe"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(current, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolResult {
+            media: Vec::new(),
+            success: true,
+            output: "ok".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn multiple_ask_user_calls_run_serially() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let tool = SerialProbeTool {
+        active: active.clone(),
+        max_active: max_active.clone(),
+        calls: calls.clone(),
+    };
+    let call_response = ChatResponse {
+        text: Some(String::new()),
+        tool_calls: vec![
+            clawseed_api::provider::ToolCall {
+                id: "tc1".into(),
+                name: "ask_user".into(),
+                arguments: "{}".into(),
+            },
+            clawseed_api::provider::ToolCall {
+                id: "tc2".into(),
+                name: "ask_user".into(),
+                arguments: "{}".into(),
+            },
+        ],
+        usage: None,
+        reasoning_content: None,
+        reasoning_blocks: Vec::new(),
+        stop_reason: StopReason::ToolUse,
+    };
+    let (provider, _handles) = LoopTestProvider::new(
+        vec![],
+        vec![Ok(call_response), Ok(response("done", StopReason::EndTurn))],
+        false,
+    );
+    let (mut agent, _dir) = loop_test_agent(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        false,
+    );
+    let answer = agent.turn("go").await.unwrap();
+    assert_eq!(answer, "done");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+}
+
+struct SlowLoopTool {
+    started: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for SlowLoopTool {
+    fn name(&self) -> &str {
+        "slow"
+    }
+
+    fn description(&self) -> &str {
+        "slow test tool"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        Ok(ToolResult {
+            media: Vec::new(),
+            success: true,
+            output: "ok".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_while_tool_is_running_returns_promptly() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let tool = SlowLoopTool {
+        started: started.clone(),
+    };
+    let events = vec![
+        Ok(StreamEvent::ToolCall(clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "slow".into(),
+            arguments: "{}".into(),
+        })),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::ToolUse,
+        }),
+    ];
+    let (provider, _handles) = LoopTestProvider::new(vec![events], vec![], false);
+    let (mut agent, _dir) = loop_test_agent(
+        Box::new(provider),
+        vec![Box::new(tool)],
+        Default::default(),
+        false,
+    );
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        agent.turn_streamed_with_media("run", vec![], vec![], tx, Some(token), false),
+    )
+    .await
+    .expect("turn should cancel promptly");
+    let error = result.unwrap_err();
+    assert!(crate::agent_loop::is_tool_loop_cancelled(&error), "{error}");
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.history().len(), 2, "tool artifacts rolled back");
+}
+
+struct MediaTool {
+    media: clawseed_api::media::MediaRef,
+}
+
+#[async_trait]
+impl Tool for MediaTool {
+    fn name(&self) -> &str {
+        "media_tool"
+    }
+
+    fn description(&self) -> &str {
+        "media test tool"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        Ok(ToolResult {
+            media: vec![self.media.clone()],
+            success: true,
+            output: "media ok".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+struct CaptureMediaHook {
+    seen: Arc<Mutex<Vec<clawseed_api::media::MediaRef>>>,
+}
+
+impl clawseed_api::hook::Hook for CaptureMediaHook {
+    fn before_tool_call(
+        &self,
+        _call: &mut clawseed_api::hook::ToolCall,
+    ) -> clawseed_api::hook::HookResult {
+        clawseed_api::hook::HookResult::Continue
+    }
+
+    fn after_tool_call(
+        &self,
+        result: &clawseed_api::hook::ToolExecutionResult,
+    ) -> clawseed_api::hook::HookResult {
+        self.seen.lock().extend(result.media.clone());
+        clawseed_api::hook::HookResult::Continue
+    }
+}
+
+#[tokio::test]
+async fn tool_media_propagates_to_events_and_after_hook() {
+    let media = clawseed_api::media::MediaRef {
+        media_id: "med_test".into(),
+        kind: clawseed_api::media::MediaKind::Image,
+        mime: "image/png".into(),
+        bytes: 4,
+        width: Some(2),
+        height: Some(2),
+        duration_ms: None,
+        name: "a.png".into(),
+        sha256: "deadbeef".into(),
+        offloaded: false,
+    };
+    let first = vec![
+        Ok(StreamEvent::ToolCall(clawseed_api::provider::ToolCall {
+            id: "tc1".into(),
+            name: "media_tool".into(),
+            arguments: "{}".into(),
+        })),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::ToolUse,
+        }),
+    ];
+    let second = vec![
+        Ok(StreamEvent::TextDelta(StreamChunk::delta("done"))),
+        Ok(StreamEvent::Final {
+            stop_reason: StopReason::EndTurn,
+        }),
+    ];
+    let (provider, _handles) = LoopTestProvider::new(vec![first, second], vec![], false);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut runner = crate::hooks::HookRunner::new();
+    runner.register(Box::new(CaptureMediaHook { seen: seen.clone() }));
+    let (mut agent, _dir) = loop_test_agent_with_dispatcher(
+        Box::new(provider),
+        vec![Box::new(MediaTool {
+            media: media.clone(),
+        })],
+        Default::default(),
+        false,
+        Box::new(NativeToolDispatcher),
+        Some(Arc::new(runner)),
+    );
+    let (tx, rx) = tokio::sync::mpsc::channel(128);
+    let answer = agent
+        .turn_streamed_with_media("show", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "done");
+    let events = drain_turn_events(rx);
+    let event_media = events
+        .iter()
+        .find_map(|event| match event {
+            crate::agent::TurnEvent::ToolResult { media, .. } => Some(media.clone()),
+            _ => None,
+        })
+        .expect("tool result event");
+    assert_eq!(event_media, vec![media.clone()]);
+    assert_eq!(*seen.lock(), vec![media]);
+}
+
+#[test]
+fn system_prompt_is_independent_of_dynamic_profile_and_memory_context() {
+    use clawseed_api::memory_traits::{MemoryCategory, MemoryEntry};
+    use clawseed_api::user_profile::{ProfileCategory, ProfileItem, ProfileSource, ProfileStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let build = |provider: MockProvider| {
+        Agent::builder()
+            .provider(Box::new(provider))
+            .tools(vec![])
+            .memory(make_memory())
+            .observer(Arc::new(crate::observer::NoopObserver))
+            .tool_dispatcher(Box::new(NativeToolDispatcher))
+            .workspace_dir(dir.path().to_path_buf())
+            .build()
+            .unwrap()
+    };
+    let plain = build(MockProvider {
+        responses: Mutex::new(vec![]),
+    });
+    let mut dynamic = build(MockProvider {
+        responses: Mutex::new(vec![]),
+    });
+    dynamic.user_profile_items = vec![ProfileItem {
+        id: "p1".into(),
+        user_id: "owner".into(),
+        key: "preference.response_style".into(),
+        value: serde_json::json!("concise"),
+        category: ProfileCategory::Preference,
+        confidence: 0.9,
+        source: ProfileSource::Explicit,
+        status: ProfileStatus::Active,
+        evidence_session_id: None,
+        expires_at: None,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        version: 1,
+    }];
+    dynamic.stable_core_memories = vec![MemoryEntry {
+        id: "m1".into(),
+        key: "project_decision".into(),
+        content: "Use SQLite".into(),
+        category: MemoryCategory::Core,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        session_id: None,
+        score: None,
+        namespace: "default".into(),
+        importance: Some(0.9),
+        superseded_by: None,
+        embedding: None,
+        keywords: Vec::new(),
+    }];
+
+    let plain_prompt = plain.build_system_prompt().unwrap();
+    let dynamic_prompt = dynamic.build_system_prompt().unwrap();
+    assert_eq!(plain_prompt, dynamic_prompt);
+    assert!(!dynamic_prompt.contains("## User Profile"));
+    assert!(!dynamic_prompt.contains("## Memory References"));
+    let (profile, memory_refs, skills) = dynamic.render_turn_context_sections().unwrap();
+    assert!(profile.contains("preference.response_style"));
+    assert!(memory_refs.contains("project_decision"));
+    assert!(skills.is_empty());
+}
+
+#[test]
+fn dynamic_context_snapshot_is_append_only_and_only_injected_on_change() {
+    use clawseed_api::user_profile::{ProfileCategory, ProfileItem, ProfileSource, ProfileStatus};
+
+    let mut agent = Agent::builder()
+        .provider(Box::new(MockProvider {
+            responses: Mutex::new(vec![]),
+        }))
+        .tools(vec![])
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(std::path::PathBuf::from("/tmp"))
+        .build()
+        .unwrap();
+
+    agent.prepare_turn("first").unwrap();
+    agent.inject_turn_context().unwrap();
+    let system_after_first = agent
+        .history()
+        .iter()
+        .find_map(|msg| match msg {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // Empty initial context does not add a noisy block.
+    assert!(
+        !agent
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+    let first_user_before = agent.last_user_message_content().unwrap();
+
+    agent.user_profile_items = vec![ProfileItem {
+        id: "p1".into(),
+        user_id: "owner".into(),
+        key: "preference.language".into(),
+        value: serde_json::json!("zh"),
+        category: ProfileCategory::Preference,
+        confidence: 0.9,
+        source: ProfileSource::Explicit,
+        status: ProfileStatus::Active,
+        evidence_session_id: None,
+        expires_at: None,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        version: 1,
+    }];
+    agent.prepare_turn("second").unwrap();
+    agent.inject_turn_context().unwrap();
+    let second_user_after = agent.last_user_message_content().unwrap();
+    assert!(second_user_after.contains("[Context]"));
+    assert!(second_user_after.contains("preference.language"));
+    // Previously persisted user message and system message are untouched.
+    let ConversationMessage::Chat(first_chat) = &agent.history()[agent.history().len() - 2] else {
+        panic!("missing first user message");
+    };
+    assert_eq!(first_chat.content, first_user_before);
+    let system_after_change = agent
+        .history()
+        .iter()
+        .find_map(|msg| match msg {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(system_after_first, system_after_change);
+
+    // Unchanged context on the next turn is not injected again.
+    agent.prepare_turn("third").unwrap();
+    agent.inject_turn_context().unwrap();
+    assert!(
+        !agent
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+    let ConversationMessage::Chat(second_chat) = &agent.history()[agent.history().len() - 2] else {
+        panic!("missing second user message");
+    };
+    assert_eq!(second_chat.content, second_user_after);
+}
+
+#[test]
+fn dynamic_context_uses_section_deltas_and_resume_marker_dedup() {
+    use clawseed_api::memory_traits::{MemoryCategory, MemoryEntry};
+    use clawseed_api::user_profile::{ProfileCategory, ProfileItem, ProfileSource, ProfileStatus};
+
+    fn profile_item(key: &str, value: &str) -> ProfileItem {
+        ProfileItem {
+            id: "p1".into(),
+            user_id: "owner".into(),
+            key: key.into(),
+            value: serde_json::json!(value),
+            category: ProfileCategory::Preference,
+            confidence: 0.9,
+            source: ProfileSource::Explicit,
+            status: ProfileStatus::Active,
+            evidence_session_id: None,
+            expires_at: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            version: 1,
+        }
+    }
+
+    fn memory_entry(key: &str, content: &str) -> MemoryEntry {
+        MemoryEntry {
+            id: key.into(),
+            key: key.into(),
+            content: content.into(),
+            category: MemoryCategory::Core,
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            session_id: None,
+            score: None,
+            namespace: "default".into(),
+            importance: Some(0.9),
+            superseded_by: None,
+            embedding: None,
+            keywords: Vec::new(),
+        }
+    }
+
+    fn build_agent() -> Agent {
+        Agent::builder()
+            .provider(Box::new(MockProvider {
+                responses: Mutex::new(vec![]),
+            }))
+            .tools(vec![])
+            .memory(make_memory())
+            .observer(Arc::new(crate::observer::NoopObserver))
+            .tool_dispatcher(Box::new(NativeToolDispatcher))
+            .workspace_dir(std::path::PathBuf::from("/tmp"))
+            .build()
+            .unwrap()
+    }
+
+    let mut agent = build_agent();
+    agent.user_profile_items = vec![profile_item("preference.language", "zh")];
+    agent.prepare_turn("first").unwrap();
+    agent.inject_turn_context().unwrap();
+    let first = agent.last_user_message_content().unwrap();
+    assert!(first.contains("[Context]"));
+    assert!(first.contains("## User Profile"));
+    assert!(!first.contains("## Memory References"));
+
+    // Only memory references changed: append a small delta, do not repeat the profile.
+    agent.stable_core_memories = vec![memory_entry("project_decision", "Use SQLite")];
+    agent.prepare_turn("second").unwrap();
+    agent.inject_turn_context().unwrap();
+    let second = agent.last_user_message_content().unwrap();
+    assert!(second.contains("[Context update]"), "{second}");
+    assert!(second.contains("## Memory References"), "{second}");
+    assert!(!second.contains("## User Profile"), "{second}");
+    assert!(second.contains("memory_refs="), "{second}");
+    assert!(!second.contains("profile="), "{second}");
+
+    // Profile changed later: only profile delta is appended.
+    agent.user_profile_items = vec![profile_item("preference.language", "en")];
+    agent.prepare_turn("third").unwrap();
+    agent.inject_turn_context().unwrap();
+    let third = agent.last_user_message_content().unwrap();
+    assert!(third.contains("[Context update]"), "{third}");
+    assert!(third.contains("## User Profile"), "{third}");
+    assert!(!third.contains("## Memory References"), "{third}");
+    assert!(third.contains("profile="), "{third}");
+
+    // Resume with identical context: persisted marker matches, so no copy is added.
+    let persisted_user = agent.last_user_message_content().unwrap();
+    let mut resumed = build_agent();
+    resumed.seed_history(&[
+        clawseed_api::provider::ChatMessage::user(&first),
+        clawseed_api::provider::ChatMessage::assistant("ok"),
+        clawseed_api::provider::ChatMessage::user(&second),
+        clawseed_api::provider::ChatMessage::assistant("ok"),
+        clawseed_api::provider::ChatMessage::user(&persisted_user),
+        clawseed_api::provider::ChatMessage::assistant("ok"),
+    ]);
+    resumed.user_profile_items = vec![profile_item("preference.language", "en")];
+    resumed.stable_core_memories = vec![memory_entry("project_decision", "Use SQLite")];
+    resumed.prepare_turn("after resume").unwrap();
+    resumed.inject_turn_context().unwrap();
+    let resumed_user = resumed.last_user_message_content().unwrap();
+    assert!(
+        !resumed_user.contains("[Context"),
+        "unchanged resumed context must not be re-injected: {resumed_user}"
+    );
+
+    // Resumed agent changing memory only still emits just the memory delta.
+    resumed.stable_core_memories = vec![memory_entry("project_database", "Use Postgres")];
+    resumed.prepare_turn("second after resume").unwrap();
+    resumed.inject_turn_context().unwrap();
+    let delta = resumed.last_user_message_content().unwrap();
+    assert!(delta.contains("[Context update]"), "{delta}");
+    assert!(delta.contains("## Memory References"), "{delta}");
+    assert!(!delta.contains("## User Profile"), "{delta}");
 }

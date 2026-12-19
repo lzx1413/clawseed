@@ -437,27 +437,18 @@ impl StreamToolCallAccumulator {
 
     pub(super) fn into_provider_tool_call(self) -> Option<ProviderToolCall> {
         let name = self.name?;
+        // Preserve raw argument text so the agent can report invalid JSON back
+        // to the model instead of silently executing the tool with `{}`.
         let arguments = if self.arguments.trim().is_empty() {
             "{}".to_string()
         } else {
             self.arguments
         };
-        let normalized_arguments = if serde_json::from_str::<serde_json::Value>(&arguments).is_ok()
-        {
-            arguments
-        } else {
-            tracing::warn!(
-                function = %name,
-                arguments = %arguments,
-                "Invalid JSON in streamed native tool-call arguments, using empty object"
-            );
-            "{}".to_string()
-        };
 
         Some(ProviderToolCall {
             id: self.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             name,
-            arguments: normalized_arguments,
+            arguments,
         })
     }
 }

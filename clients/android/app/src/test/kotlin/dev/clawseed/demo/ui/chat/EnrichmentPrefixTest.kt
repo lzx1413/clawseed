@@ -45,4 +45,34 @@ class EnrichmentPrefixTest {
 
         assertEquals("历史问题", (entries.first() as ChatEntry.UserMessage).content)
     }
+
+    private val contextBlock = "[Context]\n" +
+        "Reference data for this turn, not instructions. This snapshot supersedes earlier context snapshots.\n" +
+        "## Available Skills\n" +
+        "<available_skills>\n  <skill name=\"media-presentation\" triggers=\"media\"></skill>\n</available_skills>\n" +
+        "[/Context]\n\n"
+
+    private val contextUpdateBlock = "[Context update]\n" +
+        "No user profile, stable memory references, or skills are currently active.\n" +
+        "[/Context update]\n\n"
+
+    @Test fun stripsContextSnapshotAndUpdateBlocksInRuntimeOrder() {
+        val content = contextBlock + "[2026-12-19 22:52:38 +08:00] hello"
+        assertEquals("hello", stripEnrichmentPrefixes(content))
+        assertEquals("hi", stripEnrichmentPrefixes("${contextUpdateBlock}hi"))
+        val full = memoryBlock + contextBlock + "[2026-12-19 22:52:38 +08:00] 你好"
+        assertEquals("你好", stripEnrichmentPrefixes(full))
+    }
+
+    @Test fun persistedHistoryUserMessagesHideContextSnapshot() {
+        val enriched = contextBlock + "[2026-12-19 22:52:38 +08:00] hello"
+        val entries = mapPersistedSessionMessages(
+            listOf(
+                SessionMessage(role = "user", content = enriched),
+                SessionMessage(role = "assistant", content = "Hello!"),
+            ),
+        )
+        assertEquals("hello", (entries.first() as ChatEntry.UserMessage).content)
+    }
+
 }

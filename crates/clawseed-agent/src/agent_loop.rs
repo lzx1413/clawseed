@@ -12,7 +12,10 @@ pub struct ToolLoopCancelled;
 
 impl std::fmt::Display for ToolLoopCancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("tool loop cancelled")
+        // Keep the legacy token in the display string: gateway/ACP transport
+        // boundaries stringify errors, and existing clients detect cancellation
+        // by this marker. Typed callers should use `is_tool_loop_cancelled`.
+        f.write_str("ToolLoopCancelled")
     }
 }
 

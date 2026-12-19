@@ -201,7 +201,19 @@ impl Agent {
         self.history.clear();
         self.context_compaction = None;
         self.current_turn_user_index = None;
+        self.last_injected_turn_context = Default::default();
         self.clear_prompt_calibration();
+    }
+
+    /// Drop assistant/tool artifacts produced during the active turn while
+    /// keeping its enriched user message. Failed and cancelled turns use this
+    /// so in-memory history matches the transcript the gateway persists.
+    pub(super) fn discard_turn_artifacts(&mut self) {
+        if let Some(index) = self.current_turn_user_index
+            && index < self.history.len()
+        {
+            self.history.truncate(index + 1);
+        }
     }
 
     /// Whether the active provider/model accepts image input. Media v2 uses this
@@ -374,11 +386,15 @@ impl Agent {
         self.active_skills
             .push(crate::skills::ActiveSkill { skill });
 
-        // Rebuild system prompt
-        self.rebuild_system_prompt()?;
-
+        // Keep the system prompt static for prefix caching; return the skill
+        // instructions in the tool result so they enter append-only history.
+        let rendered = crate::skills::render_active_skills(std::slice::from_ref(
+            self.active_skills
+                .last()
+                .expect("active skill was just pushed"),
+        ));
         Ok(format!(
-            "Skill '{}' activated. Full instructions have been added to your system prompt.",
+            "Skill '{}' activated. Instructions added to the conversation:\n{rendered}",
             name
         ))
     }
@@ -392,10 +408,9 @@ impl Agent {
             .ok_or_else(|| anyhow::anyhow!("Skill '{}' is not active.", name))?;
 
         self.active_skills.remove(idx);
-        self.rebuild_system_prompt()?;
 
         Ok(format!(
-            "Skill '{}' deactivated. Its instructions have been removed from your system prompt.",
+            "Skill '{}' deactivated. Do not follow its previously loaded instructions.",
             name
         ))
     }
@@ -621,32 +636,6 @@ impl Agent {
         self.knowledge_coordinator.shutdown_and_drain().await;
     }
 
-    /// Rebuild the system prompt and replace the system message in history.
-    pub(super) fn rebuild_system_prompt(&mut self) -> Result<()> {
-        let partitioned = self.build_system_prompt_partitioned()?;
-        self.stable_system_content = partitioned.stable.clone();
-
-        for msg in &mut self.history {
-            if let ConversationMessage::Chat(chat) = msg
-                && chat.role == "system"
-            {
-                chat.content = partitioned.full.clone();
-                chat.stable_prefix = Some(partitioned.stable.clone());
-                return Ok(());
-            }
-        }
-
-        // No system message found — prepend one
-        self.history.insert(
-            0,
-            ConversationMessage::Chat(ChatMessage::system_partitioned(
-                partitioned.stable,
-                partitioned.full,
-            )),
-        );
-        Ok(())
-    }
-
     /// Refresh the skill index from disk and rebuild the system prompt.
     fn refresh_skills(&mut self) -> Result<()> {
         if !self.skills_enabled {
@@ -658,7 +647,6 @@ impl Agent {
         )
         .into_iter()
         .collect();
-        self.rebuild_system_prompt()?;
         Ok(())
     }
 
@@ -888,6 +876,9 @@ impl Agent {
     /// Hydrate the agent with prior chat messages.
     pub fn seed_history(&mut self, messages: &[ChatMessage]) {
         self.clear_prompt_calibration();
+        // Fresh agents (and explicit re-seeding) should discover any persisted
+        // context markers in the restored transcript before injecting again.
+        self.last_injected_turn_context = Default::default();
         // Discard any existing system message from input and rebuild from current
         // context. A restored session's system message reflects state at save time;
         // rebuilding ensures the partition reflects reality at resume time.
@@ -990,12 +981,24 @@ impl Agent {
     /// context limit. The original transcript remains owned by the caller's
     /// persistence layer; the Agent keeps only a stable summary plus a raw
     /// tail for future requests.
+    #[cfg(test)]
     pub(super) async fn maybe_compact_context(
         &mut self,
         event_tx: Option<&tokio::sync::mpsc::Sender<TurnEvent>>,
     ) -> anyhow::Result<bool> {
+        self.maybe_compact_context_with_cancel(event_tx, None).await
+    }
+
+    pub(super) async fn maybe_compact_context_with_cancel(
+        &mut self,
+        event_tx: Option<&tokio::sync::mpsc::Sender<TurnEvent>>,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
+    ) -> anyhow::Result<bool> {
         if !self.config.context_compaction_enabled {
             return Ok(false);
+        }
+        if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(anyhow::Error::new(crate::agent_loop::ToolLoopCancelled));
         }
         let Some(trigger_tokens) =
             compaction_trigger_tokens(&self.config, self.context_window_tokens)
@@ -1135,11 +1138,20 @@ impl Agent {
                 .await;
         }
         let summary = match self
-            .summarize_context_source(&source_text, target_tokens, source_chunk_tokens, event_tx)
+            .summarize_context_source(
+                &source_text,
+                target_tokens,
+                source_chunk_tokens,
+                event_tx,
+                cancel_token,
+            )
             .await
         {
             Ok(summary) => summary,
             Err(error) => {
+                if crate::agent_loop::is_tool_loop_cancelled(&error) {
+                    return Err(error);
+                }
                 if let Some(event_tx) = event_tx {
                     let _ = event_tx
                         .send(TurnEvent::ContextCompactionFailed {
@@ -1152,6 +1164,9 @@ impl Agent {
                 return Ok(false);
             }
         };
+        if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(anyhow::Error::new(crate::agent_loop::ToolLoopCancelled));
+        }
         if summary.trim().is_empty() {
             if let Some(event_tx) = event_tx {
                 let _ = event_tx
@@ -1247,6 +1262,7 @@ impl Agent {
         target_tokens: usize,
         source_chunk_tokens: usize,
         event_tx: Option<&tokio::sync::mpsc::Sender<TurnEvent>>,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
     ) -> anyhow::Result<String> {
         let mut chunks = split_compaction_text(source, source_chunk_tokens);
         if chunks.is_empty() {
@@ -1257,7 +1273,10 @@ impl Agent {
         let mut combined = {
             let mut summaries = Vec::with_capacity(chunks.len());
             for (index, chunk) in chunks.drain(..).enumerate() {
-                summaries.push(self.summarize_context_chunk(&chunk, target_tokens).await?);
+                summaries.push(
+                    self.summarize_context_chunk(&chunk, target_tokens, cancel_token)
+                        .await?,
+                );
                 if let Some(event_tx) = event_tx {
                     let _ = event_tx
                         .send(TurnEvent::ContextCompactionProgress {
@@ -1282,7 +1301,10 @@ impl Agent {
             let mut reduced = Vec::with_capacity(groups.len());
             let group_count = groups.len();
             for (index, group) in groups.into_iter().enumerate() {
-                reduced.push(self.summarize_context_chunk(&group, target_tokens).await?);
+                reduced.push(
+                    self.summarize_context_chunk(&group, target_tokens, cancel_token)
+                        .await?,
+                );
                 if let Some(event_tx) = event_tx {
                     let _ = event_tx
                         .send(TurnEvent::ContextCompactionProgress {
@@ -1308,7 +1330,11 @@ impl Agent {
         &self,
         source: &str,
         target_tokens: usize,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
     ) -> anyhow::Result<String> {
+        if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(anyhow::Error::new(crate::agent_loop::ToolLoopCancelled));
+        }
         let system = ChatMessage::system(
             "You are a conversation compaction assistant. Summarize historical conversation data "
                 .to_string()
@@ -1321,9 +1347,8 @@ impl Agent {
             "Summarize the following historical context in at most approximately {target_tokens} tokens:\n\n{source}"
         ));
         let request_messages = [system, user];
-        let response = self
-            .provider
-            .chat(
+        let response = {
+            let request = self.provider.chat(
                 ChatRequest {
                     messages: &request_messages,
                     tools: None,
@@ -1332,12 +1357,22 @@ impl Agent {
                 },
                 &self.model_name,
                 Some(0.2),
-            )
-            .await?;
+            );
+            match cancel_token {
+                Some(token) => tokio::select! {
+                    biased;
+                    () = token.cancelled() => {
+                        return Err(anyhow::Error::new(crate::agent_loop::ToolLoopCancelled));
+                    }
+                    result = request => result?,
+                },
+                None => request.await?,
+            }
+        };
         Ok(response.text_or_empty().trim().to_string())
     }
 
-    fn build_system_prompt(&self) -> Result<String> {
+    pub(super) fn build_system_prompt(&self) -> Result<String> {
         let specs = self.tool_registry.tool_specs();
         let instructions = self.tool_dispatcher.prompt_instructions(&specs);
 
@@ -1359,6 +1394,25 @@ impl Agent {
         };
 
         SystemPromptBuilder::with_defaults().build(&ctx)
+    }
+
+    /// Render mutable context sections independently so injection can emit
+    /// only the section that changed.
+    pub(super) fn render_turn_context_sections(&self) -> Result<(String, String, String)> {
+        let profile = crate::prompt::render_user_profile(&self.user_profile_items)
+            .trim()
+            .to_string();
+        let memory_refs = crate::prompt::render_stable_memory(&self.stable_core_memories)?
+            .trim()
+            .to_string();
+        let skills = if self.skills_enabled && !self.skill_index.is_empty() {
+            crate::skills::render_skill_index(&self.skill_index)
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+        Ok((profile, memory_refs, skills))
     }
 
     pub(super) fn build_system_prompt_partitioned(&self) -> Result<PartitionedSystemPrompt> {

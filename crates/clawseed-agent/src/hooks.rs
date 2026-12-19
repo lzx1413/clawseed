@@ -75,6 +75,7 @@ impl HookRunner {
             name: name.to_string(),
             output: result.output.clone(),
             success: result.success,
+            media: result.media.clone(),
         };
         for hook in &self.hooks {
             match hook.after_tool_call(&exec_result) {

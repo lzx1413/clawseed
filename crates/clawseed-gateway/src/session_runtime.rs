@@ -1161,6 +1161,23 @@ impl SessionActor {
                 }
                 self.publish_event(Some(&turn_id), json!({"type": "chunk", "content": delta}));
             }
+            TurnEvent::ChunkReset => {
+                let reset_placeholder = if let Some(turn) = &mut self.turn {
+                    turn.accumulated_text.clear();
+                    turn.last_partial_save = Instant::now();
+                    turn.placeholder_saved
+                } else {
+                    false
+                };
+                if reset_placeholder
+                    && let Some(backend) = self.state.session_backend.clone()
+                    && let Err(error) =
+                        backend.update_streaming_placeholder(&self.info.session_key, &turn_id, "")
+                {
+                    warn!(%error, "failed to clear streaming placeholder");
+                }
+                self.publish_event(Some(&turn_id), json!({"type": "chunk_reset"}));
+            }
             TurnEvent::Thinking { delta } => {
                 if let Some(turn) = &mut self.turn {
                     turn.thinking.push_str(&delta);
@@ -1202,30 +1219,37 @@ impl SessionActor {
                 output,
                 success,
                 presentation,
+                media,
             } => {
+                let media_value = (!media.is_empty()).then(|| json!(media));
                 if let Some(turn) = &mut self.turn {
-                    turn.timeline.push(json!({
+                    let mut timeline_entry = json!({
                         "kind": "tool_result",
                         "id": id,
                         "name": name,
                         "output": output,
                         "success": success,
-                    }));
+                    });
+                    if let Some(media) = &media_value {
+                        timeline_entry["media"] = media.clone();
+                    }
+                    turn.timeline.push(timeline_entry);
                     if let Some(presentation) = &presentation {
                         turn.presentations.push(presentation.clone());
                     }
                 }
-                self.publish_event(
-                    Some(&turn_id),
-                    json!({
-                        "type": "tool_result",
-                        "id": id,
-                        "name": name,
-                        "output": output,
-                        "success": success,
-                        "presentation": presentation,
-                    }),
-                );
+                let mut event = json!({
+                    "type": "tool_result",
+                    "id": id,
+                    "name": name,
+                    "output": output,
+                    "success": success,
+                    "presentation": presentation,
+                });
+                if let Some(media) = media_value {
+                    event["media"] = media;
+                }
+                self.publish_event(Some(&turn_id), event);
             }
             TurnEvent::DebugPrompt {
                 messages_json,
@@ -1601,8 +1625,11 @@ impl SessionActor {
 
         let key = self.info.session_key.clone();
         let backend = self.state.session_backend.clone();
-        let cancelled = turn.cancel_token.is_cancelled()
-            || matches!(&result, Err(error) if error.contains("ToolLoopCancelled"));
+        // A completed turn (Ok) stays complete even if a late cancellation
+        // arrives concurrently; cancellation is only an outcome of failed turns.
+        let cancelled = result.is_err()
+            && (turn.cancel_token.is_cancelled()
+                || matches!(&result, Err(error) if error.contains("ToolLoopCancelled")));
         let timeline = if turn.timeline.is_empty() {
             None
         } else {

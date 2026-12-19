@@ -5,7 +5,27 @@ use crate::context::AgentToolContext;
 use crate::dispatcher::{ParsedToolCall, ToolExecutionResult};
 use crate::observer::ObserverEvent;
 use clawseed_api::tool::ToolResult;
+use std::future::Future;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+fn cancellation_requested(token: Option<&CancellationToken>) -> bool {
+    token.is_some_and(CancellationToken::is_cancelled)
+}
+
+async fn await_cancellable<F, T>(future: F, token: Option<&CancellationToken>) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    match token {
+        Some(token) => tokio::select! {
+            biased;
+            () = token.cancelled() => None,
+            output = future => Some(output),
+        },
+        None => Some(future.await),
+    }
+}
 
 fn validated_presentation(
     tool_name: &str,
@@ -26,6 +46,8 @@ struct ResolvedToolCall {
     args: serde_json::Value,
     /// Set when a before-hook cancelled this call; `output` contains the reason.
     cancelled: bool,
+    /// Set when the provider returned arguments that could not be decoded.
+    argument_error: Option<String>,
     output: String,
     tool_call_id: Option<String>,
 }
@@ -60,6 +82,17 @@ impl Agent {
     async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {
         let start = Instant::now();
 
+        if let Some(error) = &call.argument_error {
+            return ToolExecutionResult {
+                name: call.name.clone(),
+                output: format!("Error: {error}"),
+                success: false,
+                tool_call_id: call.tool_call_id.clone(),
+                presentation: None,
+                media: Vec::new(),
+            };
+        }
+
         // Hook: before_tool_call
         let mut tool_name = call.name.clone();
         let mut tool_args = call.arguments.clone();
@@ -80,6 +113,7 @@ impl Agent {
                         success: false,
                         tool_call_id: call.tool_call_id.clone(),
                         presentation: None,
+                        media: Vec::new(),
                     };
                 }
             }
@@ -87,7 +121,7 @@ impl Agent {
 
         // Execute the tool
         let ctx = self.build_tool_context(call.tool_call_id.clone());
-        let (result, success, presentation) =
+        let (result, success, presentation, media) =
             if let Some(tool) = self.tool_registry.get_tool(&tool_name) {
                 match tool.execute(tool_args.clone(), &ctx).await {
                     Ok(r) => {
@@ -97,13 +131,15 @@ impl Agent {
                             success: r.success,
                         });
                         let presentation = validated_presentation(&tool_name, r.presentation);
+                        let media = r.media;
                         if r.success {
-                            (r.output, true, presentation)
+                            (r.output, true, presentation, media)
                         } else {
                             (
                                 format!("Error: {}", r.error.unwrap_or(r.output)),
                                 false,
                                 presentation,
+                                media,
                             )
                         }
                     }
@@ -113,11 +149,21 @@ impl Agent {
                             duration: start.elapsed(),
                             success: false,
                         });
-                        (format!("Error executing {}: {e}", tool_name), false, None)
+                        (
+                            format!("Error executing {}: {e}", tool_name),
+                            false,
+                            None,
+                            Vec::new(),
+                        )
                     }
                 }
             } else {
-                (format!("Unknown tool: {}", tool_name), false, None)
+                (
+                    format!("Unknown tool: {}", tool_name),
+                    false,
+                    None,
+                    Vec::new(),
+                )
             };
 
         let duration = start.elapsed();
@@ -125,7 +171,7 @@ impl Agent {
         // Hook: after_tool_call
         if let Some(ref hooks) = self.hook_runner {
             let tool_result_obj = ToolResult {
-                media: Vec::new(),
+                media: media.clone(),
                 success,
                 output: result.clone(),
                 error: None,
@@ -142,25 +188,58 @@ impl Agent {
             success,
             tool_call_id: call.tool_call_id.clone(),
             presentation,
+            media,
         }
     }
 
-    pub(super) async fn execute_tools(&self, calls: &[ParsedToolCall]) -> Vec<ToolExecutionResult> {
+    pub(super) async fn execute_tools(
+        &self,
+        calls: &[ParsedToolCall],
+        cancel_token: Option<&CancellationToken>,
+    ) -> Vec<ToolExecutionResult> {
+        if cancellation_requested(cancel_token) {
+            return Vec::new();
+        }
         if calls.len() <= 1 {
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
-                results.push(self.execute_tool_call(call).await);
+                let Some(result) =
+                    await_cancellable(self.execute_tool_call(call), cancel_token).await
+                else {
+                    return Vec::new();
+                };
+                results.push(result);
             }
             return results;
         }
 
         // Multiple tool calls: run before-hooks serially, then execute in parallel
         let resolved = self.resolve_before_hooks(calls).await;
+        if cancellation_requested(cancel_token) {
+            return Vec::new();
+        }
+        // Interactive calls share a single pending-question slot in the
+        // gateway; run them serially so one prompt cannot overwrite another.
+        if resolved.iter().any(|call| call.name == "ask_user") {
+            let mut results = Vec::with_capacity(resolved.len());
+            for call in &resolved {
+                let Some(result) =
+                    await_cancellable(self.execute_resolved_tool(call), cancel_token).await
+                else {
+                    return Vec::new();
+                };
+                results.push(result);
+            }
+            return results;
+        }
         let futures: Vec<_> = resolved
             .iter()
-            .map(|r| self.execute_resolved_tool(r))
+            .map(|call| self.execute_resolved_tool(call))
             .collect();
-        futures_util::future::join_all(futures).await
+        let joined = futures_util::future::join_all(futures);
+        await_cancellable(joined, cancel_token)
+            .await
+            .unwrap_or_default()
     }
 
     /// Resolve before-hooks for all tool calls (serially), returning the
@@ -170,6 +249,18 @@ impl Agent {
         for call in calls {
             let mut tool_name = call.name.clone();
             let mut tool_args = call.arguments.clone();
+
+            if let Some(error) = &call.argument_error {
+                resolved.push(ResolvedToolCall {
+                    name: call.name.clone(),
+                    args: serde_json::Value::Null,
+                    cancelled: false,
+                    argument_error: Some(error.clone()),
+                    output: String::new(),
+                    tool_call_id: call.tool_call_id.clone(),
+                });
+                continue;
+            }
 
             if let Some(ref hooks) = self.hook_runner {
                 match hooks
@@ -186,6 +277,7 @@ impl Agent {
                             name: call.name.clone(),
                             args: serde_json::Value::Null,
                             cancelled: true,
+                            argument_error: None,
                             output: format!("Cancelled by hook: {reason}"),
                             tool_call_id: call.tool_call_id.clone(),
                         });
@@ -198,6 +290,7 @@ impl Agent {
                 name: tool_name,
                 args: tool_args,
                 cancelled: false,
+                argument_error: None,
                 output: String::new(),
                 tool_call_id: call.tool_call_id.clone(),
             });
@@ -207,6 +300,16 @@ impl Agent {
 
     /// Execute a single resolved tool call (no before-hooks, they already ran).
     async fn execute_resolved_tool(&self, resolved: &ResolvedToolCall) -> ToolExecutionResult {
+        if let Some(error) = &resolved.argument_error {
+            return ToolExecutionResult {
+                name: resolved.name.clone(),
+                output: format!("Error: {error}"),
+                success: false,
+                tool_call_id: resolved.tool_call_id.clone(),
+                presentation: None,
+                media: Vec::new(),
+            };
+        }
         if resolved.cancelled {
             return ToolExecutionResult {
                 name: resolved.name.clone(),
@@ -214,12 +317,13 @@ impl Agent {
                 success: false,
                 tool_call_id: resolved.tool_call_id.clone(),
                 presentation: None,
+                media: Vec::new(),
             };
         }
 
         let start = Instant::now();
         let ctx = self.build_tool_context(resolved.tool_call_id.clone());
-        let (result, success, presentation) =
+        let (result, success, presentation, media) =
             if let Some(tool) = self.tool_registry.get_tool(&resolved.name) {
                 match tool.execute(resolved.args.clone(), &ctx).await {
                     Ok(r) => {
@@ -229,13 +333,15 @@ impl Agent {
                             success: r.success,
                         });
                         let presentation = validated_presentation(&resolved.name, r.presentation);
+                        let media = r.media;
                         if r.success {
-                            (r.output, true, presentation)
+                            (r.output, true, presentation, media)
                         } else {
                             (
                                 format!("Error: {}", r.error.unwrap_or(r.output)),
                                 false,
                                 presentation,
+                                media,
                             )
                         }
                     }
@@ -249,11 +355,17 @@ impl Agent {
                             format!("Error executing {}: {e}", resolved.name),
                             false,
                             None,
+                            Vec::new(),
                         )
                     }
                 }
             } else {
-                (format!("Unknown tool: {}", resolved.name), false, None)
+                (
+                    format!("Unknown tool: {}", resolved.name),
+                    false,
+                    None,
+                    Vec::new(),
+                )
             };
 
         let duration = start.elapsed();
@@ -261,7 +373,7 @@ impl Agent {
         // Hook: after_tool_call
         if let Some(ref hooks) = self.hook_runner {
             let tool_result_obj = ToolResult {
-                media: Vec::new(),
+                media: media.clone(),
                 success,
                 output: result.clone(),
                 error: None,
@@ -278,6 +390,7 @@ impl Agent {
             success,
             tool_call_id: resolved.tool_call_id.clone(),
             presentation,
+            media,
         }
     }
 }

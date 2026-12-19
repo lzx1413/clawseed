@@ -186,7 +186,9 @@ async fn run_chat(
                     TurnEvent::ContextCompactionFailed { message, .. } => {
                         println!("\x1b[31m[context compaction skipped: {message}]\x1b[0m");
                     }
-                    TurnEvent::DebugPrompt { .. } | TurnEvent::Metrics(_) => {}
+                    TurnEvent::DebugPrompt { .. }
+                    | TurnEvent::Metrics(_)
+                    | TurnEvent::ChunkReset => {}
                 }
             }
             if in_thinking {

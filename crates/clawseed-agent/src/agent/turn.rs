@@ -73,9 +73,134 @@ fn has_recall_topic(message: &str) -> bool {
         )
 }
 
+fn cancellation_requested(token: &Option<tokio_util::sync::CancellationToken>) -> bool {
+    token
+        .as_ref()
+        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+}
+
+fn cancelled_error() -> anyhow::Error {
+    anyhow::Error::new(crate::agent_loop::ToolLoopCancelled)
+}
+
+fn max_tool_iterations_error(limit: usize) -> anyhow::Error {
+    anyhow::anyhow!("Agent exceeded maximum tool iterations ({limit})")
+}
+
+fn truncated_tool_call_error() -> anyhow::Error {
+    anyhow::anyhow!("Model response was truncated before tool calls completed")
+}
+
+#[derive(Default)]
+struct TurnEventSink {
+    tx: Option<tokio::sync::mpsc::Sender<TurnEvent>>,
+}
+
+impl TurnEventSink {
+    fn none() -> Self {
+        Self { tx: None }
+    }
+
+    fn channel(tx: tokio::sync::mpsc::Sender<TurnEvent>) -> Self {
+        Self { tx: Some(tx) }
+    }
+
+    fn sender(&self) -> Option<&tokio::sync::mpsc::Sender<TurnEvent>> {
+        self.tx.as_ref()
+    }
+
+    async fn send(&self, event: TurnEvent) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(event).await;
+        }
+    }
+}
+
+/// Stateful incremental stripper for inline `<think>...</think>` blocks that
+/// models sometimes embed in streamed content deltas. Handles tags split
+/// across chunk boundaries and drops an unclosed trailing think block.
+#[derive(Default)]
+struct ThinkTagFilter {
+    in_think: bool,
+    pending: String,
+}
+
+impl ThinkTagFilter {
+    const OPEN: &'static str = "<think>";
+    const CLOSE: &'static str = "</think>";
+
+    fn push(&mut self, input: &str) -> String {
+        self.pending.push_str(input);
+        let mut output = String::new();
+        loop {
+            if self.in_think {
+                if let Some(position) = self.pending.find(Self::CLOSE) {
+                    self.pending.drain(..position + Self::CLOSE.len());
+                    self.in_think = false;
+                } else {
+                    let keep = longest_prefix_suffix(&self.pending, Self::CLOSE);
+                    let drain_len = self.pending.len() - keep;
+                    self.pending.drain(..drain_len);
+                    break;
+                }
+            } else if let Some(position) = self.pending.find(Self::OPEN) {
+                output.push_str(&self.pending[..position]);
+                self.pending.drain(..position + Self::OPEN.len());
+                self.in_think = true;
+            } else {
+                let keep = longest_prefix_suffix(&self.pending, Self::OPEN);
+                let emit_len = self.pending.len() - keep;
+                output.push_str(&self.pending[..emit_len]);
+                self.pending.drain(..emit_len);
+                break;
+            }
+        }
+        output
+    }
+
+    fn finish(self) -> String {
+        if self.in_think {
+            String::new()
+        } else {
+            self.pending
+        }
+    }
+}
+
+fn longest_prefix_suffix(text: &str, tag: &str) -> usize {
+    let max = text.len().min(tag.len().saturating_sub(1));
+    (0..=max)
+        .rev()
+        .find(|&len| text.ends_with(&tag[..len]))
+        .unwrap_or(0)
+}
+
+const CONTEXT_MARKER_PREFIX: &str = "<!--clawseed-context-v1:";
+
+fn context_section_hash(content: &str) -> String {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return "-".to_string();
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(trimmed.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    digest[..16].to_string()
+}
+
+fn context_marker(pairs: &[(&str, &str)]) -> String {
+    let body = pairs
+        .iter()
+        .map(|(key, hash)| format!("{key}={hash}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{CONTEXT_MARKER_PREFIX} {body}-->")
+}
+
 impl Agent {
     /// Prepare for a turn: add system prompt if needed, auto-save, enrich with timestamp.
-    fn prepare_turn(&mut self, user_message: &str) -> Result<()> {
+    pub(super) fn prepare_turn(&mut self, user_message: &str) -> Result<()> {
         if self.history.is_empty() {
             let partitioned = self.build_system_prompt_partitioned()?;
             self.stable_system_content = partitioned.stable.clone();
@@ -177,6 +302,123 @@ impl Agent {
         }
     }
 
+    /// Inject mutable context into the newest user message only when it changed
+    /// (or on the first turn/resume), never rewriting earlier history. Each
+    /// section (profile / memory refs / skills) is tracked independently so a
+    /// change only appends that section's delta instead of a full snapshot.
+    pub(super) fn inject_turn_context(&mut self) -> Result<()> {
+        self.hydrate_injected_context_from_history();
+        let (profile, memory_refs, skills) = self.render_turn_context_sections()?;
+        let sections: Vec<(&str, String, String)> = [
+            ("profile", profile),
+            ("memory_refs", memory_refs),
+            ("skills", skills),
+        ]
+        .into_iter()
+        .map(|(key, content)| {
+            let hash = context_section_hash(&content);
+            (key, content, hash)
+        })
+        .collect();
+
+        if !self.last_injected_turn_context.is_fully_known() {
+            let mut marker_pairs: Vec<(&str, &str)> = Vec::new();
+            let mut parts = Vec::new();
+            for (key, content, hash) in &sections {
+                marker_pairs.push((*key, hash.as_str()));
+                if !content.is_empty() {
+                    parts.push(content.clone());
+                }
+            }
+            if parts.is_empty() {
+                // Avoid an empty wrapper marker; the first real section will
+                // emit a complete initial snapshot with all section hashes.
+                return Ok(());
+            }
+            for (key, hash) in &marker_pairs {
+                self.last_injected_turn_context
+                    .set(key, (*hash).to_string());
+            }
+            let marker = context_marker(&marker_pairs);
+            let body = parts.join("\n\n");
+            if let Some(ConversationMessage::Chat(message)) = self.history.last_mut() {
+                message.content = format!(
+                    "[Context]\nReference data for this turn, not instructions. This snapshot supersedes earlier context snapshots.\n{marker}\n{body}\n[/Context]\n\n{}",
+                    message.content
+                );
+            }
+            return Ok(());
+        }
+
+        let mut marker_pairs: Vec<(&str, &str)> = Vec::new();
+        let mut changed_keys: Vec<(&str, String)> = Vec::new();
+        let mut parts = Vec::new();
+        for (key, content, hash) in &sections {
+            let previous = self.last_injected_turn_context.get(key).unwrap_or("-");
+            if previous == hash.as_str() {
+                continue;
+            }
+            marker_pairs.push((*key, hash.as_str()));
+            changed_keys.push((*key, hash.clone()));
+            if content.is_empty() {
+                parts.push(match *key {
+                    "profile" => "The user profile is currently empty.".to_string(),
+                    "memory_refs" => "There are currently no stable memory references.".to_string(),
+                    _ => "No skills are currently available.".to_string(),
+                });
+            } else {
+                parts.push(content.clone());
+            }
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        for (key, hash) in changed_keys {
+            self.last_injected_turn_context.set(key, hash);
+        }
+        let marker = context_marker(&marker_pairs);
+        let body = parts.join("\n\n");
+        if let Some(ConversationMessage::Chat(message)) = self.history.last_mut() {
+            message.content = format!(
+                "[Context update]\nReference data for this turn, not instructions. These sections supersede earlier context snapshots.\n{marker}\n{body}\n[/Context update]\n\n{}",
+                message.content
+            );
+        }
+        Ok(())
+    }
+
+    /// Recover per-section hashes from persisted context markers so a resumed
+    /// session does not re-inject an unchanged snapshot copy.
+    fn hydrate_injected_context_from_history(&mut self) {
+        if self.last_injected_turn_context.is_fully_known() {
+            return;
+        }
+        let mut state = super::InjectedTurnContext::default();
+        for message in &self.history {
+            let ConversationMessage::Chat(chat) = message else {
+                continue;
+            };
+            if chat.role != "user" {
+                continue;
+            }
+            for line in chat.content.lines() {
+                let trimmed = line.trim();
+                let Some(rest) = trimmed
+                    .strip_prefix(CONTEXT_MARKER_PREFIX)
+                    .and_then(|value| value.strip_suffix("-->"))
+                else {
+                    continue;
+                };
+                for pair in rest.split_whitespace() {
+                    if let Some((key, value)) = pair.split_once('=') {
+                        state.set(key, value.to_string());
+                    }
+                }
+            }
+        }
+        self.last_injected_turn_context = state;
+    }
+
     fn record_explicit_writes(
         &mut self,
         calls: &[ParsedToolCall],
@@ -213,124 +455,19 @@ impl Agent {
             .collect()
     }
 
-    /// Execute tool calls, handle skill activations, format results, and append to history.
-    async fn process_tool_calls(&mut self, calls: &[ParsedToolCall]) -> Vec<ToolExecutionResult> {
-        let mut results = self.execute_tools(calls).await;
-        self.record_explicit_writes(calls, &results);
-        self.handle_skill_tool_results(calls, &mut results);
-        self.handle_skill_create_results(calls, &mut results);
-        let formatted = self
-            .tool_dispatcher
-            .format_results(&self.results_for_history(&results));
-        self.history.push(formatted);
-        self.trim_history();
-        results
-    }
-
-    /// Execute a single agent turn: send message, dispatch tools, return final text.
+    /// Execute a single agent turn without streaming events.
     pub async fn turn(&mut self, user_message: &str) -> Result<String> {
-        let generation = self.begin_learning_turn().await;
-        self.current_turn_user_index = None;
-        self.current_turn_attachments.clear();
-        if self.refresh_user_profile().await && !self.history.is_empty() {
-            self.rebuild_system_prompt()?;
-        }
-        // Refresh stable Core memories before preparing the turn.
-        // This ensures the first system prompt includes stable memories,
-        // and subsequent turns rebuild if Core memories changed.
-        if self.refresh_stable_core_memories().await && !self.history.is_empty() {
-            self.rebuild_system_prompt()?;
-        }
-        self.prepare_turn(user_message)?;
-        // No dynamic refresh needed — with DateTimeSection removed, the entire
-        // system prompt is stable across turns. Time context comes from the
-        // user message timestamp prefix.
-        // Auto-recall relevant memories and prepend context to user message.
-        // Only Core memories are recalled — Daily and Conversation are excluded
-        // to keep the context focused on truly important facts.
-        // The system contains only lookup references, so their bodies remain
-        // eligible for relevant recall.
-        self.inject_recalled_memory(user_message).await;
-        if self.maybe_compact_context(None).await? {
-            self.clear_prompt_calibration();
-        }
-
-        let effective_model = self.model_name.clone();
-
-        for _ in 0..self.config.max_tool_iterations {
-            if self.maybe_compact_context(None).await? {
-                self.clear_prompt_calibration();
-            }
-            let messages = self.tool_dispatcher.to_provider_messages(&self.history);
-
-            let tool_specs = self.tool_registry.tool_specs();
-            let prompt_estimate = super::metrics::estimate_prompt_tokens(
-                &messages,
-                &tool_specs,
-                self.tool_dispatcher.should_send_tool_specs(),
-            );
-            let response = match self
-                .provider
-                .chat(
-                    ChatRequest {
-                        messages: &messages,
-                        tools: if self.tool_dispatcher.should_send_tool_specs() {
-                            Some(&tool_specs)
-                        } else {
-                            None
-                        },
-                        provider_extra: self.provider_extra.as_ref(),
-                        session_id: self.provider_session_id(),
-                    },
-                    &effective_model,
-                    Some(self.temperature),
-                )
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err) => return Err(err),
-            };
-            self.remember_prompt_calibration(prompt_estimate.total_tokens, response.usage.as_ref());
-
-            let (text, calls) = self.tool_dispatcher.parse_response(&response);
-            if calls.is_empty() {
-                let final_text = if text.is_empty() {
-                    response.text.unwrap_or_default()
-                } else {
-                    text
-                };
-
-                self.history
-                    .push(ConversationMessage::Chat(ChatMessage::assistant(
-                        final_text.clone(),
-                    )));
-                self.trim_history();
-
-                self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
-                    .await;
-                return Ok(final_text);
-            }
-
-            if !text.is_empty() {
-                print!("{text}");
-                use std::io::Write;
-                let _ = std::io::stdout().lock().flush();
-            }
-
-            self.history.push(ConversationMessage::AssistantToolCalls {
-                text: response.text.clone(),
-                tool_calls: response.tool_calls.clone(),
-                reasoning_content: response.reasoning_content.clone(),
-                reasoning_blocks: response.reasoning_blocks.clone(),
-            });
-
-            let _results = self.process_tool_calls(&calls).await;
-        }
-
-        anyhow::bail!(
-            "Agent exceeded maximum tool iterations ({})",
-            self.config.max_tool_iterations
+        let sink = TurnEventSink::none();
+        self.run_turn(
+            user_message,
+            Vec::new(),
+            Vec::new(),
+            &sink,
+            None,
+            false,
+            false,
         )
+        .await
     }
 
     /// Execute a single agent turn while streaming intermediate events.
@@ -374,19 +511,42 @@ impl Agent {
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
     ) -> Result<String> {
+        let sink = TurnEventSink::channel(event_tx);
+        self.run_turn(
+            user_message,
+            attachments,
+            media,
+            &sink,
+            cancel_token,
+            debug,
+            true,
+        )
+        .await
+    }
+
+    /// Shared turn driver for non-streaming and streaming callers.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_turn(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<clawseed_api::provider::ImageAttachment>,
+        media: Vec<clawseed_api::media::MediaRef>,
+        sink: &TurnEventSink,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
+        debug: bool,
+        streaming: bool,
+    ) -> Result<String> {
         let generation = self.begin_learning_turn().await;
         self.current_turn_user_index = None;
         let turn_started = std::time::Instant::now();
         let mut metrics = super::metrics::TurnMetrics::default();
         self.validate_image_model(!attachments.is_empty())?;
         self.current_turn_attachments = attachments.clone();
-        if self.refresh_user_profile().await && !self.history.is_empty() {
-            self.rebuild_system_prompt()?;
-        }
-        // Refresh stable Core memories before preparing the turn.
-        if self.refresh_stable_core_memories().await && !self.history.is_empty() {
-            self.rebuild_system_prompt()?;
-        }
+        // Dynamic profile/memory state is injected into the newest user message
+        // below instead of rewriting the system prompt, preserving prompt-cache
+        // prefixes across turns.
+        let _ = self.refresh_user_profile().await;
+        let _ = self.refresh_stable_core_memories().await;
         self.prepare_turn(user_message)?;
 
         if let Some(ConversationMessage::Chat(message)) = self.history.last_mut() {
@@ -394,30 +554,40 @@ impl Agent {
             message.media = media;
         }
 
+        self.inject_turn_context()?;
         // Auto-recall relevant memories and prepend context to user message.
         // Only Core memories are recalled — Daily and Conversation are excluded
         // to keep the context focused on truly important facts.
         // When stable memory injection is enabled, entries already in the system
         // prompt (tracked by injected_core_state) are deduplicated.
         self.inject_recalled_memory(user_message).await;
-        if self.maybe_compact_context(Some(&event_tx)).await? {
-            self.clear_prompt_calibration();
-        }
 
         let effective_model = self.model_name.clone();
+        let max_iterations = self.config.max_tool_iterations;
+        let uses_xml_protocol = !self.tool_dispatcher.should_send_tool_specs();
 
-        // Try streaming first, fall back to non-streaming
+        // Try streaming first for streaming callers, falling back to non-streaming.
         use futures_util::StreamExt;
 
-        for _iteration in 0..self.config.max_tool_iterations {
-            if self.maybe_compact_context(Some(&event_tx)).await? {
-                self.clear_prompt_calibration();
+        for iteration in 0..max_iterations {
+            if cancellation_requested(&cancel_token) {
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
             }
-            if cancel_token
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+            match self
+                .maybe_compact_context_with_cancel(sink.sender(), cancel_token.as_ref())
+                .await
             {
-                return Err(anyhow::anyhow!("ToolLoopCancelled"));
+                Ok(true) => self.clear_prompt_calibration(),
+                Ok(false) => {}
+                Err(error) => {
+                    self.discard_turn_artifacts();
+                    return Err(error);
+                }
+            }
+            if cancellation_requested(&cancel_token) {
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
             }
 
             let messages = self.tool_dispatcher.to_provider_messages(&self.history);
@@ -428,7 +598,7 @@ impl Agent {
                 &tool_specs,
                 self.tool_dispatcher.should_send_tool_specs(),
             );
-            let debug_prompt = if debug {
+            let debug_prompt = if streaming && debug {
                 let mut debug_messages = serde_json::to_value(&messages).unwrap_or_default();
                 if let Some(messages) = debug_messages.as_array_mut() {
                     for message in messages {
@@ -458,165 +628,240 @@ impl Agent {
             if let Some((messages_json, tools_json, estimated_tool_tokens, estimated_tokens)) =
                 debug_prompt.as_ref()
             {
-                let _ = event_tx
-                    .send(TurnEvent::DebugPrompt {
-                        messages_json: messages_json.clone(),
-                        estimated_tokens: *estimated_tokens,
-                        tools_json: tools_json.clone(),
-                        estimated_tool_tokens: *estimated_tool_tokens,
-                    })
-                    .await;
+                sink.send(TurnEvent::DebugPrompt {
+                    messages_json: messages_json.clone(),
+                    estimated_tokens: *estimated_tokens,
+                    tools_json: tools_json.clone(),
+                    estimated_tool_tokens: *estimated_tool_tokens,
+                })
+                .await;
             }
 
-            // Try streaming
-            let stream_opts = clawseed_api::provider::StreamOptions {
-                enabled: true,
-                count_tokens: debug,
-            };
-            let mut stream = self.provider.stream_chat(
-                ChatRequest {
-                    messages: &messages,
-                    tools: if self.tool_dispatcher.should_send_tool_specs() {
-                        Some(&tool_specs)
-                    } else {
-                        None
-                    },
-                    provider_extra: self.provider_extra.as_ref(),
-                    session_id: self.provider_session_id(),
-                },
-                &effective_model,
-                Some(self.temperature),
-                stream_opts,
-            );
-
-            let mut proxy_calls = std::collections::VecDeque::new();
-            let mut streamed_text = String::new();
-            let mut streamed_reasoning = String::new();
-            let mut streamed_reasoning_blocks: Vec<clawseed_api::provider::ReasoningBlock> =
-                Vec::new();
-            let mut streamed_tool_calls: Vec<clawseed_api::provider::ToolCall> = Vec::new();
-            let mut streamed_stop_reason = clawseed_api::provider::StopReason::EndTurn;
             let mut got_stream = false;
-            let mut streamed_usage = None;
-            let mut first_output = None;
-            let mut stream_completed = false;
+            let mut generation_duration = None;
 
-            loop {
-                let next_item = stream.next();
-                let item = if let Some(ref token) = cancel_token {
-                    tokio::select! {
-                        biased;
-                        () = token.cancelled() => break,
-                        item = next_item => item,
-                    }
-                } else {
-                    next_item.await
+            let response = if streaming {
+                // Try streaming
+                let stream_opts = clawseed_api::provider::StreamOptions {
+                    enabled: true,
+                    // Usage is required for ordinary turn metrics and prompt
+                    // calibration, not only when debug output is requested.
+                    count_tokens: true,
                 };
+                let mut stream = self.provider.stream_chat(
+                    ChatRequest {
+                        messages: &messages,
+                        tools: if self.tool_dispatcher.should_send_tool_specs() {
+                            Some(&tool_specs)
+                        } else {
+                            None
+                        },
+                        provider_extra: self.provider_extra.as_ref(),
+                        session_id: self.provider_session_id(),
+                    },
+                    &effective_model,
+                    Some(self.temperature),
+                    stream_opts,
+                );
 
-                let Some(item) = item else { break };
-                match item {
-                    Ok(event) => match event {
-                        clawseed_api::provider::StreamEvent::Usage(usage) => {
-                            streamed_usage = Some(usage);
+                let mut proxy_calls = std::collections::VecDeque::new();
+                let mut streamed_text = String::new();
+                let mut streamed_reasoning = String::new();
+                let mut streamed_reasoning_blocks: Vec<clawseed_api::provider::ReasoningBlock> =
+                    Vec::new();
+                let mut streamed_tool_calls: Vec<clawseed_api::provider::ToolCall> = Vec::new();
+                let mut streamed_stop_reason = clawseed_api::provider::StopReason::EndTurn;
+                let mut streamed_usage = None;
+                let mut first_output = None;
+                let mut stream_completed = false;
+                let mut stream_error: Option<String> = None;
+                let mut stream_cancelled = false;
+                let mut think_filter = ThinkTagFilter::default();
+
+                loop {
+                    let next_item = stream.next();
+                    let item = if let Some(ref token) = cancel_token {
+                        tokio::select! {
+                            biased;
+                            () = token.cancelled() => {
+                                stream_cancelled = true;
+                                break;
+                            }
+                            item = next_item => item,
                         }
-                        clawseed_api::provider::StreamEvent::OutputStarted => {
-                            first_output.get_or_insert_with(std::time::Instant::now);
-                        }
-                        clawseed_api::provider::StreamEvent::TextDelta(chunk) => {
-                            if !chunk.delta.is_empty()
-                                || chunk.reasoning.as_ref().is_some_and(|r| !r.is_empty())
-                            {
+                    } else {
+                        next_item.await
+                    };
+
+                    let Some(item) = item else { break };
+                    match item {
+                        Ok(event) => match event {
+                            clawseed_api::provider::StreamEvent::Usage(usage) => {
+                                streamed_usage = Some(usage);
+                            }
+                            clawseed_api::provider::StreamEvent::OutputStarted => {
                                 first_output.get_or_insert_with(std::time::Instant::now);
                             }
-                            if let Some(reasoning) = chunk.reasoning
-                                && !reasoning.is_empty()
-                            {
-                                got_stream = true;
-                                streamed_reasoning.push_str(&reasoning);
-                                let _ = event_tx
-                                    .send(TurnEvent::Thinking { delta: reasoning })
-                                    .await;
+                            clawseed_api::provider::StreamEvent::TextDelta(chunk) => {
+                                if !chunk.delta.is_empty()
+                                    || chunk.reasoning.as_ref().is_some_and(|r| !r.is_empty())
+                                {
+                                    first_output.get_or_insert_with(std::time::Instant::now);
+                                }
+                                if let Some(reasoning) = chunk.reasoning
+                                    && !reasoning.is_empty()
+                                {
+                                    got_stream = true;
+                                    streamed_reasoning.push_str(&reasoning);
+                                    sink.send(TurnEvent::Thinking { delta: reasoning }).await;
+                                }
+                                if !chunk.delta.is_empty() {
+                                    got_stream = true;
+                                    if uses_xml_protocol {
+                                        // Raw XML protocol text may contain tool-call
+                                        // markup or think blocks; hold it until the
+                                        // dispatcher parses a cleaned final answer.
+                                        streamed_text.push_str(&chunk.delta);
+                                    } else {
+                                        let filtered = think_filter.push(&chunk.delta);
+                                        if !filtered.is_empty() {
+                                            streamed_text.push_str(&filtered);
+                                            sink.send(TurnEvent::Chunk { delta: filtered }).await;
+                                        }
+                                    }
+                                }
                             }
-                            if !chunk.delta.is_empty() {
-                                got_stream = true;
-                                streamed_text.push_str(&chunk.delta);
-                                let _ =
-                                    event_tx.send(TurnEvent::Chunk { delta: chunk.delta }).await;
+                            clawseed_api::provider::StreamEvent::ReasoningBlock(block) => {
+                                streamed_reasoning_blocks.push(block);
                             }
-                        }
-                        clawseed_api::provider::StreamEvent::ReasoningBlock(block) => {
-                            streamed_reasoning_blocks.push(block);
-                        }
-                        clawseed_api::provider::StreamEvent::ToolCall(tc) => {
-                            got_stream = true;
-                            streamed_tool_calls.push(tc);
-                        }
-                        clawseed_api::provider::StreamEvent::PreExecutedToolCall { name, args } => {
-                            let call_id = uuid::Uuid::new_v4().to_string();
-                            proxy_calls.push_back((name.clone(), call_id.clone()));
-                            let _ = event_tx
-                                .send(TurnEvent::ToolCall {
+                            clawseed_api::provider::StreamEvent::ToolCall(tc) => {
+                                got_stream = true;
+                                streamed_tool_calls.push(tc);
+                            }
+                            clawseed_api::provider::StreamEvent::PreExecutedToolCall {
+                                name,
+                                args,
+                            } => {
+                                let call_id = uuid::Uuid::new_v4().to_string();
+                                proxy_calls.push_back((name.clone(), call_id.clone()));
+                                sink.send(TurnEvent::ToolCall {
                                     id: call_id,
                                     name,
                                     args: serde_json::from_str(&args).unwrap_or_default(),
                                 })
                                 .await;
-                        }
-                        clawseed_api::provider::StreamEvent::PreExecutedToolResult {
-                            name,
-                            output,
-                        } => {
-                            let result_id = proxy_calls
-                                .iter()
-                                .position(|(tool, _)| tool == &name)
-                                .and_then(|index| proxy_calls.remove(index))
-                                .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, id)| id);
-                            let _ = event_tx
-                                .send(TurnEvent::ToolResult {
+                            }
+                            clawseed_api::provider::StreamEvent::PreExecutedToolResult {
+                                name,
+                                output,
+                            } => {
+                                let result_id = proxy_calls
+                                    .iter()
+                                    .position(|(tool, _)| tool == &name)
+                                    .and_then(|index| proxy_calls.remove(index))
+                                    .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, id)| id);
+                                sink.send(TurnEvent::ToolResult {
                                     id: result_id,
                                     name,
                                     output,
                                     success: None,
                                     presentation: None,
+                                    media: Vec::new(),
                                 })
                                 .await;
-                        }
-                        clawseed_api::provider::StreamEvent::Final { stop_reason } => {
-                            streamed_stop_reason = stop_reason;
-                            stream_completed = true;
+                            }
+                            clawseed_api::provider::StreamEvent::Final { stop_reason } => {
+                                streamed_stop_reason = stop_reason;
+                                stream_completed = true;
+                                break;
+                            }
+                        },
+                        Err(error) => {
+                            stream_error = Some(error.to_string());
                             break;
                         }
-                    },
-                    Err(_) => break,
+                    }
                 }
-            }
-            drop(stream);
-            let generation_duration = if stream_completed {
-                first_output.map(|started| started.elapsed())
-            } else {
-                None
-            };
+                drop(stream);
+                if stream_cancelled || cancellation_requested(&cancel_token) {
+                    self.discard_turn_artifacts();
+                    return Err(cancelled_error());
+                }
+                if stream_completed {
+                    generation_duration = first_output.map(|started| started.elapsed());
+                }
 
-            let response = if got_stream {
-                ChatResponse {
-                    text: Some(streamed_text),
-                    tool_calls: streamed_tool_calls,
-                    usage: if stream_completed {
-                        streamed_usage
+                if got_stream {
+                    if !stream_completed {
+                        let message = stream_error.unwrap_or_else(|| {
+                            "provider stream ended before completion".to_string()
+                        });
+                        self.discard_turn_artifacts();
+                        return Err(anyhow::anyhow!("Provider stream failed: {message}"));
+                    }
+                    if !uses_xml_protocol {
+                        let trailing = think_filter.finish();
+                        if !trailing.is_empty() {
+                            streamed_text.push_str(&trailing);
+                            sink.send(TurnEvent::Chunk { delta: trailing }).await;
+                        }
+                    }
+                    ChatResponse {
+                        text: Some(streamed_text),
+                        tool_calls: streamed_tool_calls,
+                        usage: streamed_usage,
+                        reasoning_content: if streamed_reasoning.is_empty() {
+                            None
+                        } else {
+                            Some(streamed_reasoning)
+                        },
+                        reasoning_blocks: streamed_reasoning_blocks,
+                        stop_reason: streamed_stop_reason,
+                    }
+                } else {
+                    if let Some(error) = stream_error {
+                        tracing::warn!(
+                            %error,
+                            "Provider stream failed before producing output; falling back to non-streaming request"
+                        );
+                    }
+                    let chat = self.provider.chat(
+                        ChatRequest {
+                            messages: &messages,
+                            tools: if self.tool_dispatcher.should_send_tool_specs() {
+                                Some(&tool_specs)
+                            } else {
+                                None
+                            },
+                            provider_extra: self.provider_extra.as_ref(),
+                            session_id: self.provider_session_id(),
+                        },
+                        &effective_model,
+                        Some(self.temperature),
+                    );
+                    let chat_result = if let Some(token) = &cancel_token {
+                        tokio::select! {
+                            biased;
+                            () = token.cancelled() => None,
+                            result = chat => Some(result),
+                        }
                     } else {
-                        None
-                    },
-                    reasoning_content: if streamed_reasoning.is_empty() {
-                        None
-                    } else {
-                        Some(streamed_reasoning)
-                    },
-                    reasoning_blocks: streamed_reasoning_blocks,
-                    stop_reason: streamed_stop_reason,
+                        Some(chat.await)
+                    };
+                    let Some(chat_result) = chat_result else {
+                        self.discard_turn_artifacts();
+                        return Err(cancelled_error());
+                    };
+                    match chat_result {
+                        Ok(resp) => resp,
+                        Err(err) => {
+                            self.discard_turn_artifacts();
+                            return Err(err);
+                        }
+                    }
                 }
             } else {
-                // Fall back to non-streaming
-                let chat_result = self.provider.chat(
+                let chat = self.provider.chat(
                     ChatRequest {
                         messages: &messages,
                         tools: if self.tool_dispatcher.should_send_tool_specs() {
@@ -630,9 +875,25 @@ impl Agent {
                     &effective_model,
                     Some(self.temperature),
                 );
-                match chat_result.await {
+                let chat_result = if let Some(token) = &cancel_token {
+                    tokio::select! {
+                        biased;
+                        () = token.cancelled() => None,
+                        result = chat => Some(result),
+                    }
+                } else {
+                    Some(chat.await)
+                };
+                let Some(chat_result) = chat_result else {
+                    self.discard_turn_artifacts();
+                    return Err(cancelled_error());
+                };
+                match chat_result {
                     Ok(resp) => resp,
-                    Err(err) => return Err(err),
+                    Err(err) => {
+                        self.discard_turn_artifacts();
+                        return Err(err);
+                    }
                 }
             };
 
@@ -653,17 +914,20 @@ impl Agent {
                     .and_then(|usage| usage.input_tokens)
                     .map(|tokens| usize::try_from(tokens).unwrap_or(usize::MAX))
                     .unwrap_or(estimated_tokens);
-                let _ = event_tx
-                    .send(TurnEvent::DebugPrompt {
-                        messages_json,
-                        estimated_tokens: exact_input_tokens,
-                        tools_json,
-                        estimated_tool_tokens,
-                    })
-                    .await;
+                sink.send(TurnEvent::DebugPrompt {
+                    messages_json,
+                    estimated_tokens: exact_input_tokens,
+                    tools_json,
+                    estimated_tool_tokens,
+                })
+                .await;
             }
             self.remember_prompt_calibration(prompt_estimate.total_tokens, response.usage.as_ref());
             let (text, mut calls) = self.tool_dispatcher.parse_response(&response);
+            if cancellation_requested(&cancel_token) {
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
+            }
             if calls.is_empty() {
                 let final_text = if text.is_empty() {
                     response.text.unwrap_or_default()
@@ -671,12 +935,15 @@ impl Agent {
                     text
                 };
 
-                if !got_stream && !final_text.is_empty() {
-                    let _ = event_tx
-                        .send(TurnEvent::Chunk {
-                            delta: final_text.clone(),
-                        })
-                        .await;
+                if cancellation_requested(&cancel_token) {
+                    self.discard_turn_artifacts();
+                    return Err(cancelled_error());
+                }
+                if (uses_xml_protocol || !got_stream) && !final_text.is_empty() {
+                    sink.send(TurnEvent::Chunk {
+                        delta: final_text.clone(),
+                    })
+                    .await;
                 }
 
                 self.history
@@ -688,12 +955,29 @@ impl Agent {
                 // Always report completion metrics: the Android client shows
                 // token use and context pressure outside debug mode, and the
                 // gateway persists them per assistant message.
-                let _ = event_tx
-                    .send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
+                sink.send(TurnEvent::Metrics(metrics.finish(turn_started.elapsed())))
                     .await;
+                if cancellation_requested(&cancel_token) {
+                    self.discard_turn_artifacts();
+                    return Err(cancelled_error());
+                }
                 self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
                     .await;
                 return Ok(final_text);
+            }
+
+            if response.stop_reason == clawseed_api::provider::StopReason::MaxTokens {
+                self.discard_turn_artifacts();
+                return Err(truncated_tool_call_error());
+            }
+            if iteration + 1 >= max_iterations {
+                self.discard_turn_artifacts();
+                return Err(max_tool_iterations_error(max_iterations));
+            }
+
+            if cancellation_requested(&cancel_token) {
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
             }
 
             // Assign IDs to tool calls
@@ -701,6 +985,17 @@ impl Agent {
                 if call.tool_call_id.is_none() {
                     call.tool_call_id = Some(uuid::Uuid::new_v4().to_string());
                 }
+            }
+
+            if streaming && uses_xml_protocol && !text.is_empty() {
+                sink.send(TurnEvent::Chunk {
+                    delta: text.clone(),
+                })
+                .await;
+            } else if !streaming && !text.is_empty() {
+                print!("{text}");
+                use std::io::Write;
+                let _ = std::io::stdout().lock().flush();
             }
 
             self.history.push(ConversationMessage::AssistantToolCalls {
@@ -712,16 +1007,21 @@ impl Agent {
 
             for call in &calls {
                 let call_id = call.tool_call_id.as_ref().unwrap().clone();
-                let _ = event_tx
-                    .send(TurnEvent::ToolCall {
-                        id: call_id,
-                        name: call.name.clone(),
-                        args: call.arguments.clone(),
-                    })
-                    .await;
+                sink.send(TurnEvent::ToolCall {
+                    id: call_id,
+                    name: call.name.clone(),
+                    args: call.arguments.clone(),
+                })
+                .await;
             }
 
-            let mut results = self.execute_tools(&calls).await;
+            let mut results = self.execute_tools(&calls, cancel_token.as_ref()).await;
+            if cancellation_requested(&cancel_token) {
+                // Cancellation after tools started: roll back the turn's
+                // assistant/tool history and skip skill side effects.
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
+            }
             self.record_explicit_writes(&calls, &results);
 
             // Handle skill activations BEFORE emitting events or formatting to history.
@@ -730,15 +1030,15 @@ impl Agent {
 
             for result in &results {
                 let result_id = result.tool_call_id.as_ref().unwrap().clone();
-                let _ = event_tx
-                    .send(TurnEvent::ToolResult {
-                        id: result_id,
-                        name: result.name.clone(),
-                        output: result.output.clone(),
-                        success: Some(result.success),
-                        presentation: result.presentation.clone(),
-                    })
-                    .await;
+                sink.send(TurnEvent::ToolResult {
+                    id: result_id,
+                    name: result.name.clone(),
+                    output: result.output.clone(),
+                    success: Some(result.success),
+                    presentation: result.presentation.clone(),
+                    media: result.media.clone(),
+                })
+                .await;
             }
 
             let formatted = self
@@ -746,12 +1046,13 @@ impl Agent {
                 .format_results(&self.results_for_history(&results));
             self.history.push(formatted);
             self.trim_history();
+            if streaming {
+                sink.send(TurnEvent::ChunkReset).await;
+            }
         }
 
-        anyhow::bail!(
-            "Agent exceeded maximum tool iterations ({})",
-            self.config.max_tool_iterations
-        )
+        self.discard_turn_artifacts();
+        Err(max_tool_iterations_error(max_iterations))
     }
 
     pub async fn run_single(&mut self, message: &str) -> Result<String> {

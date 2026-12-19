@@ -9,6 +9,37 @@ This file is the short operating guide for Claude Code in this repository. Keep 
 - If unclear or risky details appear during development, stop and ask the user before proceeding.
 - Use detailed Angular-style commit messages: `type(scope): subject`. Include a commit body for non-trivial changes explaining what changed, why it changed, and how it was verified.
 - Commit directly on the current branch. Do not create a new branch automatically unless the user explicitly asks for one.
+- Every code change that can affect the provider-visible prompt must evaluate two costs before implementation and report them in the commit body / verification: **does it increase context token consumption?** and **does it reduce prompt-cache hit rate?** Prefer designs that add zero/minimal tokens and preserve the append-only prefix.
+
+## Context Budget & Prompt Cache Invariants
+
+Provider prompt-cache hits (automatic prefix cache on OpenAI/DeepSeek-compatible APIs, explicit `cache_control` on Anthropic/Bedrock) and bounded model context are core performance requirements. Treat the provider-visible prompt prefix as **append-only** and keep model-visible token growth bounded; never trade either away for convenience.
+
+### Prompt cache
+
+- **System prompt must stay byte-stable** across turns, tool rounds, background learning, session resume, and gateway restarts. Do not add timestamps, user profile, stable Core-memory references, active skills, skill index, or other per-session/mutable data to the system prompt.
+- **Inject dynamic context only into the newest user message** (or append a new tail message) when it changes, as `agent/turn.rs::inject_turn_context()` does. Never rewrite old user/assistant messages or `history[0]` to refresh dynamic state.
+- **Do not call `rebuild_system_prompt()` on mutable state changes** (profile/memory refresh, skill activation/deactivation, learning). System prompt rebuilding is reserved for truly static configuration/persona changes or explicit session reset.
+- Tool call results and structured history are the append point for dynamic instructions (e.g. activated skill content goes in the `Skill` tool result, not the system prompt). Keep message serialization deterministic; do not drop/reorder earlier tool-call/result messages between requests.
+- **Resume must reproduce the same bytes**: persist enriched user content and assistant content exactly as sent to the provider; keep system prompt independent of volatile state; preserve structured tool history rather than reconstructing a lossy transcript. Do not let a resume make historical messages byte-different from the live session.
+- Tool definitions/tool lists are part of the cached prefix. Keep them deterministic and ordered; treat any runtime tool-set change (plugins/remote tools) as a deliberate cache-invalidating event, not a per-turn behavior.
+- Context compaction/trimming is the only intentional prefix rewrite: keep boundaries deterministic, avoid repeated re-compaction/moving summaries, and preserve the summary request-only view identically on resume.
+
+### Context consumption
+
+- Treat model-visible context (system prompt + messages + tool results + injected context) as a bounded budget. Every feature that adds to it must state its **steady-state cost, per-change cost, and resume cost** in tokens.
+- Never duplicate content across the system prompt, user messages, tool results, or repeated turns. Inject large/reference data (skill index, profiles, memory references, schemas) once, and inject only references/keys unless full content is explicitly needed.
+- Dynamic context must be **section-aware and delta-injected**: track per-section hashes/markers (profile, stable memory refs, skills, etc.) and append only the changed section in `[Context update]` form. Do not re-inject a full snapshot when one section changes.
+- Persist per-section markers in enriched history and hydrate them on resume so unchanged context is never injected again after reconnect/restart. Every new dynamic section needs the same delta + resume-dedup handling.
+- Avoid unbounded accumulation in history: because old snapshots/deltas cannot be deleted without breaking prefix cache, control growth at the source (smaller deltas, fewer emissions, dedupe, lazy loading). Context compaction is a safety net, not a substitute for designing bounded context.
+- Whenever adding a runtime-injected block, define its exact delimiter/format and update both prompt assembly and Android `stripEnrichmentPrefixes()` so internal context never leaks into user-facing chat bubbles.
+
+### Required verification for prompt/history changes
+
+Any feature touching prompts, history, memory/profile injection, skills, tools, compaction, or session resume must include regression coverage and verification for both axes:
+
+- **Cache**: verify `system_sha` is unchanged across turns + resume and previous request messages remain an exact prefix; check `cache_hit_ratio` / `cached_input_tokens` from `TurnEvent::Metrics`.
+- **Context**: verify unchanged turns add no extra injected block, a single section change emits only that section's delta (not a full snapshot), and resume does not re-inject an unchanged snapshot. See `agent/tests.rs::dynamic_context_uses_section_deltas_and_resume_marker_dedup` and the emulator/mock-provider metrics workflow (compare `input_tokens`, `cached_tokens`, `common_prefix_messages`, `last_user_len`, context marker kind).
 
 ## Common Commands
 

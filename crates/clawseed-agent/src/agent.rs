@@ -30,6 +30,9 @@ pub enum TurnEvent {
     Chunk {
         delta: String,
     },
+    /// Clear provisional text accumulated during the current assistant
+    /// segment (for example intermediate narration before a tool round).
+    ChunkReset,
     Thinking {
         delta: String,
     },
@@ -44,6 +47,7 @@ pub enum TurnEvent {
         output: String,
         success: Option<bool>,
         presentation: Option<clawseed_api::tool::ToolPresentation>,
+        media: Vec<clawseed_api::media::MediaRef>,
     },
     DebugPrompt {
         messages_json: String,
@@ -76,6 +80,40 @@ pub enum TurnEvent {
         before_tokens: usize,
         message: String,
     },
+}
+
+/// Per-section hashes of mutable context last injected into user history.
+/// `None` means no marker has been observed for that section yet; `"-"` means
+/// the section was empty when last injected.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InjectedTurnContext {
+    profile: Option<String>,
+    memory_refs: Option<String>,
+    skills: Option<String>,
+}
+
+impl InjectedTurnContext {
+    fn is_fully_known(&self) -> bool {
+        self.profile.is_some() && self.memory_refs.is_some() && self.skills.is_some()
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        match key {
+            "profile" => self.profile.as_deref(),
+            "memory_refs" => self.memory_refs.as_deref(),
+            "skills" => self.skills.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, key: &str, value: String) {
+        match key {
+            "profile" => self.profile = Some(value),
+            "memory_refs" => self.memory_refs = Some(value),
+            "skills" => self.skills = Some(value),
+            _ => {}
+        }
+    }
 }
 
 /// A successfully completed user/assistant exchange passed to post-turn learning.
@@ -167,6 +205,9 @@ pub struct Agent {
     /// on the system ChatMessage in history. With DateTimeSection removed,
     /// this is always equal to the full system prompt content.
     stable_system_content: String,
+    /// Per-section hashes of mutable context last injected into user history.
+    /// Used so unchanged dynamic context neither rewrites history nor grows it.
+    last_injected_turn_context: InjectedTurnContext,
     /// Request-only summary replacing an old conversation prefix when token
     /// aware compaction is enabled. The durable transcript remains external
     /// to the Agent (for example in the gateway session backend).
@@ -625,6 +666,7 @@ impl AgentBuilder {
             injected_core_state: std::collections::HashMap::new(),
             stable_core_memories: Vec::new(),
             stable_system_content: String::new(),
+            last_injected_turn_context: InjectedTurnContext::default(),
             context_compaction: None,
             prompt_calibration: None,
         })

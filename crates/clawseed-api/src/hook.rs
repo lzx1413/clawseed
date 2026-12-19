@@ -24,6 +24,8 @@ pub struct ToolExecutionResult {
     pub name: String,
     pub output: String,
     pub success: bool,
+    /// Media produced by this call, admitted into the session media store.
+    pub media: Vec<crate::media::MediaRef>,
 }
 
 /// Result of a hook intercepting a tool call.
