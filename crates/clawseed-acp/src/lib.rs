@@ -144,6 +144,8 @@ struct Session {
     cwd: PathBuf,
     agent: Mutex<Agent>,
     active: Mutex<Option<ActiveTurn>>,
+    current_model: std::sync::Mutex<String>,
+    context_window_tokens: std::sync::Mutex<Option<usize>>,
 }
 
 struct ActiveTurn {
@@ -429,6 +431,7 @@ async fn handle_request(
         "session/new" => handle_session_new(state, params).await,
         "session/resume" => handle_session_resume(state, params).await,
         "session/close" => handle_session_close(state, params).await,
+        "session/set_config_option" => handle_session_set_config_option(state, params).await,
         "session/prompt" => handle_session_prompt(state, params, request_id).await,
         _ => Err(RpcError::new(
             ERR_METHOD_NOT_FOUND,
@@ -521,6 +524,74 @@ fn reject_unsupported_session_fields(
     Ok(())
 }
 
+fn default_model_name(config: &Config) -> String {
+    config
+        .providers
+        .fallback_provider()
+        .and_then(|profile| profile.model.clone())
+        .unwrap_or_else(|| "anthropic/claude-sonnet-4".into())
+}
+
+fn collect_models(config: &Config, current: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    let mut push = |model: &str| {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() && !models.iter().any(|existing| existing == trimmed) {
+            models.push(trimmed.to_string());
+        }
+    };
+    push(current);
+    if let Some(profile) = config.providers.fallback_provider() {
+        if let Some(model) = profile.model.as_deref() {
+            push(model);
+        }
+        for model in &profile.models {
+            push(model);
+        }
+    }
+    for profile in config.providers.models.values() {
+        if let Some(model) = profile.model.as_deref() {
+            push(model);
+        }
+        for model in &profile.models {
+            push(model);
+        }
+    }
+    models
+}
+
+fn config_options_for(config: &Config, current_model: &str) -> Value {
+    let options: Vec<Value> = collect_models(config, current_model)
+        .into_iter()
+        .map(|model| json!({ "value": model, "name": model }))
+        .collect();
+    json!([{
+        "id": "model",
+        "name": "Model",
+        "type": "select",
+        "category": "model",
+        "currentValue": current_model,
+        "options": options
+    }])
+}
+
+fn find_model_profile(config: &Config, model: &str) -> Option<String> {
+    let contains = |profile: &clawseed_config::schema::ModelProviderConfig| {
+        profile.model.as_deref() == Some(model) || profile.models.iter().any(|m| m == model)
+    };
+    if let Some(fallback) = config.providers.fallback.as_deref()
+        && let Some(profile) = config.providers.models.get(fallback)
+        && contains(profile)
+    {
+        return Some(fallback.to_string());
+    }
+    config
+        .providers
+        .models
+        .iter()
+        .find_map(|(id, profile)| contains(profile).then(|| id.clone()))
+}
+
 async fn build_session(
     state: &Arc<ServerState>,
     session_id: String,
@@ -561,11 +632,15 @@ async fn build_session(
         timeout: Duration::from_secs(state.config.acp.permission_timeout_secs),
     });
     agent.set_approval_gate(gate);
+    let current_model = default_model_name(&state.config);
+    let context_window_tokens = agent.context_window_tokens();
     Ok(Arc::new(Session {
         id: session_id,
         cwd,
         agent: Mutex::new(agent),
         active: Mutex::new(None),
+        current_model: std::sync::Mutex::new(current_model),
+        context_window_tokens: std::sync::Mutex::new(context_window_tokens),
     }))
 }
 
@@ -591,8 +666,14 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
             messages: Vec::new(),
         },
     );
+    let current_model = session
+        .current_model
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options = config_options_for(&state.config, &current_model);
     sessions.insert(session_id.clone(), session);
-    Ok(json!({ "sessionId": session_id }))
+    Ok(json!({ "sessionId": session_id, "configOptions": config_options }))
 }
 
 async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
@@ -628,8 +709,14 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
     let mut updated = persisted;
     updated.cwd = cwd.to_string_lossy().into_owned();
     save_persisted_session(state, &updated);
+    let current_model = session
+        .current_model
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options = config_options_for(&state.config, &current_model);
     sessions.insert(session_id, session);
-    Ok(json!({}))
+    Ok(json!({ "configOptions": config_options }))
 }
 
 async fn handle_session_close(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
@@ -644,6 +731,69 @@ async fn handle_session_close(state: &Arc<ServerState>, params: Value) -> Result
         state.cancel_permissions_for(session_id).await;
     }
     Ok(json!({}))
+}
+
+async fn handle_session_set_config_option(
+    state: &Arc<ServerState>,
+    params: Value,
+) -> Result<Value, RpcError> {
+    let Some(params) = params.as_object() else {
+        return Err(RpcError::invalid_params(
+            "Invalid session/set_config_option params",
+        ));
+    };
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing sessionId"))?;
+    let config_id = params
+        .get("configId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing configId"))?;
+    let value = params
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing value"))?;
+    if config_id != "model" {
+        return Err(RpcError::invalid_params(format!(
+            "Unsupported config option: {config_id}"
+        )));
+    }
+    let session = state
+        .sessions
+        .lock()
+        .await
+        .get(session_id)
+        .cloned()
+        .ok_or_else(|| {
+            RpcError::new(ERR_RESOURCE_NOT_FOUND, "Resource not found")
+                .with_data(json!({ "sessionId": session_id }))
+        })?;
+    if session.active.lock().await.is_some() {
+        return Err(RpcError::new(ERR_SESSION_BUSY, "Session busy"));
+    }
+    let profile_id = find_model_profile(&state.config, value)
+        .ok_or_else(|| RpcError::invalid_params(format!("Unsupported model: {value}")))?;
+    {
+        let mut agent = session.agent.lock().await;
+        agent
+            .select_chat_model(&state.config, &profile_id, value)
+            .map_err(|error| {
+                tracing::warn!(%error, model = value, "ACP failed to switch model");
+                RpcError::invalid_params(format!("Failed to select model: {error}"))
+            })?;
+        let context_window = agent.context_window_tokens();
+        *session
+            .context_window_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = context_window;
+    }
+    *session
+        .current_model
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = value.to_string();
+    let config_options = config_options_for(&state.config, value);
+    Ok(json!({ "configOptions": config_options }))
 }
 
 async fn handle_session_prompt(
@@ -787,12 +937,32 @@ async fn run_turn(
     let state = Arc::clone(state);
     let debug = state.debug;
     let session_id = session.id.clone();
+    let context_window = *session
+        .context_window_tokens
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let accumulated = Arc::new(std::sync::Mutex::new(String::new()));
     let accumulated_forward = Arc::clone(&accumulated);
     let forward = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             if let TurnEvent::Chunk { delta } = &event {
                 accumulated_forward.lock().unwrap().push_str(delta);
+            }
+            if let TurnEvent::Metrics(metrics) = &event
+                && let Some(used) = metrics.input_tokens
+            {
+                let mut update = json!({
+                    "sessionUpdate": "usage_update",
+                    "used": used
+                });
+                if let Some(size) = context_window {
+                    update["size"] = json!(size);
+                }
+                state.send_notification(
+                    "session/update",
+                    json!({ "sessionId": session_id, "update": update }),
+                );
+                continue;
             }
             if let Some(update) = map_turn_event(&event) {
                 state.send_notification(

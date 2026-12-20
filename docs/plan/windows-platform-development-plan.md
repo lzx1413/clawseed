@@ -52,6 +52,8 @@ dsh-Go Windows UI
 | Windows shell 集成测试 | 已实现 | 9 个 Windows 测试：Git Bash 执行、配置 `cmd`、UTF-8 输出、超时、取消、输出截断等 |
 | 后台任务锁竞争回退 | 已实现 | 多进程共享 workspace 时锁竞争回退为进程内内存存储，不再禁用后台任务；Windows 测试通过 |
 | 显式环境变量覆盖 | 已实现 | `CLAWSEED_PROVIDER/MODEL/API_KEY/PROVIDER_URL` 更新 active profile，优先级高于 dsh-Go env 与 TOML |
+| ACP 模型 configOptions | 已实现 | `session/new`/`session/resume` 返回模型 select configOptions；支持 `session/set_config_option` 切换模型 |
+| ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
 
 ### 2.2 已知问题与缺口
 

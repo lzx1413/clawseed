@@ -872,7 +872,10 @@ async fn session_resume_restores_persisted_history() {
             }),
         )
         .await;
-    assert_eq!(resumed["result"], json!({}));
+    assert!(
+        resumed["result"]["configOptions"].is_array(),
+        "resume should return configOptions: {resumed}"
+    );
     let response = client2
         .request(
             "session/prompt",
@@ -919,4 +922,148 @@ async fn session_resume_unknown_returns_resource_not_found() {
         .await;
     assert_eq!(resumed["error"]["code"], -32002);
     assert_eq!(resumed["error"]["data"]["sessionId"], "sess_does_not_exist");
+}
+
+fn sse_finish_with_usage(reason: &str, prompt_tokens: u64, completion_tokens: u64) -> String {
+    let value = json!({
+        "id": "mock",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "mock",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens
+        }
+    });
+    format!("data: {value}")
+}
+
+#[tokio::test]
+async fn config_options_allow_switching_model() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base_url = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut config = Config {
+        workspace_dir: temp.path().to_path_buf(),
+        ..Config::default()
+    };
+    let profile = clawseed_config::schema::ModelProviderConfig {
+        model: Some("model-a".into()),
+        models: vec!["model-a".into(), "model-b".into()],
+        base_url: Some(base_url),
+        api_key: Some("test-key".into()),
+        ..Default::default()
+    };
+    config.providers.fallback = Some("openai".into());
+    config.providers.models.insert("openai".into(), profile);
+    config.agent.context_window_tokens = Some(1000);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let options = created["result"]["configOptions"].as_array().unwrap();
+    assert_eq!(options[0]["id"], "model");
+    assert_eq!(options[0]["category"], "model");
+    assert_eq!(options[0]["currentValue"], "model-a");
+    let values: Vec<&str> = options[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|option| option["value"].as_str())
+        .collect();
+    assert!(values.contains(&"model-a"));
+    assert!(values.contains(&"model-b"));
+
+    let switched = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": sid, "configId": "model", "value": "model-b" }),
+        )
+        .await;
+    assert_eq!(
+        switched["result"]["configOptions"][0]["currentValue"],
+        "model-b"
+    );
+
+    let response = client
+        .request(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap().join("\n");
+    assert!(
+        bodies.contains("\"model\":\"model-b\""),
+        "model switch not sent: {bodies}"
+    );
+
+    let bad = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": sid, "configId": "model", "value": "missing-model" }),
+        )
+        .await;
+    assert_eq!(bad["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn usage_update_notification_reports_context_tokens() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url = start_mock_openai_script(vec![vec![
+        sse_text("hi"),
+        sse_finish_with_usage("stop", 42, 5),
+    ]])
+    .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.agent.context_window_tokens = Some(1000);
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let prompt_id = client.next_id;
+    client.next_id += 1;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+                "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }
+            }))
+            .unwrap(),
+        )
+        .await;
+    let mut usage = None;
+    loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update")) {
+            let update = &message["params"]["update"];
+            if update["sessionUpdate"] == "usage_update" {
+                usage = Some(update.clone());
+            }
+            continue;
+        }
+        if message.get("id") == Some(&json!(prompt_id)) {
+            assert_eq!(message["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    let usage = usage.expect("usage_update notification missing");
+    assert_eq!(usage["used"], 42);
+    assert_eq!(usage["size"], 1000);
 }
