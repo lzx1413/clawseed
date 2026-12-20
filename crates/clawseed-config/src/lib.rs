@@ -41,10 +41,17 @@ use schema::Config;
 ///
 /// Tries `$HOME` env var first, then falls back to the `directories` crate.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
+    let env_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var(env_var)
         .ok()
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()))
 }
 

@@ -1,0 +1,922 @@
+//! Fake ACP command-line client test: drives the stdio JSON-RPC server with
+//! newline-delimited messages without needing dsh-Go or a real model.
+
+use clawseed_acp::{AcpOptions, run_io};
+use clawseed_config::schema::Config;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+use tokio::net::TcpListener;
+
+struct FakeClient {
+    writer: DuplexStream,
+    lines: tokio::io::Lines<BufReader<DuplexStream>>,
+    next_id: i64,
+    messages: Vec<Value>,
+}
+
+impl FakeClient {
+    fn new(writer: DuplexStream, reader: DuplexStream) -> Self {
+        Self {
+            writer,
+            lines: BufReader::new(reader).lines(),
+            next_id: 1,
+            messages: Vec::new(),
+        }
+    }
+
+    async fn send_raw(&mut self, line: &str) {
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        self.writer.write_all(b"\n").await.unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        let line = self
+            .lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("server closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params
+            }))
+            .unwrap(),
+        )
+        .await;
+        loop {
+            let message = self.recv().await;
+            if message.get("method").is_none() && message.get("id") == Some(&json!(id)) {
+                return message;
+            }
+            self.messages.push(message);
+        }
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) {
+        self.send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "method": method, "params": params
+            }))
+            .unwrap(),
+        )
+        .await;
+    }
+}
+
+async fn start_server(workspace: &std::path::Path) -> FakeClient {
+    let config = Config {
+        workspace_dir: workspace.to_path_buf(),
+        ..Config::default()
+    };
+    start_server_with_config(config).await
+}
+
+async fn start_server_with_config(config: Config) -> FakeClient {
+    let (client_w, server_r) = duplex(256 * 1024);
+    let (server_w, client_r) = duplex(256 * 1024);
+    tokio::spawn(async move {
+        let _ = run_io(config, AcpOptions::default(), server_r, server_w).await;
+    });
+    FakeClient::new(client_w, client_r)
+}
+
+/// Minimal OpenAI-compatible SSE server used to exercise prompt streaming without external network.
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..pos]).to_ascii_lowercase();
+            let len = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if data.len() >= pos + 4 + len {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&data).to_string()
+}
+
+async fn start_mock_openai(chunks: Vec<String>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let chunks = chunks.clone();
+            tokio::spawn(async move {
+                let _ = read_http_request(&mut socket).await;
+                let mut body = String::new();
+                for chunk in &chunks {
+                    body.push_str(&format!(
+                        "data: {{\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{:?}}},\"finish_reason\":null}}]}}\n\n",
+                        chunk
+                    ));
+                }
+                body.push_str("data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n");
+                body.push_str("data: [DONE]\n\n");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn mock_provider_config(workspace: &std::path::Path, base_url: &str) -> Config {
+    let mut config = Config {
+        workspace_dir: workspace.to_path_buf(),
+        ..Config::default()
+    };
+    let name = format!("custom:{base_url}");
+    config.providers.fallback = Some(name.clone());
+    let model = clawseed_config::schema::ModelProviderConfig {
+        model: Some("mock".into()),
+        base_url: Some(base_url.to_string()),
+        api_key: Some("test-key".into()),
+        ..Default::default()
+    };
+    config.providers.models.insert(name, model);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    config
+}
+
+#[tokio::test]
+async fn fake_cli_initializes_and_runs_session_lifecycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut client = start_server(temp.path()).await;
+
+    // Request before initialize is rejected with -32600.
+    let before = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    assert_eq!(before["error"]["code"], -32600);
+
+    // Initialize negotiates protocol version 1.
+    let init = client.request("initialize", json!({
+        "protocolVersion": 1,
+        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+        "clientInfo": { "name": "fake-cli", "version": "0.1" }
+    })).await;
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["sessionCapabilities"]["close"],
+        json!({})
+    );
+    assert_eq!(init["result"]["authMethods"], json!([]));
+
+    // Unsupported methods map to -32601.
+    let unknown = client
+        .request(
+            "session/load",
+            json!({ "sessionId": "x", "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(unknown["error"]["code"], -32601);
+
+    // Relative cwd is rejected; valid cwd with non-empty mcpServers is accepted (ignored).
+    let bad = client
+        .request(
+            "session/new",
+            json!({ "cwd": "relative", "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(bad["error"]["code"], -32602);
+    let created = client.request("session/new", json!({
+        "cwd": cwd,
+        "mcpServers": [{ "name": "peer", "command": "node", "args": ["peer.js"], "env": [] }]
+    })).await;
+    assert!(
+        created["result"]["sessionId"].as_str().is_some(),
+        "session created: {created}"
+    );
+
+    // Unknown session maps to -32002 with data.sessionId.
+    let missing = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": "sess_missing",
+                "prompt": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .await;
+    assert_eq!(missing["error"]["code"], -32002);
+    assert_eq!(missing["error"]["data"]["sessionId"], "sess_missing");
+
+    // Unsupported content block is rejected before starting a turn.
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let bad_block = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "image", "data": "AA==", "mimeType": "image/png" }]
+            }),
+        )
+        .await;
+    assert_eq!(bad_block["error"]["code"], -32602);
+
+    // session/close is idempotent and further prompts report unknown session.
+    let closed = client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(closed["result"], json!({}));
+    let closed_again = client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(closed_again["result"], json!({}));
+    let after_close = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .await;
+    assert_eq!(after_close["error"]["code"], -32002);
+}
+
+#[tokio::test]
+async fn fake_cli_handles_malformed_and_notification_messages() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut client = start_server(temp.path()).await;
+    client.send_raw("not json").await;
+    let parse_error = client.recv().await;
+    assert_eq!(parse_error["error"]["code"], -32700);
+
+    let init = client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    assert_eq!(init["result"]["protocolVersion"], 1);
+
+    // Notifications have no response and must not disturb the connection.
+    client
+        .notify("session/cancel", json!({ "sessionId": "unknown" }))
+        .await;
+    client
+        .notify("$/cancel_request", json!({ "requestId": 999 }))
+        .await;
+    let ping = client.request("nope/unknown", json!({})).await;
+    assert_eq!(ping["error"]["code"], -32601);
+}
+
+#[tokio::test]
+async fn fake_cli_streams_prompt_text_with_mock_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url = start_mock_openai(vec!["Hello".into(), " world".into()]).await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+
+    let init = client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let prompt_id = client.next_id;
+    client.next_id += 1;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+                "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "Say hello" }] }
+            }))
+            .unwrap(),
+        )
+        .await;
+
+    let mut text = String::new();
+    let response = loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update")) {
+            let update = &message["params"]["update"];
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                text.push_str(update["content"]["text"].as_str().unwrap_or(""));
+            }
+            continue;
+        }
+        if message.get("id") == Some(&json!(prompt_id)) {
+            break message;
+        }
+    };
+    assert_eq!(text, "Hello world");
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+
+    let closed = client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(closed["result"], json!({}));
+}
+
+/// Mock OpenAI SSE server that serves one prebuilt chunk list per accepted request.
+async fn start_mock_openai_script(responses: Vec<Vec<String>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let chunks = queue.lock().unwrap().pop_front().unwrap_or_default();
+            tokio::spawn(async move {
+                let _ = read_http_request(&mut socket).await;
+                let mut body = String::new();
+                for chunk in chunks {
+                    body.push_str(&chunk);
+                    body.push_str("\n\n");
+                }
+                body.push_str("data: [DONE]\n\n");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{}",
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn sse_text(text: &str) -> String {
+    format!(
+        "data: {{\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{:?}}},\"finish_reason\":null}}]}}",
+        text
+    )
+}
+
+fn sse_finish(reason: &str) -> String {
+    format!(
+        "data: {{\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}"
+    )
+}
+
+fn sse_tool_call(id: &str, name: &str, args_json: &str) -> String {
+    format!(
+        "data: {{\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"{name}\",\"arguments\":{args_json:?}}}}}]}},\"finish_reason\":null}}]}}"
+    )
+}
+
+fn tool_server_responses(command: &str, tool_call_id: &str) -> Vec<Vec<String>> {
+    let args = format!("{{\"command\":\"{command}\"}}");
+    vec![
+        vec![
+            sse_tool_call(tool_call_id, "shell", &args),
+            sse_finish("tool_calls"),
+        ],
+        vec![sse_text("done"), sse_finish("stop")],
+    ]
+}
+
+async fn run_prompt_with_permissions(
+    client: &mut FakeClient,
+    session_id: &str,
+    permission_reply: Option<&str>,
+) -> (Value, Vec<Value>, Vec<Value>) {
+    let request_id = client.next_id;
+    client.next_id += 1;
+    client.send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": request_id, "method": "session/prompt",
+        "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": "run it" }] }
+    })).unwrap()).await;
+    let mut updates = Vec::new();
+    let mut server_requests = Vec::new();
+    let response = loop {
+        let message = client.recv().await;
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
+            if let Some(id) = message.get("id") {
+                server_requests.push(message.clone());
+                if method == "session/request_permission"
+                    && let Some(option) = permission_reply
+                {
+                    client.send_raw(&serde_json::to_string(&json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "outcome": { "outcome": "selected", "optionId": option } }
+                    })).unwrap()).await;
+                }
+                // None => intentionally ignore to exercise permission timeout
+                continue;
+            }
+            if method == "session/update" {
+                updates.push(message);
+            }
+            continue;
+        }
+        if message.get("id") == Some(&json!(request_id)) {
+            break message;
+        }
+    };
+    (response, updates, server_requests)
+}
+
+fn supervised_mock_config(
+    workspace: &std::path::Path,
+    base_url: &str,
+    timeout_secs: u64,
+) -> Config {
+    let mut config = mock_provider_config(workspace, base_url);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+    config.autonomy.auto_approve.clear();
+    config.autonomy.always_ask.clear();
+    config.acp.permission_timeout_secs = timeout_secs;
+    config
+}
+
+#[tokio::test]
+async fn permission_allow_once_executes_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url =
+        start_mock_openai_script(tool_server_responses("touch allowed.txt", "call_1")).await;
+    let mut client =
+        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let (response, updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("allow_once")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["method"], "session/request_permission");
+    assert_eq!(requests[0]["params"]["options"][0]["kind"], "allow_once");
+    assert!(cwd.join("allowed.txt").exists());
+    assert!(
+        updates
+            .iter()
+            .any(|u| u["params"]["update"]["sessionUpdate"] == "tool_call")
+    );
+    assert!(updates.iter().any(
+        |u| u["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && u["params"]["update"]["status"] == "completed"
+    ));
+}
+
+#[tokio::test]
+async fn permission_reject_once_does_not_execute_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url =
+        start_mock_openai_script(tool_server_responses("touch rejected.txt", "call_2")).await;
+    let mut client =
+        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let (response, updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("reject_once")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(requests.len(), 1);
+    assert!(!cwd.join("rejected.txt").exists());
+    assert!(updates.iter().any(
+        |u| u["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && u["params"]["update"]["status"] == "failed"
+    ));
+}
+
+#[tokio::test]
+async fn permission_timeout_does_not_execute_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url =
+        start_mock_openai_script(tool_server_responses("touch timed_out.txt", "call_3")).await;
+    let mut client =
+        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 1)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let (response, _updates, requests) = run_prompt_with_permissions(&mut client, &sid, None).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(requests.len(), 1);
+    assert!(!cwd.join("timed_out.txt").exists());
+}
+
+#[tokio::test]
+async fn session_cancel_stops_streaming_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    // Slow mock server: send one chunk, then delay before closing.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_http_request(&mut socket).await;
+        let headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let _ = socket.write_all(headers.as_bytes()).await;
+        let _ = socket
+            .write_all(format!("{}\n\n", sse_text("partial")).as_bytes())
+            .await;
+        let _ = socket.flush().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    });
+    let base_url = format!("http://{addr}");
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let request_id = client.next_id;
+    client.next_id += 1;
+    client.send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": request_id, "method": "session/prompt",
+        "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "write a lot" }] }
+    })).unwrap()).await;
+    loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update"))
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        {
+            break;
+        }
+    }
+    client
+        .notify("session/cancel", json!({ "sessionId": sid }))
+        .await;
+    let response = loop {
+        let message = client.recv().await;
+        if message.get("id") == Some(&json!(request_id)) {
+            break message;
+        }
+    };
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+    let closed = client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(closed["result"], json!({}));
+}
+
+async fn start_capturing_mock_openai(captured: Arc<Mutex<Vec<String>>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let captured = Arc::clone(&captured);
+            tokio::spawn(async move {
+                let request = read_http_request(&mut socket).await;
+                captured.lock().unwrap().push(request);
+                let body = format!(
+                    "{}\n\n{}\n\ndata: [DONE]\n\n",
+                    sse_text("ok"),
+                    sse_finish("stop")
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{}",
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn resource_link_prompt_blocks_are_mapped_without_fetching() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base_url = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let response = client.request("session/prompt", json!({
+        "sessionId": sid,
+        "prompt": [
+            { "type": "text", "text": "check this file" },
+            { "type": "resource_link", "uri": "file:///tmp/notes.txt", "name": "notes.txt", "mimeType": "text/plain" }
+        ]
+    })).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap();
+    let request_body = bodies.join("\n");
+    assert!(
+        request_body.contains("check this file"),
+        "user text missing: {request_body}"
+    );
+    assert!(
+        request_body.contains("[resource_link: notes.txt (file:///tmp/notes.txt)]"),
+        "resource link mapping missing: {request_body}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_request_notification_cancels_matching_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_http_request(&mut socket).await;
+        let headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let _ = socket.write_all(headers.as_bytes()).await;
+        let _ = socket
+            .write_all(format!("{}\n\n", sse_text("partial")).as_bytes())
+            .await;
+        let _ = socket.flush().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    });
+    let base_url = format!("http://{addr}");
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let prompt_id = 77;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+                "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "long task" }] }
+            }))
+            .unwrap(),
+        )
+        .await;
+    loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update"))
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        {
+            break;
+        }
+    }
+    client
+        .notify("$/cancel_request", json!({ "requestId": prompt_id }))
+        .await;
+    let response = loop {
+        let message = client.recv().await;
+        if message.get("id") == Some(&json!(prompt_id)) {
+            break message;
+        }
+    };
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn session_busy_and_session_limit_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+
+    // Session limit: one active session only.
+    let mut limit_config = mock_provider_config(temp.path(), "http://127.0.0.1:9");
+    limit_config.acp.max_concurrent_sessions = 1;
+    let mut client = start_server_with_config(limit_config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let first = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = first["result"]["sessionId"].as_str().unwrap().to_string();
+    let second = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    assert_eq!(second["error"]["code"], -33001);
+    client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    let reopened = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    assert!(reopened["result"]["sessionId"].as_str().is_some());
+
+    // Session busy: second prompt while the first turn is active.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_http_request(&mut socket).await;
+        let headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let _ = socket.write_all(headers.as_bytes()).await;
+        let _ = socket
+            .write_all(format!("{}\n\n", sse_text("partial")).as_bytes())
+            .await;
+        let _ = socket.flush().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    });
+    let mut busy_config = mock_provider_config(temp.path(), &format!("http://{addr}"));
+    busy_config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    let mut client = start_server_with_config(busy_config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let prompt_id = 88;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+                "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "first" }] }
+            }))
+            .unwrap(),
+        )
+        .await;
+    loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update"))
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        {
+            break;
+        }
+    }
+    let busy = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "second" }]
+            }),
+        )
+        .await;
+    assert_eq!(busy["error"]["code"], -33000);
+    client
+        .notify("session/cancel", json!({ "sessionId": sid }))
+        .await;
+    let response = loop {
+        let message = client.recv().await;
+        if message.get("id") == Some(&json!(prompt_id)) {
+            break message;
+        }
+    };
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn session_resume_restores_persisted_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+
+    // First process: create a session and complete one turn.
+    let base1 =
+        start_mock_openai_script(vec![vec![sse_text("answer one"), sse_finish("stop")]]).await;
+    let mut client1 = start_server_with_config(mock_provider_config(temp.path(), &base1)).await;
+    client1
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client1
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let response = client1
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "first question" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+
+    // Second process/server: resume the same session id and continue.
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base2 = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut client2 = start_server_with_config(mock_provider_config(temp.path(), &base2)).await;
+    let init = client2
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    assert_eq!(
+        init["result"]["agentCapabilities"]["sessionCapabilities"]["resume"],
+        json!({})
+    );
+    let resumed = client2
+        .request(
+            "session/resume",
+            json!({
+                "sessionId": sid,
+                "cwd": cwd,
+                "mcpServers": []
+            }),
+        )
+        .await;
+    assert_eq!(resumed["result"], json!({}));
+    let response = client2
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "second question" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap().join("\n");
+    assert!(
+        bodies.contains("first question"),
+        "missing prior user message: {bodies}"
+    );
+    assert!(
+        bodies.contains("answer one"),
+        "missing prior assistant message: {bodies}"
+    );
+    assert!(
+        bodies.contains("second question"),
+        "missing new user message: {bodies}"
+    );
+}
+
+#[tokio::test]
+async fn session_resume_unknown_returns_resource_not_found() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut client = start_server(temp.path()).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let resumed = client
+        .request(
+            "session/resume",
+            json!({
+                "sessionId": "sess_does_not_exist",
+                "cwd": cwd,
+                "mcpServers": []
+            }),
+        )
+        .await;
+    assert_eq!(resumed["error"]["code"], -32002);
+    assert_eq!(resumed["error"]["data"]["sessionId"], "sess_does_not_exist");
+}

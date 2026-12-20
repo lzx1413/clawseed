@@ -46,3 +46,19 @@ pub trait Hook: Send + Sync {
     /// Called after a tool is executed. Can observe or react to results.
     fn after_tool_call(&self, result: &ToolExecutionResult) -> HookResult;
 }
+
+/// Decision returned by an asynchronous tool approval gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// Allow the tool call to proceed.
+    Allow,
+    /// Deny the tool call with a human-readable reason.
+    Deny(String),
+}
+
+/// Optional asynchronous approval step executed after synchronous hooks pass
+/// and before a tool is executed. Agents without a gate keep legacy behavior.
+#[async_trait::async_trait]
+pub trait ToolApprovalGate: Send + Sync {
+    async fn request_approval(&self, call: &ToolCall) -> ApprovalDecision;
+}

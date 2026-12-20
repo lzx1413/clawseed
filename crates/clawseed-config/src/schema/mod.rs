@@ -1,5 +1,6 @@
 //! Configuration schema — the main `Config` struct and sub-configs.
 
+mod acp;
 mod agent;
 mod filesystem;
 mod gateway;
@@ -7,6 +8,7 @@ mod media;
 mod providers;
 mod storage;
 
+pub use acp::*;
 pub use agent::*;
 pub use filesystem::*;
 pub use gateway::*;
@@ -165,6 +167,9 @@ pub struct Config {
 
     #[serde(default)]
     pub gateway: GatewayConfig,
+
+    #[serde(default)]
+    pub acp: AcpConfig,
 
     #[serde(default)]
     pub storage: StorageConfig,
@@ -957,6 +962,7 @@ impl Default for Config {
             providers: ProvidersConfig::default(),
             agent: AgentConfig::default(),
             gateway: GatewayConfig::default(),
+            acp: AcpConfig::default(),
             storage: StorageConfig::default(),
             reliability: ReliabilityConfig::default(),
             secrets: SecretsConfig::default(),

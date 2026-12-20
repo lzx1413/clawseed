@@ -53,6 +53,31 @@ struct ResolvedToolCall {
 }
 
 impl Agent {
+    async fn gate_denied(
+        &self,
+        tool_call_id: Option<String>,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<ToolExecutionResult> {
+        let gate = self.approval_gate.as_ref()?;
+        let call = clawseed_api::hook::ToolCall {
+            id: tool_call_id.clone().unwrap_or_default(),
+            name: name.to_string(),
+            arguments: arguments.clone(),
+        };
+        match gate.request_approval(&call).await {
+            clawseed_api::hook::ApprovalDecision::Allow => None,
+            clawseed_api::hook::ApprovalDecision::Deny(reason) => Some(ToolExecutionResult {
+                name: name.to_string(),
+                output: format!("Denied by approval gate: {reason}"),
+                success: false,
+                tool_call_id,
+                presentation: None,
+                media: Vec::new(),
+            }),
+        }
+    }
+
     /// Build the tool context for a single tool execution.
     fn build_tool_context(&self, tool_call_id: Option<String>) -> AgentToolContext {
         AgentToolContext::new(
@@ -117,6 +142,13 @@ impl Agent {
                     };
                 }
             }
+        }
+
+        if let Some(denied) = self
+            .gate_denied(call.tool_call_id.clone(), &tool_name, &tool_args)
+            .await
+        {
+            return denied;
         }
 
         // Execute the tool
@@ -319,6 +351,17 @@ impl Agent {
                 presentation: None,
                 media: Vec::new(),
             };
+        }
+
+        if let Some(denied) = self
+            .gate_denied(
+                resolved.tool_call_id.clone(),
+                &resolved.name,
+                &resolved.args,
+            )
+            .await
+        {
+            return denied;
         }
 
         let start = Instant::now();

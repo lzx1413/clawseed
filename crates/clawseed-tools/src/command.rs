@@ -366,10 +366,17 @@ mod tests {
             parse(json!({"backend":"android"})).unwrap().backend,
             CommandBackend::host()
         );
-        assert_eq!(
-            parse(json!({"backend":"linux"})).unwrap().backend,
-            CommandBackend::linux()
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                parse(json!({"backend":"linux"})).unwrap().backend,
+                CommandBackend::linux()
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert!(parse(json!({"backend":"linux"})).is_err());
+        }
         for args in [
             json!({"backend":"unknown"}),
             json!({"backend":null}),

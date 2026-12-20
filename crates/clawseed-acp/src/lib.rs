@@ -1,0 +1,926 @@
+//! ACP (Agent Client Protocol) stdio adapter for ClawSeed.
+//!
+//! Implements the ACP v1 baseline used by dsh-Go / editors: initialize,
+//! session/new, session/close, session/prompt, session/update, session/cancel,
+//! $/cancel_request and session/request_permission.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use clawseed_agent::agent::{Agent, TurnEvent};
+use clawseed_agent::approval::ApprovalManager;
+use clawseed_api::hook::{ApprovalDecision, ToolApprovalGate, ToolCall as HookToolCall};
+use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
+use clawseed_api::provider::ChatMessage;
+use clawseed_api::user_profile::UserContext;
+use clawseed_config::schema::Config;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const ACP_PROTOCOL_VERSION: i64 = 1;
+const ERR_PARSE: i64 = -32700;
+const ERR_INVALID_REQUEST: i64 = -32600;
+const ERR_METHOD_NOT_FOUND: i64 = -32601;
+const ERR_INVALID_PARAMS: i64 = -32602;
+const ERR_INTERNAL: i64 = -32603;
+const ERR_RESOURCE_NOT_FOUND: i64 = -32002;
+const ERR_SESSION_BUSY: i64 = -33000;
+const ERR_SESSION_LIMIT: i64 = -33001;
+
+#[derive(Default)]
+pub struct AcpOptions {
+    pub debug: bool,
+}
+
+/// Run the ACP adapter over the process stdio.
+pub async fn run_stdio(config: Config, options: AcpOptions) -> anyhow::Result<()> {
+    if !config.acp.enabled {
+        anyhow::bail!("ACP is disabled in configuration ([acp].enabled = false)");
+    }
+    let reader = tokio::io::stdin();
+    let writer = tokio::io::stdout();
+    run_io(config, options, reader, writer).await
+}
+
+/// Run the adapter over arbitrary async reader/writer (used by tests and fake CLI clients).
+pub async fn run_io<R, W>(
+    config: Config,
+    options: AcpOptions,
+    reader: R,
+    writer: W,
+) -> anyhow::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let writer_task = tokio::spawn(async move {
+        let mut writer = writer;
+        while let Some(message) = out_rx.recv().await {
+            let Ok(line) = serde_json::to_string(&message) else {
+                continue;
+            };
+            if writer.write_all(line.as_bytes()).await.is_err()
+                || writer.write_all(b"\n").await.is_err()
+                || writer.flush().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let state = Arc::new(ServerState {
+        config,
+        debug: options.debug,
+        output: out_tx,
+        initialized: AtomicBool::new(false),
+        sessions: Mutex::new(HashMap::new()),
+        pending_permissions: Mutex::new(HashMap::new()),
+        next_server_id: AtomicI64::new(1_000_000),
+    });
+
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = lines.next_line().await? {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let message: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = state.output.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": ERR_PARSE, "message": "Parse error" }
+                }));
+                continue;
+            }
+        };
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            handle_message(state, message).await;
+        });
+    }
+
+    // EOF: cancel all active turns and pending permission waits.
+    {
+        let sessions = state.sessions.lock().await;
+        for session in sessions.values() {
+            if let Some(active) = session.active.lock().await.as_ref() {
+                active.cancel.cancel();
+            }
+        }
+    }
+    state.cancel_all_permissions().await;
+    drop(state);
+    let _ = writer_task.await;
+    Ok(())
+}
+
+struct ServerState {
+    config: Config,
+    debug: bool,
+    output: mpsc::UnboundedSender<Value>,
+    initialized: AtomicBool,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    pending_permissions: Mutex<HashMap<i64, PendingPermission>>,
+    next_server_id: AtomicI64,
+}
+
+struct PendingPermission {
+    session_id: String,
+    tx: oneshot::Sender<PermissionOutcome>,
+}
+
+struct Session {
+    id: String,
+    cwd: PathBuf,
+    agent: Mutex<Agent>,
+    active: Mutex<Option<ActiveTurn>>,
+}
+
+struct ActiveTurn {
+    cancel: CancellationToken,
+    request_id: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedSession {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    messages: Vec<PersistedMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedMessage {
+    role: String,
+    content: String,
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+fn acp_sessions_dir(state: &ServerState) -> PathBuf {
+    let workspace = clawseed_config::resolve_workspace_dir(&state.config);
+    workspace.join("acp").join("sessions")
+}
+
+fn session_file(state: &ServerState, session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    Some(acp_sessions_dir(state).join(format!("{session_id}.json")))
+}
+
+fn load_persisted_session(state: &ServerState, session_id: &str) -> Option<PersistedSession> {
+    let path = session_file(state, session_id)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_persisted_session(state: &ServerState, persisted: &PersistedSession) {
+    if !valid_session_id(&persisted.session_id) {
+        return;
+    }
+    let dir = acp_sessions_dir(state);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(%error, "failed to create ACP session store directory");
+        return;
+    }
+    let path = dir.join(format!("{}.json", persisted.session_id));
+    match serde_json::to_string_pretty(persisted) {
+        Ok(json) => {
+            if let Err(error) = std::fs::write(&path, json) {
+                tracing::warn!(%error, "failed to write ACP session store");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "failed to serialize ACP session store"),
+    }
+}
+
+#[derive(Debug)]
+enum PermissionOutcome {
+    AllowOnce,
+    Reject(String),
+    Cancelled,
+}
+
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    message: String,
+    data: Option<Value>,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(ERR_INVALID_PARAMS, message)
+    }
+
+    fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+}
+
+impl ServerState {
+    fn send_message(&self, message: Value) {
+        let _ = self.output.send(message);
+    }
+
+    fn send_notification(&self, method: &str, params: Value) {
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }));
+    }
+
+    fn send_response(&self, id: Value, result: Value) {
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        }));
+    }
+
+    fn send_error(&self, id: Value, error: RpcError) {
+        let mut error_obj = json!({
+            "code": error.code,
+            "message": error.message,
+        });
+        if let Some(data) = error.data {
+            error_obj["data"] = data;
+        }
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": error_obj,
+        }));
+    }
+
+    async fn request_permission(
+        &self,
+        session_id: &str,
+        tool_call: Value,
+        timeout: Duration,
+    ) -> PermissionOutcome {
+        let id = self.next_server_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending_permissions.lock().await.insert(
+            id,
+            PendingPermission {
+                session_id: session_id.to_string(),
+                tx,
+            },
+        );
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": session_id,
+                "toolCall": tool_call,
+                "options": [
+                    { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }));
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(outcome)) => outcome,
+            _ => {
+                self.pending_permissions.lock().await.remove(&id);
+                PermissionOutcome::Reject("permission request timed out or was cancelled".into())
+            }
+        }
+    }
+
+    async fn cancel_permissions_for(&self, session_id: &str) {
+        let mut pending = self.pending_permissions.lock().await;
+        let ids: Vec<i64> = pending
+            .iter()
+            .filter(|(_, entry)| entry.session_id == session_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(entry) = pending.remove(&id) {
+                let _ = entry.tx.send(PermissionOutcome::Cancelled);
+            }
+        }
+    }
+
+    async fn cancel_all_permissions(&self) {
+        let mut pending = self.pending_permissions.lock().await;
+        for (_, entry) in pending.drain() {
+            let _ = entry.tx.send(PermissionOutcome::Cancelled);
+        }
+    }
+}
+
+async fn handle_message(state: Arc<ServerState>, message: Value) {
+    let Some(object) = message.as_object() else {
+        state.send_error(
+            Value::Null,
+            RpcError::new(ERR_INVALID_REQUEST, "Invalid request"),
+        );
+        return;
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        // Response to a server-initiated request (e.g. session/request_permission).
+        if let Some(id) = object.get("id").and_then(Value::as_i64) {
+            let outcome = parse_permission_outcome(object.get("result"), object.get("error"));
+            if let Some(pending) = state.pending_permissions.lock().await.remove(&id) {
+                let _ = pending.tx.send(outcome);
+            }
+        }
+        return;
+    };
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let id = object.get("id").cloned();
+    match id {
+        None => handle_notification(&state, method, params).await,
+        Some(id) => {
+            let result = handle_request(&state, method, params, &id).await;
+            match result {
+                Ok(value) => state.send_response(id, value),
+                Err(error) => state.send_error(id, error),
+            }
+        }
+    }
+}
+
+async fn handle_notification(state: &Arc<ServerState>, method: &str, params: Value) {
+    match method {
+        "session/cancel" => {
+            let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+                return;
+            };
+            let session = state.sessions.lock().await.get(session_id).cloned();
+            if let Some(session) = session {
+                if let Some(active) = session.active.lock().await.as_ref() {
+                    active.cancel.cancel();
+                }
+                state.cancel_permissions_for(session_id).await;
+            }
+        }
+        "$/cancel_request" => {
+            let Some(request_id) = params.get("requestId") else {
+                return;
+            };
+            let sessions: Vec<Arc<Session>> =
+                state.sessions.lock().await.values().cloned().collect();
+            for session in sessions {
+                let show = session
+                    .active
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|active| active.request_id.as_ref() == Some(request_id));
+                if show {
+                    if let Some(active) = session.active.lock().await.as_ref() {
+                        active.cancel.cancel();
+                    }
+                    state.cancel_permissions_for(&session.id).await;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_request(
+    state: &Arc<ServerState>,
+    method: &str,
+    params: Value,
+    request_id: &Value,
+) -> Result<Value, RpcError> {
+    if method != "initialize" && !state.initialized.load(Ordering::SeqCst) {
+        return Err(RpcError::new(
+            ERR_INVALID_REQUEST,
+            "Connection must be initialized before other requests",
+        ));
+    }
+    match method {
+        "initialize" => handle_initialize(state, params),
+        "session/new" => handle_session_new(state, params).await,
+        "session/resume" => handle_session_resume(state, params).await,
+        "session/close" => handle_session_close(state, params).await,
+        "session/prompt" => handle_session_prompt(state, params, request_id).await,
+        _ => Err(RpcError::new(
+            ERR_METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+        )),
+    }
+}
+
+fn handle_initialize(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let protocol_version = params
+        .get("protocolVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| RpcError::invalid_params("Missing or invalid protocolVersion"))?;
+    // The agent supports only version 1; per ACP it answers with its latest supported version.
+    let _ = protocol_version;
+    let negotiated = ACP_PROTOCOL_VERSION;
+    state.initialized.store(true, Ordering::SeqCst);
+    Ok(json!({
+        "protocolVersion": negotiated,
+        "agentCapabilities": {
+            "loadSession": false,
+            "promptCapabilities": {
+                "image": false,
+                "audio": false,
+                "embeddedContext": false
+            },
+            "mcpCapabilities": { "http": false, "sse": false },
+            "sessionCapabilities": { "close": {}, "resume": {} },
+            "auth": {}
+        },
+        "authMethods": [],
+        "agentInfo": {
+            "name": "clawseed",
+            "title": "ClawSeed",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    }))
+}
+
+fn parse_cwd(params: &serde_json::Map<String, Value>) -> Result<PathBuf, RpcError> {
+    let cwd_raw = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing cwd"))?;
+    let cwd_path = PathBuf::from(cwd_raw);
+    if !cwd_path.is_absolute() {
+        return Err(RpcError::invalid_params("cwd must be an absolute path"));
+    }
+    let cwd = cwd_path
+        .canonicalize()
+        .map_err(|_| RpcError::invalid_params("cwd does not exist"))?;
+    if !cwd.is_dir() {
+        return Err(RpcError::invalid_params("cwd is not a directory"));
+    }
+    Ok(cwd)
+}
+
+fn parse_mcp_servers(
+    params: &serde_json::Map<String, Value>,
+    method: &str,
+) -> Result<(), RpcError> {
+    let mcp_servers = params
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RpcError::invalid_params("mcpServers must be an array"))?;
+    if !mcp_servers.is_empty() {
+        tracing::warn!(
+            count = mcp_servers.len(),
+            method,
+            "ACP request received mcpServers; MCP client is not implemented, ignoring"
+        );
+    }
+    Ok(())
+}
+
+fn reject_unsupported_session_fields(
+    params: &serde_json::Map<String, Value>,
+    method: &str,
+) -> Result<(), RpcError> {
+    for key in ["additionalDirectories", "systemPrompt", "configOptions"] {
+        if let Some(value) = params.get(key) {
+            let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+            if !empty {
+                return Err(RpcError::invalid_params(format!(
+                    "Unsupported {method} field: {key}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn build_session(
+    state: &Arc<ServerState>,
+    session_id: String,
+    cwd: PathBuf,
+    history: &[PersistedMessage],
+) -> Result<Arc<Session>, RpcError> {
+    let mut agent = Agent::from_config(&state.config).await.map_err(|error| {
+        tracing::error!(%error, "failed to create ACP session agent");
+        RpcError::new(ERR_INTERNAL, "Failed to create session")
+    })?;
+    agent.set_user_context(Some(UserContext {
+        user_id: LOCAL_OWNER_USER_ID.into(),
+        session_id: Some(session_id.clone()),
+        persona_id: None,
+    }));
+    agent.set_tool_workspace_dir(cwd.clone());
+    if !history.is_empty() {
+        let messages: Vec<ChatMessage> = history
+            .iter()
+            .filter(|message| !message.content.is_empty())
+            .map(|message| match message.role.as_str() {
+                "assistant" => ChatMessage::assistant(message.content.clone()),
+                "system" => ChatMessage::system(message.content.clone()),
+                _ => ChatMessage::user(message.content.clone()),
+            })
+            .collect();
+        agent.seed_history(&messages);
+    }
+    let approvals = ApprovalManager::new(
+        state.config.autonomy.auto_approve.clone(),
+        state.config.autonomy.always_ask.clone(),
+        state.config.autonomy.level,
+    );
+    let gate = Arc::new(AcpApprovalGate {
+        session_id: session_id.clone(),
+        server: Arc::downgrade(state),
+        approvals,
+        timeout: Duration::from_secs(state.config.acp.permission_timeout_secs),
+    });
+    agent.set_approval_gate(gate);
+    Ok(Arc::new(Session {
+        id: session_id,
+        cwd,
+        agent: Mutex::new(agent),
+        active: Mutex::new(None),
+    }))
+}
+
+async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let Some(params) = params.as_object() else {
+        return Err(RpcError::invalid_params("Invalid session/new params"));
+    };
+    let cwd = parse_cwd(params)?;
+    parse_mcp_servers(params, "session/new")?;
+    reject_unsupported_session_fields(params, "session/new")?;
+
+    let mut sessions = state.sessions.lock().await;
+    if sessions.len() >= state.config.acp.max_concurrent_sessions {
+        return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
+    }
+    let session_id = format!("sess_{}", Uuid::new_v4().simple());
+    let session = build_session(state, session_id.clone(), cwd.clone(), &[]).await?;
+    save_persisted_session(
+        state,
+        &PersistedSession {
+            session_id: session_id.clone(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            messages: Vec::new(),
+        },
+    );
+    sessions.insert(session_id.clone(), session);
+    Ok(json!({ "sessionId": session_id }))
+}
+
+async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let Some(params) = params.as_object() else {
+        return Err(RpcError::invalid_params("Invalid session/resume params"));
+    };
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing sessionId"))?
+        .to_string();
+    if !valid_session_id(&session_id) {
+        return Err(RpcError::invalid_params("Invalid sessionId"));
+    }
+    let cwd = parse_cwd(params)?;
+    parse_mcp_servers(params, "session/resume")?;
+    reject_unsupported_session_fields(params, "session/resume")?;
+
+    let persisted = load_persisted_session(state, &session_id).ok_or_else(|| {
+        RpcError::new(ERR_RESOURCE_NOT_FOUND, "Resource not found")
+            .with_data(json!({ "sessionId": session_id }))
+    })?;
+
+    let mut sessions = state.sessions.lock().await;
+    if sessions.contains_key(&session_id) {
+        return Err(RpcError::new(ERR_INTERNAL, "Session is already active"));
+    }
+    if sessions.len() >= state.config.acp.max_concurrent_sessions {
+        return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
+    }
+    let session =
+        build_session(state, session_id.clone(), cwd.clone(), &persisted.messages).await?;
+    let mut updated = persisted;
+    updated.cwd = cwd.to_string_lossy().into_owned();
+    save_persisted_session(state, &updated);
+    sessions.insert(session_id, session);
+    Ok(json!({}))
+}
+
+async fn handle_session_close(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        return Err(RpcError::invalid_params("Missing sessionId"));
+    };
+    let session = state.sessions.lock().await.remove(session_id);
+    if let Some(session) = session {
+        if let Some(active) = session.active.lock().await.as_ref() {
+            active.cancel.cancel();
+        }
+        state.cancel_permissions_for(session_id).await;
+    }
+    Ok(json!({}))
+}
+
+async fn handle_session_prompt(
+    state: &Arc<ServerState>,
+    params: Value,
+    request_id: &Value,
+) -> Result<Value, RpcError> {
+    let Some(params) = params.as_object() else {
+        return Err(RpcError::invalid_params("Invalid session/prompt params"));
+    };
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing sessionId"))?
+        .to_string();
+    let blocks = params
+        .get("prompt")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RpcError::invalid_params("prompt must be an array"))?;
+    let mut parts = Vec::new();
+    for block in blocks {
+        let block_type = block
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::invalid_params("content block missing type"))?;
+        match block_type {
+            "text" => {
+                let text = block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("text block missing text"))?;
+                parts.push(text.to_string());
+            }
+            "resource_link" => {
+                let uri = block
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("resource_link missing uri"))?;
+                let name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("resource_link missing name"))?;
+                parts.push(format!("[resource_link: {name} ({uri})]"));
+            }
+            other => {
+                return Err(RpcError::invalid_params(format!(
+                    "Unsupported content block type: {other}"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(RpcError::invalid_params("prompt must not be empty"));
+    }
+    let text = parts.join("\n\n");
+
+    let session = state
+        .sessions
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| {
+            RpcError::new(ERR_RESOURCE_NOT_FOUND, "Resource not found")
+                .with_data(json!({ "sessionId": session_id }))
+        })?;
+
+    let cancel = {
+        let mut active = session.active.lock().await;
+        if active.is_some() {
+            return Err(RpcError::new(ERR_SESSION_BUSY, "Session busy"));
+        }
+        let cancel = CancellationToken::new();
+        *active = Some(ActiveTurn {
+            cancel: cancel.clone(),
+            request_id: Some(request_id.clone()),
+        });
+        cancel
+    };
+
+    let (result, assistant_text) =
+        run_turn(state, session.clone(), text.clone(), cancel.clone()).await;
+    {
+        let mut active = session.active.lock().await;
+        if active
+            .as_ref()
+            .is_some_and(|turn| turn.request_id.as_ref() == Some(request_id))
+        {
+            *active = None;
+        }
+    }
+
+    let cancelled = cancel.is_cancelled();
+    let outcome = if cancelled
+        || result
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.to_string().contains("ToolLoopCancelled"))
+    {
+        Ok(json!({ "stopReason": "cancelled" }))
+    } else if result.is_ok() {
+        Ok(json!({ "stopReason": "end_turn" }))
+    } else {
+        Err(RpcError::new(ERR_INTERNAL, "Agent turn failed"))
+    };
+    if let Err(error) = &result
+        && !cancelled
+        && !error.to_string().contains("ToolLoopCancelled")
+    {
+        tracing::error!(%error, "ACP prompt turn failed");
+    }
+    if result.is_ok() || cancelled {
+        let mut persisted =
+            load_persisted_session(state, &session.id).unwrap_or_else(|| PersistedSession {
+                session_id: session.id.clone(),
+                cwd: session.cwd.to_string_lossy().into_owned(),
+                messages: Vec::new(),
+            });
+        persisted.messages.push(PersistedMessage {
+            role: "user".to_string(),
+            content: text,
+        });
+        if !assistant_text.is_empty() {
+            persisted.messages.push(PersistedMessage {
+                role: "assistant".to_string(),
+                content: assistant_text,
+            });
+        }
+        save_persisted_session(state, &persisted);
+    }
+    outcome
+}
+
+async fn run_turn(
+    state: &Arc<ServerState>,
+    session: Arc<Session>,
+    text: String,
+    cancel: CancellationToken,
+) -> (anyhow::Result<()>, String) {
+    let (tx, mut rx) = mpsc::channel::<TurnEvent>(256);
+    let state = Arc::clone(state);
+    let debug = state.debug;
+    let session_id = session.id.clone();
+    let accumulated = Arc::new(std::sync::Mutex::new(String::new()));
+    let accumulated_forward = Arc::clone(&accumulated);
+    let forward = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let TurnEvent::Chunk { delta } = &event {
+                accumulated_forward.lock().unwrap().push_str(delta);
+            }
+            if let Some(update) = map_turn_event(&event) {
+                state.send_notification(
+                    "session/update",
+                    json!({ "sessionId": session_id, "update": update }),
+                );
+            }
+        }
+    });
+    let result = {
+        let mut agent = session.agent.lock().await;
+        agent.turn_streamed(&text, tx, Some(cancel), debug).await
+    };
+    let _ = forward.await;
+    let accumulated = accumulated.lock().unwrap().clone();
+    let assistant = match &result {
+        Ok(text) if !text.is_empty() => text.clone(),
+        _ => accumulated,
+    };
+    (result.map(|_| ()), assistant)
+}
+
+fn map_turn_event(event: &TurnEvent) -> Option<Value> {
+    match event {
+        TurnEvent::Chunk { delta } => Some(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": delta }
+        })),
+        TurnEvent::Thinking { delta } => Some(json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": delta }
+        })),
+        TurnEvent::ToolCall { id, name, args } => Some(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": name,
+            "name": name,
+            "kind": tool_kind(name),
+            "status": "pending",
+            "rawInput": args
+        })),
+        TurnEvent::ToolResult {
+            id,
+            output,
+            success,
+            ..
+        } => Some(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": if *success == Some(false) { "failed" } else { "completed" },
+            "rawOutput": output
+        })),
+        _ => None,
+    }
+}
+
+fn tool_kind(name: &str) -> &'static str {
+    match name {
+        "file_read" | "memory_recall" | "media_read" | "pdf_read" => "read",
+        "file_write" | "file_edit" | "skill_create" | "plugin_create" | "model_routing_config" => {
+            "edit"
+        }
+        "shell" | "linux_exec" | "background_run" => "execute",
+        "glob_search" | "content_search" => "search",
+        "web_fetch" | "web_search_tool" | "http_request" => "fetch",
+        _ if name.starts_with("cron_") => "execute",
+        _ if name.starts_with("user_profile_") => "edit",
+        _ => "other",
+    }
+}
+
+struct AcpApprovalGate {
+    session_id: String,
+    server: Weak<ServerState>,
+    approvals: ApprovalManager,
+    timeout: Duration,
+}
+
+#[async_trait::async_trait]
+impl ToolApprovalGate for AcpApprovalGate {
+    async fn request_approval(&self, call: &HookToolCall) -> ApprovalDecision {
+        if !self.approvals.needs_approval(&call.name) {
+            return ApprovalDecision::Allow;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return ApprovalDecision::Deny("server unavailable".into());
+        };
+        let tool_call = json!({
+            "toolCallId": if call.id.is_empty() { Uuid::new_v4().to_string() } else { call.id.clone() },
+            "title": call.name,
+            "name": call.name,
+            "kind": tool_kind(&call.name),
+            "status": "pending",
+            "rawInput": call.arguments
+        });
+        match server
+            .request_permission(&self.session_id, tool_call, self.timeout)
+            .await
+        {
+            PermissionOutcome::AllowOnce => ApprovalDecision::Allow,
+            PermissionOutcome::Reject(reason) => ApprovalDecision::Deny(reason),
+            PermissionOutcome::Cancelled => ApprovalDecision::Deny("cancelled".into()),
+        }
+    }
+}
+
+fn parse_permission_outcome(result: Option<&Value>, error: Option<&Value>) -> PermissionOutcome {
+    if error.is_some() {
+        return PermissionOutcome::Reject("permission request failed".into());
+    }
+    let Some(result) = result else {
+        return PermissionOutcome::Reject("missing permission result".into());
+    };
+    let outcome = &result["outcome"];
+    match outcome.get("outcome").and_then(Value::as_str) {
+        Some("selected") => {
+            if outcome.get("optionId").and_then(Value::as_str) == Some("allow_once") {
+                PermissionOutcome::AllowOnce
+            } else {
+                PermissionOutcome::Reject("rejected by user".into())
+            }
+        }
+        Some("cancelled") => PermissionOutcome::Cancelled,
+        _ => PermissionOutcome::Reject("unrecognized permission outcome".into()),
+    }
+}
+
+/// Redacted debug helper exposed for tests.
+pub fn protocol_version() -> i64 {
+    ACP_PROTOCOL_VERSION
+}

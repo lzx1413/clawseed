@@ -27,11 +27,24 @@ enum Cli {
         #[arg(long)]
         system_prompt: Option<String>,
     },
+    /// Serve Agent Client Protocol (ACP) over stdio
+    #[cfg(feature = "acp")]
+    Acp {
+        /// Path to the configuration file
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+        /// Enable redacted debug diagnostics on stderr
+        #[arg(long)]
+        debug: bool,
+    },
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
     let cli = Cli::parse();
     match cli {
         Cli::Gateway { host, port } => {
@@ -51,6 +64,19 @@ async fn main() -> anyhow::Result<()> {
             system_prompt,
         } => {
             run_chat(model, temperature, system_prompt).await?;
+        }
+        #[cfg(feature = "acp")]
+        Cli::Acp { config, debug } => {
+            let config = match config {
+                Some(path) => clawseed_config::load_config_from(&path)
+                    .with_context(|| format!("failed to load configuration {}", path.display()))?,
+                None => {
+                    clawseed_config::load_config().context("failed to load ACP configuration")?
+                }
+            };
+            clawseed_acp::run_stdio(config, clawseed_acp::AcpOptions { debug })
+                .await
+                .context("ACP startup failed")?;
         }
     }
     Ok(())

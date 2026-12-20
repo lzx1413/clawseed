@@ -1,10 +1,10 @@
 # 个人 Agent 架构设计：移动端唯一入口与 A2A 跨平台调度
 
-> 状态：草案，待评审
+> 状态：草案 v0.2（已纳入评审修订，待确认）
 >
-> 版本：v0.1 · 2026-12-18
+> 版本：v0.2 · 2026-12-19（v0.1 · 2026-12-18）
 >
-> 关联文档：[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Gateway 模块](../zh/modules/gateway.md)、[Tools 模块](../zh/modules/tools.md)、[CETP v2](../zh/external-tool-protocol-v2.md)、[CETP v1](../zh/external-tool-protocol.md)、[远程工具调用](../zh/remote-tool-call.md)
+> 关联文档：[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Gateway 模块](../zh/modules/gateway.md)、[Tools 模块](../zh/modules/tools.md)、[CETP v2](../zh/external-tool-protocol-v2.md)、[CETP v1](../zh/external-tool-protocol.md)、[远程工具调用](../zh/remote-tool-call.md)、[ACP 独立实施规划](acp-development-plan.md)
 
 ## 1. 背景与核心判断
 
@@ -182,10 +182,13 @@ flowchart TB
   - `SubscribeToTask`：订阅任务事件；
   - 推送通知配置按需启用。
 - 任务状态映射（以 A2A v1 定义为准）：`submitted`、`working`、`input-required`、`completed`、`failed`、`canceled`、`rejected`、`auth-required` 等。
-- 客户端本地状态与远端任务状态分开存储：本地状态额外表示"等待审批/等待用户回答/网络恢复中/已过期/本地取消中"等编排状态。
+- 客户端本地状态与远端任务状态分开存储：本地状态额外表示"等待审批/等待用户回答/等待鉴权/网络恢复中/结果未知/已过期/本地取消中"等编排状态。
 - 错误映射：
   - 传输/网络错误、鉴权错误、协议版本不匹配、参数 schema 错误、远端业务失败、超时、被取消、策略拒绝、结果过大/下载失败；
   - 统一转换为移动端 Agent 可读的失败结果和用户可理解的 UI 状态，保留远端 error code/details 供审计。
+- **版本锁定与协商**：M0 产出锁定版本的方法名、字段名、状态枚举、HTTP 路径与版本头对照表（以 A2A v1 正式规范为准，不依赖 v0.3 操作名）；握手/请求携带并校验协议版本，不兼容时明确失败并提示升级，不静默降级。
+- **幂等标识承载**：A2A 标准未强制要求幂等键，约定通过消息 `metadata` 携带稳定的 `request_id`（与本地 `DelegatedTask.request_id` 关联）；远端若在 Agent Card 能力中声明支持幂等，则重试沿用同一 `request_id`；未声明的远端只允许非副作用或低风险任务，或在恢复时仅做 `GetTask` 对账而不重发。
+- **`auth-required`**：远端返回该状态时先走凭证刷新/重新鉴权流程（不触发高危审批）；刷新失败或用户不可用时任务挂起并在 UI 展示可操作项，不自动重试循环。
 
 #### 流式、轮询与离线
 
@@ -222,6 +225,14 @@ flowchart TB
   - 后续可开放"其他 Agent 主动联系用户"的入口，但都必须先转化为手机端通知/待办，并由本地策略决定是否接受。
 - Gateway 侧同时可承担未来"ClawSeed 对其他平台暴露 A2A Agent"的能力（需单独的能力开关和权限策略），与移动端 Client 角色解耦。
 
+#### 中继最小安全设计（M3 准入）
+
+- 传输层仍使用 TLS（手机 ↔ Gateway 出站长连接、Gateway ↔ 远端 A2A）；
+- E2EE 一期范围：对任务消息体、用户回答、产物内容等敏感载荷做端到端加密（手机与远端的设备/Agent 密钥协商），中继只保留路由元数据（`taskId`/`contextId`/`agent_id`/时间/大小/错误码）；
+- 中继托管/缓存 Agent Card 时只做签名文档或引用转发，签名校验失败必须在手机端可见，不静默接受；
+- 推送载荷只包含不敏感唤醒信息（任务 id 哈希、事件类型），真实内容由手机拉取后解密；
+- 密钥协商、轮换与撤销方案在 M3 编码前单独评审；一期未实现 E2EE 时，中继只能标记为"受信任自托管"形态，不向跨组织公网场景开放。
+
 ### 6.4 本地工具层
 
 - 继续使用 ClawSeed 现有工具注册体系：`Tool` / `ToolRegistry` / `ToolSource` / hooks / `SecurityPolicy`；
@@ -232,7 +243,8 @@ flowchart TB
 ### 6.5 ACP（Zed）定位
 
 - `clawseed acp` 是独立方向：让编辑器/IDE 把 ClawSeed 当作编码 Agent 驱动，使用 stdio JSON-RPC；
-- 与"手机 Agent 通过 A2A 调度远端 Agent"正交；共享 Agent 核心与工具层，但协议、会话模型、权限呈现分别实现。
+- 与"手机 Agent 通过 A2A 调度远端 Agent"正交；共享 Agent 核心与工具层，但协议、会话模型、权限呈现分别实现；
+- ACP 的实现范围、阶段与验收单独维护在 [ACP 实施规划](acp-development-plan.md)，不阻塞本方案的 A2A 里程碑。
 
 ## 7. 身份、信任与安全模型
 
@@ -259,9 +271,16 @@ flowchart TB
   - 审计与任务状态在 Gateway 或加密存储中有备份。
 - **局限性写入文档与 UI**：手机是个人设备中最佳的存在证明与日常控制面，但不是强隔离执行环境，也不是对所有远端系统的万能信任背书。
 
-### 7.3 委托凭证
+### 7.3 凭证模型：调用凭证与委托凭证分离
 
-建议结构（逻辑模型）：
+必须区分两类方向不同的凭证，避免把"调用远端的鉴权"误写成"给远端下发委托凭证"：
+
+| 类型 | 方向 | 用途 | 首期实现 |
+|---|---|---|---|
+| **调用凭证（Call Credential）** | 手机 → 远端 | 手机作为 A2A Client 调用远端 Agent，对应 Agent Card `securitySchemes` 声明的鉴权方式（Bearer/API Key/OAuth/mTLS） | Bearer Token / API Key 自定义 Header；密钥放 Keystore/环境变量引用，不写明文配置、不回显日志 |
+| **委托凭证（Delegation Credential）** | 远端 → 下游资源 | 远端代表用户访问第三方 API/资源时的短时、限定范围、可撤销授权（token exchange / on-behalf-of） | 定义逻辑模型与签发/校验接口；由手机签发并绑定任务/范围作为审计与约束，是否被远端消费取决于 Agent Card 能力声明 |
+
+委托凭证建议结构（逻辑模型）：
 
 | 字段 | 说明 |
 |---|---|
@@ -275,9 +294,9 @@ flowchart TB
 | `task_id` / `action_hash` / `nonce` | 绑定具体任务/动作，防重放与挪作他用 |
 | `signature` | 手机硬件密钥签名（或令牌交换后的服务端可验证凭证） |
 
-- 凭证按任务签发并在完成后失效；可随时撤销；
-- 远端只获得派生凭证，不接触用户主凭证；
-- 首期可用 Bearer/API Key 实现最小版本，但把 `delegation` 语义与校验点先设计好，后续平滑升级 OAuth/mTLS。
+- 委托凭证按任务签发并在完成后失效，可随时撤销；远端只获得派生凭证，不接触用户主凭证；
+- 首期用 Bearer/API Key 完成调用凭证最小可用版本；若远端需要代表用户访问下游，则必须走委托凭证或使用远端自有凭证，**不得把用户主凭证交给远端**；
+- 后续按需升级 OAuth 2.0（PKCE / Device Code）、mTLS、token exchange，替换具体鉴权实现而不改变调用/委托分层。
 
 ### 7.4 审批协议
 
@@ -305,13 +324,13 @@ flowchart TB
 
 | 实体 | 关键字段 | 用途 |
 |---|---|---|
-| `RemoteAgent` | `id`、名称、Agent Card URL、接口绑定/版本、信任级别、缓存卡片、启用的 skills | 远端 Agent 配置与发现结果 |
+| `RemoteAgent` | `id`、名称、Agent Card URL、接口绑定/版本、信任级别、缓存卡片、启用的 skills、能力声明（含幂等/签名/推送支持） | 远端 Agent 配置与发现结果 |
 | `AuthProfile` | `agent_id`、类型（bearer/api_key/oauth/...）、密钥引用、过期时间 | 鉴权配置（不存明文密钥） |
-| `DelegatedTask` | `task_id`（本地）、远端 `taskId`/`contextId`、`agent_id`、skill、状态、预算、超时、创建/更新时间 | 一次 A2A 委派任务 |
-| `TaskEvent` | `task_id`、序号、时间、类型、来源、摘要、远端原始引用 | 追加式事件日志，用于流式恢复与审计 |
+| `DelegatedTask` | `task_id`（本地）、`request_id`（幂等键）、`device_id`、远端 `taskId`/`contextId`、`agent_id`、skill、状态、预算、超时、创建/更新时间 | 一次 A2A 委派任务；`device_id` 为未来多入口预留 |
+| `TaskEvent` | `task_id`、序号、时间、类型、来源、远端事件 ID/序号、摘要、远端原始引用 | 追加式事件日志，用于流式恢复、去重与审计 |
 | `ApprovalRequest` | `task_id`、动作摘要、scope、nonce、状态、签名、过期 | 本地审批记录 |
 | `ArtifactRef` | `task_id`、远端 artifact 标识、类型、大小、哈希、本地存储路径 | 产物索引与按需下载 |
-| `AuditEvent` | 主体、动作、目标 Agent、结果、凭证 ID、追踪 ID | 安全审计 |
+| `AuditEvent` | 主体、`device_id`、动作、目标 Agent、结果、调用/委托凭证 ID、追踪 ID | 安全审计 |
 
 ### 8.2 本地任务状态机
 
@@ -324,17 +343,28 @@ stateDiagram-v2
     NeedsApproval --> Rejected: 用户拒绝
     NeedsApproval --> Expired: 审批超时
     Sending --> Running: 远端受理
-    Sending --> Failed: 网络/鉴权/协议错误
+    Sending --> Failed: 确定未受理/明确协议或鉴权错误
+    Sending --> Interrupted: 请求已发出但结果未知（超时/断连/进程被杀）
     Running --> WaitingInput: 远端 input-required
+    Running --> NeedsAuth: 远端 auth-required
     Running --> Completed: 远端完成并返回产物
-    Running --> Failed: 远端失败
-    Running --> Canceled: 本地取消
+    Running --> Failed: 远端失败/本地超时
+    Running --> Canceled: 本地取消并远端确认
+    Running --> Interrupted: 流断开/网络断开/进程被杀
     WaitingInput --> Running: 用户回答并续发
-    WaitingInput --> Canceled: 用户取消/超时
-    Running --> Completed: 流结束
-    Running --> Interrupted: 网络断开/进程被杀
-    Interrupted --> Running: 恢复并查询/重订阅
-    Interrupted --> Failed: 不可恢复/过期
+    WaitingInput --> NeedsAuth: 凭证过期
+    WaitingInput --> Canceled: 用户取消/远端已取消
+    WaitingInput --> Expired: 等待输入超时
+    WaitingInput --> Interrupted: 断网/进程被杀
+    NeedsAuth --> Running: 刷新/补充凭证后续发
+    NeedsAuth --> Failed: 鉴权失败/用户拒绝
+    NeedsAuth --> Interrupted: 等待鉴权期间断网
+    Interrupted --> Running: 恢复后确认仍在执行（GetTask/SubscribeToTask）
+    Interrupted --> WaitingInput: 恢复后远端仍为 input-required
+    Interrupted --> NeedsAuth: 恢复后远端仍为 auth-required
+    Interrupted --> Completed: 恢复后确认已完成
+    Interrupted --> Canceled: 恢复后确认远端已取消
+    Interrupted --> Failed: 确认未受理且不可重试/过期
     Completed --> [*]
     Failed --> [*]
     Canceled --> [*]
@@ -342,15 +372,20 @@ stateDiagram-v2
     Expired --> [*]
 ```
 
+- **`Sending` 的结果未知分支**：请求已发出但超时、断连或进程被杀时，不能直接判为 `Failed`，必须进入 `Interrupted`；只有明确未受理（连接失败/协议拒绝/远端明确错误）才可进入 `Failed`。
 - 本地状态机管理"编排"；远端 `task.state` 单独同步保存，二者不一致时以远端返回与本地超时/策略共同决定，并记录事件。
-- 单任务同一时刻只允许一个活跃发送/续发请求，避免并发重复提交；重连后的查询/重订阅是只读操作，可直接执行。
+- `Draft`/`NeedsApproval` 阶段即分配本地 `task_id` 与 `request_id` 并落盘，保证审批与草稿可恢复。
+- 单任务同一时刻只允许一个活跃发送/续发请求，避免并发重复提交；重连后的查询/重订阅/取消是只读或控制操作，可直接执行，但取消结果区分"请求已发"与"远端确认"。
+- `auth-required` 与 `input-required` 分开处理：前者走凭证刷新/重新鉴权，后者走用户补充信息；两者都不等同于授权审批。
+- 状态转移表与错误分类在 M0 固化为枚举/转换表，UI 层只消费映射后的状态，不自行推断。
 
 ### 8.3 恢复、幂等与防重放
 
 - 任务与事件先持久化（SQLite/WAL 或现有会话存储扩展）再更新 UI；
-- 发起有副作用的远端任务必须携带稳定 `request_id`/幂等标识（在 A2A 字段与本地记录中关联）；重试沿用同一标识，不生成新标识猜测结果；
+- 发起有副作用的远端任务必须携带稳定 `request_id`：通过 A2A 消息 `metadata` 传递并与本地记录关联；只在 Agent Card 能力声明支持幂等时依赖远端去重，未声明时恢复阶段只对账不重发；重试沿用同一标识，不生成新标识猜测结果；
 - 网络断开/手机被杀后：恢复时优先 `GetTask`/`SubscribeToTask` 查询远端状态；若远端明确未受理，才按策略重发；
 - 已受理/结果未知的任务：标记 `Interrupted`/待核对，不自动重放副作用；
+- 手机长时间离线：恢复时对每个未完成任务做一次对账（远端状态/是否过期/产物是否仍有界）；远端任务应约定 TTL，过期后收敛为 `Failed`/`Expired` 并在 UI 解释，不静默丢弃；
 - 用户取消：发送 `CancelTask` 并记录"取消请求已发出"与"远端确认取消"两个状态；
 - 超时/过期：按任务预算与审批过期规则收敛到 `Failed`/`Expired`，通知用户；
 - 事件日志支持去重（远端事件 ID/序号）与快照压缩，避免长期膨胀。
@@ -380,7 +415,7 @@ sequenceDiagram
         M->>U: 展示动作与影响，请求批准
         U->>S: 生物识别 + 硬件密钥签名
     end
-    M->>R: A2A SendStreamingMessage（带 scoped 凭证）
+    M->>R: A2A SendStreamingMessage（带调用凭证 + request_id metadata）
     R-->>M: SSE: 任务状态/进展消息
     M-->>U: 实时进度
     R-->>M: completed + artifacts
@@ -405,6 +440,7 @@ sequenceDiagram
 ```
 
 - 若远端问题是"请确认执行某个有副作用动作"，不得把它当成普通 `input-required` 直接发送"同意"文本；必须转换为本地 ApprovalRequest 并由硬件签名授权。
+- 若远端返回 `auth-required`：走 `AuthProfile` 的凭证刷新/重新鉴权流程（如重新登录/OAuth 刷新），只影响调用凭证，不产生审批记录；用户不可用或刷新失败时任务挂起并在 UI 展示，不自动循环重试。
 
 ### 9.3 手机休眠/断网/进程重启后的恢复
 
@@ -429,7 +465,8 @@ sequenceDiagram
 
 说明：
 
-- 现有 `clawseed-agent/src/tools.rs` 中的 MCP 类型是占位实现，A2A Client 是独立能力，不依赖 MCP 已完成；
+- 现有 `clawseed-agent/src/tools.rs` 中的 MCP 类型是占位实现，A2A Client 是独立能力，不依赖 MCP 已完成；MCP Client 单独排期，不阻塞 A2A；
+- ACP 当前仓库中尚无实现，作为独立子项目排期，详细规划见 [ACP 实施规划](acp-development-plan.md)；M0 只锁定与 A2A 共享的 Agent 核心接口，两者不互相阻塞；
 - 现有 Android 后台重连/长任务设计（见相关设计文档）中的"持久任务、不可重放副作用、快照+游标续传"原则应直接复用于本方案的任务恢复；
 - 远端 Agent 的本地执行可以继续使用其自己的 MCP/CETP/系统 API，不需要改造成 ClawSeed 工具。
 
@@ -437,11 +474,12 @@ sequenceDiagram
 
 | 阶段 | 范围 | 交付/验收 |
 |---|---|---|
-| **M0 设计与契约** | 本设计文档评审；确定配置 schema、任务状态机、错误分类、Agent Card 解析与 skill 映射规则；定义 mock A2A server | 文档定稿；接口与数据模型评审通过；测试用例清单 |
-| **M1 A2A Client 核心** | Agent Card 获取/解析/校验；`SendMessage`、`SendStreamingMessage`、`GetTask`、`ListTasks`、`CancelTask`、`SubscribeToTask`；Bearer/API Key；skill→工具注册；超时/大小/白名单/错误映射 | 对 wiremock/本地 A2A 服务完成成功、流式、错误、超时、取消、鉴权测试；工具注册在 `/api/tools` 可见 |
-| **M2 移动端交互与安全** | 任务存储与事件日志；审批 UI 与绑定签名；`input-required` 回手机；后台恢复/通知；设备密钥接入；预算与有界委派 | 真机验证：锁屏/断网/进程重建后恢复；审批防重放；远端文本不能绕过审批；日志无密钥 |
-| **M3 Gateway 中继与增强** | NAT 场景下中继/回调/推送；配对与发现；签名 Agent Card 校验；OAuth PKCE/Device Code、mTLS；产物下载与媒体接入 | 手机不可公网直连时可接收回调与恢复；中继无法替代审批；安全审计覆盖 |
-| **M4 扩展与开放** | 可选 A2A Server 对外暴露 ClawSeed；ACP server 并行；MCP Client（替换 stub）；REST/gRPC 绑定与 A2A 版本升级 | 互操作测试、兼容性矩阵、性能与成本报告 |
+| **M0 设计与契约** | 本设计文档评审；锁定 A2A v1 方法/字段/状态/版本头对照表；确定配置 schema、任务状态机与错误分类、`request_id` metadata 约定、调用/委托凭证模型、Agent Card 解析与 skill 映射规则；定义 mock A2A server 与测试用例清单 | 文档定稿；接口与数据模型评审通过；状态机/错误映射/配置 schema/conformance 用例清单评审通过 |
+| **M1 A2A Client 核心** | Agent Card 获取/解析/校验；`SendMessage`、`SendStreamingMessage`、`GetTask`、`ListTasks`、`CancelTask`、`SubscribeToTask`；Bearer/API Key；skill→工具注册；超时/大小/白名单/错误映射；版本校验与 `request_id` metadata | 对 wiremock/本地 A2A 服务完成成功、流式、错误、超时、取消、鉴权、版本不匹配测试；工具注册在 `/api/tools` 可见 |
+| **M2 移动端交互与安全** | 任务存储与事件日志；未知结果/恢复对账；审批 UI 与绑定签名；`input-required` 与 `auth-required` 回手机；后台恢复/通知；设备密钥接入；预算与有界委派 | 真机验证：锁屏/断网/进程重建后恢复且不重放副作用；审批防重放；远端文本不能绕过审批；日志无密钥 |
+| **M3 Gateway 中继与增强** | NAT 场景下中继/回调/推送；配对与发现；签名 Agent Card 校验；中继最小 E2EE 设计评审与实现；OAuth PKCE/Device Code、mTLS；产物下载与媒体接入 | 手机不可公网直连时可接收回调与恢复；中继无法替代审批；E2EE 评审通过；安全审计覆盖 |
+| **M4 A2A 绑定与互操作扩展** | REST/gRPC 绑定与 A2A 版本升级（v1.1 特性按准入条件）；可选 A2A Server 对外暴露 ClawSeed（独立能力开关） | 互操作测试、兼容性矩阵、性能与成本报告 |
+| **M5 独立方向（不阻塞 A2A）** | ACP server（见 [ACP 实施规划](acp-development-plan.md)）、MCP Client（替换 stub）、多入口/多设备身份模型（如需要） | 各自独立验收，不作为 A2A 里程碑前置条件 |
 
 ## 12. 验收标准与测试
 
@@ -451,6 +489,9 @@ sequenceDiagram
 - 支持流式进度、`input-required` 往返、取消、超时、失败展示；
 - 高风险操作必须经手机端审批且参数摘要一致才发送；
 - 手机锁屏/断网/App 被杀/恢复网络后，任务状态能恢复，不重复执行有副作用的操作；
+- `Sending` 后断连/进程被杀进入"结果未知（`Interrupted`）"，恢复时先 `GetTask`/`SubscribeToTask` 对账，不直接判失败或重发；
+- 远端返回 `auth-required` 时可走凭证刷新/重新鉴权恢复，且不会误触发授权审批；
+- 远端未声明幂等能力时，恢复阶段只对账不重发；
 - 任务产物可在手机查看并受大小/类型限制；
 - 所有远端调用有本地审计记录。
 
@@ -466,24 +507,215 @@ sequenceDiagram
 ### 12.3 可靠性与兼容性验收
 
 - 分区/断网后重连、慢流、重复事件、远端重启、远端返回 `auth-required` 等场景有测试；
+- `request_id` metadata 在重试/恢复中保持一致；不支持幂等的远端不会收到自动重发请求；
 - 并发委派受预算与并发限制约束；取消在远端不可达时状态可解释；
 - 锁定 A2A v1 语义并记录版本兼容策略；对多种绑定（JSON-RPC/REST/gRPC）预留扩展点；
 - 移动端二进制体积增量在可接受范围（feature 门控），不影响默认构建。
 
-## 13. 待确认问题
+## 13. 待确认问题与建议结论
 
-1. **Gateway 形态**：第一阶段是否必须支持中继/云端，还是先支持局域网/VPN 直连 A2A？
-2. **鉴权首期**：先 Bearer/API Key，还是一开始就做 OAuth 2.0 PKCE/Device Code？
-3. **Agent 入口**：是否只做 A2A Client（手机出站），还是同步规划 Gateway 托管的 A2A Server 回调入口？
-4. **Skill 暴露粒度**：按 skill 一工具、统一 `a2a_call`，还是两级（检索 + 按需注册）？
-5. **任务存储**：放在现有 Android 客户端存储、gateway SQLite，还是独立加密存储？
-6. **安全审批**：首期是否需要硬件密钥签名 + 生物识别，还是先做本地确认并预留签名接口？是否覆盖 Android 之外的 iOS/鸿蒙？
-7. **凭证与远端信任**：是否要求签名 Agent Card；信任级别如何区分"自己的设备/组织设备/公网 Agent"？
-8. **与 dsh-Go 等外部形态的关系**：是否需要与蜂巢/MCP peer 工具互通，还是坚持 A2A 为唯一跨 Agent 边界？
-9. **多设备**：未来是否允许多个手机/平板作为入口，如果允许，需要提前考虑身份与任务同步的密钥/迁移模型。
-10. **A2A 版本**：以 v1.0/1.0.1 为准固定实现，v1.1 特性（如 BiDi 流式）采用什么准入条件？
+以下为基于当前架构与仓库现状的建议结论，评审确认后冻结进入 M0：
 
-## 14. 术语与参考
+1. **Gateway 形态**：建议 M1/M2 只做局域网/VPN 直连 A2A；中继/云端、推送唤醒放 M3，避免一期同时承担网络可达性与协议验证。
+2. **鉴权首期**：建议先做 Bearer/API Key，但 `AuthProfile` 与 `securitySchemes` 按可插拔方式设计；OAuth 2.0 PKCE/Device Code、mTLS 放 M3。
+3. **Agent 入口**：建议一期只做移动端 A2A Client（手机出站）；Gateway 托管 A2A Server/回调入口放 M4，作为独立能力开关。
+4. **Skill 暴露粒度**：建议两级：默认暴露通用 `a2a_call(agent, skill, ...)` 与任务查询工具，具体 skill 工具按 `allowed_skills` 白名单懒注册，避免上下文膨胀。
+5. **任务存储**：建议先复用 Android 客户端现有加密本地存储/SQLite（WAL），Gateway 侧仅做可选加密备份；数据模型预留 `device_id` 以支持未来多入口。
+6. **安全审批**：建议首期定义 `ApprovalSigner`/`ApprovalVerifier` 接口，M2 接入 Android Keystore/StrongBox（设备支持时）与 BiometricPrompt；Android 外的 iOS/鸿蒙作为后续独立实现。
+7. **凭证与远端信任**：区分调用凭证与委托凭证（见 7.3）；首期 TLS + 用户显式确认添加 Agent，信任级别枚举预留（自有设备/组织设备/公网），签名 Agent Card 校验放 M3。
+8. **与 dsh-Go 等外部形态的关系**：建议坚持 A2A 为唯一跨 Agent 边界，不做对等 peer 工具互通适配，避免引入第二套协作语义。
+9. **多设备**：建议数据模型与审计预留 `device_id` 和密钥/身份迁移接口，V1 不做多入口；若后续开放，先评审密钥同步与任务归属模型。
+10. **A2A 版本**：建议 M0 锁定一个具体 v1 版本并写入 conformance 测试；v1.1 特性（如 BiDi 流式）仅在明确场景需要且具备互操作测试覆盖后按准入条件评估。
+
+## 14. 实现规划
+
+### 14.1 目标 crate 与模块边界
+
+保持现有依赖单向：`clawseed-api <- agent <- tools/providers/memory <- gateway <- binary`。新增可选 crate `clawseed-a2a`，通过 Cargo feature `a2a` 门控，默认关闭，避免增大默认移动端二进制：
+
+```text
+clawseed-api  (纯类型/trait：任务、事件、错误类别、审批/签名接口，无网络依赖)
+      ↑
+clawseed-a2a  (feature = "a2a"：Agent Card、A2A Client、状态机、skill 映射、鉴权引用)
+      ↑
+clawseed-config / clawseed-tools / clawseed-agent / clawseed-gateway
+   (配置 schema / skill→Tool 适配 / 编排与 hooks / 可选中继与 Server)
+      ↑
+clawseed (CLI/二进制入口，组装与 feature 开关)
+```
+
+| 模块（`clawseed-a2a`） | 职责 | 主要依赖 |
+|---|---|---|
+| `card` | Agent Card 获取/解析/校验/缓存、能力声明（幂等/签名/推送）、信任级别 | `clawseed-api`、HTTP 客户端 |
+| `client` | `A2aClient` trait 与 JSON-RPC/HTTP+SSE 实现、版本协商、超时/重试/大小/SSRF 限制、错误映射 | `card`、`auth` |
+| `task` | `DelegatedTask` 状态机、转移表、错误分类、幂等键与预算语义 | `clawseed-api` |
+| `store` | `TaskStore` trait（事件追加、快照、去重、待恢复任务查询）；具体 SQLite 实现由消费方提供 | `task` |
+| `auth` | `AuthProfile`、密钥引用解析、调用/委托凭证模型、`ApprovalSigner`/`ApprovalVerifier` trait | `clawseed-api` |
+| `skill` | skill 白名单、`a2a_call` 通用工具与按需注册具体 skill 工具 | `card`、`clawseed-api` |
+| `error` | 稳定错误分类与到 UI 状态的映射表 | — |
+| `fixture`（test 特性） | 可编排的 mock A2A Server（SSE 脚本、错误/超时/鉴权/版本场景） | `axum` 等测试依赖 |
+
+逻辑接口（示意，具体签名在 M0 评审冻结）：
+
+```rust
+enum TaskState {
+    Draft, NeedsApproval, Sending, Running, WaitingInput, NeedsAuth,
+    Interrupted, Completed, Failed, Canceled, Rejected, Expired,
+}
+
+#[async_trait]
+trait A2aClient {
+    async fn discover(&self, agent: &RemoteAgent) -> Result<AgentCard, A2aError>;
+    async fn send_stream(&self, agent: &RemoteAgent, req: SendMessageRequest)
+        -> Result<A2aEventStream, A2aError>;
+    async fn get_task(&self, agent: &RemoteAgent, remote_task_id: &str)
+        -> Result<RemoteTask, A2aError>;
+    async fn cancel_task(&self, agent: &RemoteAgent, remote_task_id: &str)
+        -> Result<RemoteTask, A2aError>;
+    async fn subscribe(&self, agent: &RemoteAgent, remote_task_id: &str)
+        -> Result<A2aEventStream, A2aError>;
+}
+
+#[async_trait]
+trait TaskStore {
+    async fn create_task(&self, task: &DelegatedTask) -> Result<(), StoreError>;
+    async fn append_event(&self, event: &TaskEvent) -> Result<(), StoreError>;
+    async fn update_state(&self, task_id: &str, next: TaskState) -> Result<(), StoreError>;
+    async fn list_pending(&self) -> Result<Vec<DelegatedTask>, StoreError>;
+}
+
+#[async_trait]
+trait ApprovalSigner {
+    async fn sign(&self, request: &ApprovalRequest) -> Result<SignedApproval, SignError>;
+}
+```
+
+### 14.2 M0：设计与契约冻结
+
+交付物：
+
+1. 本文档评审记录与第 13 节结论冻结（v0.2 定稿）；
+2. **A2A v1 锁定表**：方法名、请求/响应字段、任务状态枚举、版本头/协议协商、错误结构、推送配置、`securitySchemes`；每个条目对应 conformance fixture；
+3. 配置 schema 草案（见 14.6）与校验规则；
+4. 状态机转移表 + 错误分类表：枚举定义、合法迁移、错误→本地状态/UI 文案映射；
+5. `request_id` metadata 约定与远端能力声明/降级规则；
+6. mock A2A Server 契约与测试用例清单（含慢流、重复事件、`Interrupted`、`auth-required`）；
+7. 接口/trait 评审：`clawseed-api`、`clawseed-a2a` 与 agent/tools/gateway 的边界。
+
+出口门禁：第 13 节待确认项有明确结论；无相互矛盾的协议/状态描述；测试用例清单覆盖第 12 节验收项。
+
+### 14.3 M1：A2A Client 核心
+
+工作项：
+
+- 配置解析与 feature `a2a` 门控；关闭时 `clawseed-a2a` 不参与默认构建、工具不注册；
+- Agent Card 获取、解析、校验（必填字段、`supportedInterfaces`、`protocolBinding`/`protocolVersion`、`capabilities`、`securitySchemes`、skills）与缓存刷新；
+- A2A Client（JSON-RPC over HTTP + SSE）：`SendMessage`、`SendStreamingMessage`、`GetTask`、`ListTasks`、`CancelTask`、`SubscribeToTask`；
+- 流式处理：总超时/空闲超时、单条与总响应大小上限、事件 ID/序号去重、断流错误分类；
+- 鉴权：`AuthProfile` 的 Bearer Token / API Key 自定义 Header，密钥来自环境变量/密钥库引用，日志与错误统一脱敏；
+- 安全边界：出站域名白名单、TLS 校验、重定向限制、禁止访问云元数据/回环（除非显式信任的本地设备）、大小/超时限制；
+- Skill 映射：默认注册 `a2a_call(agent, skill, ...)` 与任务查询/取消工具，具体 skill 工具按 `allowed_skills` 白名单懒注册；接入 `ToolRegistry`、hooks 与 `SecurityPolicy`；
+- 错误映射：传输/鉴权/版本/协议/schema/业务失败/超时/取消/策略拒绝/过大统一映射到稳定类别；
+- `request_id` metadata 注入与版本校验。
+
+测试：
+
+- 基于 mock/fixture A2A Server 的成功、流式、慢流、重复事件、畸形 SSE、鉴权失败、超时、取消、版本不匹配、超大响应测试；
+- `cargo test`（默认 feature 关闭）与 `cargo test --features a2a` 均通过；工具注册在 `/api/tools` 可见、关闭时不出现。
+
+出口门禁：第 11 节 M1 验收项全部通过；无明文密钥进入日志/错误。
+
+### 14.4 M2：移动端交互、存储与安全
+
+工作项：
+
+- **本地任务存储**：Android 侧 SQLite（WAL）实现 `TaskStore`，表覆盖 `delegated_tasks`、`task_events`、`approval_requests`、`artifact_refs`、`audit_events`、`remote_agents`、`auth_profiles`；先落盘再更新 UI，支持事件去重与快照压缩；
+- **恢复与对账**：App 启动/网络恢复/后台任务唤醒时，从 `list_pending()` 恢复未完成任务，按状态机走 `GetTask`/`SubscribeToTask` 对账；`Sending` → `Interrupted` 不自动重发有副作用请求；
+- **交互 UI**：任务看板、实时进度、`input-required` 回答（对话/表单，标注来源 Agent/skill/task）、`auth-required` 重新鉴权入口、审批弹窗（动作、参数摘要、影响与不可逆性、批准/拒绝/修改）；
+- **审批签名**：实现 `ApprovalSigner`（Android Keystore/StrongBox 可用时 + BiometricPrompt 用户在场校验），审批绑定 `task_id/action_hash/nonce/expires_at`；通知不提供一键批准；
+- **有界委派与成本**：并发任务数、委派深度、总时长、单次流时长、重试次数、`input-required` 次数、token/费用预算（本地计量 + 远端 usage 可选），超限暂停并询问用户；
+- **后台恢复与通知**：WorkManager/前台服务策略、推送只作唤醒、进程被杀后状态恢复；
+- **审计**：记录主体、`device_id`、动作、目标 Agent、结果、凭证 ID、追踪 ID；日志/UI 脱敏。
+
+测试（真机/仿真器）：
+
+- 锁屏/Doze/断网/切网/进程被杀后恢复，任务状态正确且不重复副作用；
+- `Sending` 断连进入 `Interrupted`，恢复只对账不重发；不支持幂等的远端不自动重发；
+- 审批重放、参数篡改、跨任务复用、过期审批全部拒绝；
+- 远端返回文本/错误/prompt injection 不能触发未授权本地工具或审批；
+- `input-required` 与 `auth-required` 分支正确，日志与 UI 不出现 token。
+
+出口门禁：第 11 节 M2 验收通过；安全验收项在真机完成；`a2a` feature 在移动端 release 构建中的体积增量在可接受范围。
+
+### 14.5 M3：Gateway 中继、推送与增强
+
+工作项：
+
+- Gateway 中继：手机出站长连接（WebSocket/SSE）、远端回调/事件转发、Agent Card 托管/引用、推送唤醒（仅不敏感载荷）、转发审计；
+- 中继最小 E2EE：按 6.3 的方案单独评审后实现密钥协商/轮换/撤销与敏感载荷加密；
+- 配对与发现（二维码/配对码）、签名 Agent Card（JWS）校验与信任锚配置；
+- OAuth 2.0 PKCE/Device Code、mTLS、token exchange 等鉴权扩展；
+- 产物下载与媒体接入：类型/大小/哈希校验、域名白名单、防 SSRF；离线任务 TTL 与恢复对账。
+
+测试：
+
+- NAT/手机不可直连场景下回调与恢复；中继无法审批或伪造审批结果；
+- E2EE 篡改检测与密钥轮换；推送载荷不含任务内容；
+- 签名 Card 校验失败拒绝添加；OAuth 刷新失败挂起不循环重试。
+
+出口门禁：第 11 节 M3 验收通过；中继在未启用 E2EE 时仅允许自托管形态。
+
+### 14.6 M4 / M5 与配置草案
+
+- **M4（A2A 绑定与互操作扩展）**：REST/gRPC 绑定（通过 `A2aClient`/传输抽象扩展）、A2A v1.1 特性按准入条件评估、可选 Gateway A2A Server（默认关闭、独立能力开关、不承载审批）、互操作/兼容矩阵与性能报告。
+- **M5（独立方向，不阻塞 A2A）**：ACP server（详见 [ACP 实施规划](acp-development-plan.md)）、MCP Client（替换 stub）、多入口/多设备身份模型。
+
+配置草案（示意，字段名在 M0 冻结）：
+
+```toml
+[a2a]
+enabled = false
+default_timeout_secs = 60
+max_concurrent_tasks = 2
+max_delegation_depth = 1
+max_artifact_bytes = 10485760
+
+[[a2a.agents]]
+id = "desktop-1"
+name = "Workstation"
+agent_card_url = "https://desktop.local/.well-known/agent-card.json"
+trust_level = "personal"          # personal | organization | public
+allowed_skills = ["code_edit", "shell"]
+auth_profile = "desktop-bearer"
+max_task_secs = 900
+
+[a2a.auth_profiles.desktop-bearer]
+kind = "bearer"                   # bearer | api_key | oauth | mtls
+token_env = "CLAWSEED_A2A_DESKTOP_TOKEN"
+# 密钥只允许引用环境变量/密钥库，禁止明文写入 TOML
+```
+
+### 14.7 测试与工程化门禁
+
+- 状态机单测：覆盖全部合法迁移与非法迁移拒绝；状态/错误枚举变更必须更新测试；
+- 协议集成测试：`clawseed-a2a::fixture` 提供可编排 mock A2A Server，配合 `wiremock`/集成测试覆盖流式、错误、超时、版本、鉴权；
+- 安全回归：SSRF/域名白名单、Header 注入、日志脱敏（扫描无 token）、Prompt injection 固定样例、审批重放/参数篡改、超大流/产物；
+- Android 测试：单元测试 + 仪器测试覆盖存储、恢复、权限与 Keystore 签名（模拟器/真机差异在文档注明）；
+- CI：默认 `cargo test`（feature 关闭）+ `cargo test --features a2a` + `cargo clippy` + Android Gradle 测试 + 二进制体积检查；
+- 可观测性：日志/指标只含 `task_id/agent_id/request_id/state/error_category` 等非敏感字段，不记录凭证与完整远端内容。
+
+### 14.8 交付顺序与风险门禁
+
+| 里程碑 | 前置 | 出口门禁 / 风险控制 |
+|---|---|---|
+| M0 | 本文档定稿 | 接口/状态机/配置/测试清单评审通过；第 13 节问题关闭 |
+| M1 | M0 | Client + mock 测试通过；默认构建不引入依赖；`/api/tools` 注册验证 |
+| M2 | M1 | 真机恢复与安全验收通过；`a2a` 默认关闭直至安全验收 |
+| M3 | M2 | 中继不可审批；E2EE 设计评审通过；签名 Card/鉴权扩展测试通过 |
+| M4 | M1/M2 | 互操作与兼容矩阵；A2A Server 默认关闭且独立开关 |
+| M5 | 独立排期 | 各自验收，不作为 A2A 前置 |
+
+## 15. 术语与参考
 
 | 术语 | 定义 |
 |---|---|

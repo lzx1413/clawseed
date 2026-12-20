@@ -14,6 +14,8 @@ pub(crate) mod linux;
 pub(crate) mod plugins;
 #[cfg(unix)]
 pub(crate) mod unix;
+#[cfg(any(windows, test))]
+pub(crate) mod windows;
 
 /// Active plugin runtime adapter for this target.
 pub(crate) fn plugin_runtime() -> &'static dyn plugins::PluginRuntime {
@@ -66,6 +68,10 @@ pub(crate) fn command_runtime() -> Arc<CommandRuntime> {
     {
         executors.push(Arc::new(crate::shell::HostShellExecutor));
         executors.push(Arc::new(linux::LinuxCommandExecutor));
+    }
+    #[cfg(windows)]
+    {
+        executors.push(Arc::new(crate::shell::HostShellExecutor));
     }
     Arc::new(CommandRuntime::new(executors, CommandBackend::host()))
 }

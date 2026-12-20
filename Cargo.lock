@@ -481,6 +481,7 @@ version = "0.7.6"
 dependencies = [
  "anyhow",
  "clap",
+ "clawseed-acp",
  "clawseed-agent",
  "clawseed-api",
  "clawseed-config",
@@ -489,6 +490,24 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "clawseed-acp"
+version = "0.7.6"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clawseed-agent",
+ "clawseed-api",
+ "clawseed-config",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 

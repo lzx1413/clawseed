@@ -87,7 +87,18 @@ impl CommandExecutor for HostShellExecutor {
             )
             .await
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            crate::platform::windows::run_shell_command(
+                request.command,
+                request.workspace,
+                request.timeout,
+                request.max_output_bytes,
+                request.cancel_rx,
+            )
+            .await
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = request;
             anyhow::bail!("command execution is not supported on this platform")

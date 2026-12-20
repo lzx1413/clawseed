@@ -8,6 +8,7 @@ members = [
     "crates/clawseed-tools",
     "crates/clawseed-agent",
     "crates/clawseed-gateway",
+    "crates/clawseed-acp",
 ]
 resolver = "2"
 
@@ -28,6 +29,7 @@ clawseed-tools = { version = "0.7.6", path = "crates/clawseed-tools" }
 clawseed-agent = { version = "0.7.8", path = "crates/clawseed-agent" }
 clawseed-gateway = { version = "0.7.8", path = "crates/clawseed-gateway" }
 clawseed = { version = "0.7.6", path = "crates/clawseed" }
+clawseed-acp = { version = "0.7.6", path = "crates/clawseed-acp" }
 
 # Shared external dependencies
 serde = { version = "1.0", default-features = false, features = ["derive"] }
