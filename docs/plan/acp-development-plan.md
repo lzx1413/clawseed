@@ -4,7 +4,7 @@
 >
 > 版本：v0.3 · 2026-12-19（v0.1 · 2026-12-19）
 >
-> 关联文档：[ACP-0 协议契约](acp-0-contract.md)、[ACP-0 测试用例与 mock client 规格](acp-0-test-cases.md)、[个人 Agent A2A 架构](personal-agent-a2a-architecture.md)、[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Tools 模块](../zh/modules/tools.md)、[Config 模块](../zh/modules/config.md)、[ACP 规范](https://agentclientprotocol.com/)
+> 关联文档：[ACP-0 协议契约](acp-0-contract.md)、[ACP-0 测试用例与 mock client 规格](acp-0-test-cases.md)、[Windows 平台开发计划](windows-platform-development-plan.md)、[个人 Agent A2A 架构](personal-agent-a2a-architecture.md)、[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Tools 模块](../zh/modules/tools.md)、[Config 模块](../zh/modules/config.md)、[ACP 规范](https://agentclientprotocol.com/)
 
 ## 1. 背景与定位
 
