@@ -1143,19 +1143,26 @@ encrypt = true
         Ok(())
     }
 
-    /// Apply `CLAWSEED_*` environment variable overrides.
+    /// Apply `CLAWSEED_*` environment variable overrides, then dsh-Go's
+    /// injected model-channel variables when no explicit provider is set.
+    ///
+    /// Precedence: explicit `CLAWSEED_*` > dsh-Go channel env > config file.
     pub fn with_env_overrides(mut self) -> Self {
-        if let Ok(v) = std::env::var("CLAWSEED_PROVIDER") {
-            self.providers.default = Some(v);
+        let explicit_provider = std::env::var("CLAWSEED_PROVIDER").ok();
+        if let Some(v) = &explicit_provider {
+            self.providers.default = Some(v.clone());
         }
-        if let Ok(v) = std::env::var("CLAWSEED_MODEL") {
-            self.providers.default_model = Some(v);
+        let explicit_model = std::env::var("CLAWSEED_MODEL").ok();
+        if let Some(v) = &explicit_model {
+            self.providers.default_model = Some(v.clone());
         }
-        if let Ok(v) = std::env::var("CLAWSEED_API_KEY") {
-            self.providers.default_api_key = Some(v);
+        let explicit_key = std::env::var("CLAWSEED_API_KEY").ok();
+        if let Some(v) = &explicit_key {
+            self.providers.default_api_key = Some(v.clone());
         }
-        if let Ok(v) = std::env::var("CLAWSEED_PROVIDER_URL") {
-            self.providers.default_base_url = Some(v);
+        let explicit_url = std::env::var("CLAWSEED_PROVIDER_URL").ok();
+        if let Some(v) = &explicit_url {
+            self.providers.default_base_url = Some(v.clone());
         }
         if let Ok(v) = std::env::var("CLAWSEED_PROVIDER_TIMEOUT_SECS")
             && let Ok(secs) = v.parse::<u64>()
@@ -1234,7 +1241,145 @@ encrypt = true
         {
             self.media.max_total_bytes = bytes;
         }
+        self.apply_dsh_go_env_overrides(
+            &|name| std::env::var(name).ok(),
+            explicit_provider.as_deref(),
+            explicit_model.as_deref(),
+            explicit_key.as_deref(),
+            explicit_url.as_deref(),
+        );
+        self.apply_explicit_provider_overrides(
+            explicit_provider.as_deref(),
+            explicit_model.as_deref(),
+            explicit_key.as_deref(),
+            explicit_url.as_deref(),
+        );
         self
+    }
+
+    /// Apply explicit `CLAWSEED_*` provider overrides to the active profile so
+    /// they take precedence over both dsh-Go env and the config file.
+    fn apply_explicit_provider_overrides(
+        &mut self,
+        explicit_provider: Option<&str>,
+        explicit_model: Option<&str>,
+        explicit_key: Option<&str>,
+        explicit_url: Option<&str>,
+    ) {
+        if let Some(provider) = explicit_provider.map(str::trim).filter(|v| !v.is_empty()) {
+            self.providers.fallback = Some(provider.to_string());
+        }
+        let Some(fallback) = self.providers.fallback.clone() else {
+            return;
+        };
+        if explicit_model.is_none()
+            && explicit_key.is_none()
+            && explicit_url.is_none()
+            && explicit_provider.is_none()
+        {
+            return;
+        }
+        let profile = self.providers.models.entry(fallback).or_default();
+        if let Some(model) = explicit_model.map(str::trim).filter(|v| !v.is_empty()) {
+            profile.model = Some(model.to_string());
+        }
+        if let Some(key) = explicit_key.map(str::trim).filter(|v| !v.is_empty()) {
+            profile.api_key = Some(key.to_string());
+        }
+        if let Some(url) = explicit_url.map(str::trim).filter(|v| !v.is_empty()) {
+            profile.base_url = Some(url.to_string());
+        }
+    }
+
+    /// Map dsh-Go model-channel variables injected into ACP child processes to
+    /// the active provider profile. Explicit `CLAWSEED_*` values take
+    /// precedence; channel variables take precedence over the config file.
+    fn apply_dsh_go_env_overrides(
+        &mut self,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        explicit_provider: Option<&str>,
+        explicit_model: Option<&str>,
+        explicit_key: Option<&str>,
+        explicit_url: Option<&str>,
+    ) {
+        if explicit_provider.is_some() {
+            return;
+        }
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        let openai_key = get("OPENAI_API_KEY");
+        let anthropic_key = get("ANTHROPIC_API_KEY").or_else(|| get("ANTHROPIC_AUTH_TOKEN"));
+        let gemini_key = get("GEMINI_API_KEY");
+
+        // Gateway channels inject all families; prefer OpenAI-compatible first.
+        let selected = if openai_key.is_some() {
+            Some((
+                "openai",
+                explicit_model
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("OPENAI_MODEL")),
+                explicit_key.map(ToOwned::to_owned).or(openai_key),
+                explicit_url
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("OPENAI_BASE_URL")),
+            ))
+        } else if anthropic_key.is_some() {
+            Some((
+                "anthropic",
+                explicit_model
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("ANTHROPIC_MODEL")),
+                explicit_key.map(ToOwned::to_owned).or(anthropic_key),
+                explicit_url
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("ANTHROPIC_BASE_URL")),
+            ))
+        } else if gemini_key.is_some() {
+            Some((
+                "gemini",
+                explicit_model
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("GEMINI_MODEL")),
+                explicit_key.map(ToOwned::to_owned).or(gemini_key),
+                explicit_url
+                    .map(ToOwned::to_owned)
+                    .or_else(|| get("GOOGLE_GEMINI_BASE_URL")),
+            ))
+        } else {
+            None
+        };
+        let Some((provider, model, api_key, base_url)) = selected else {
+            return;
+        };
+        let (model, api_key, base_url) = {
+            let profile = self
+                .providers
+                .models
+                .entry(provider.to_string())
+                .or_default();
+            if let Some(model) = model {
+                profile.model = Some(model);
+            }
+            if let Some(api_key) = api_key {
+                profile.api_key = Some(api_key);
+            }
+            if let Some(base_url) = base_url {
+                profile.base_url = Some(base_url);
+            }
+            (
+                profile.model.clone(),
+                profile.api_key.clone(),
+                profile.base_url.clone(),
+            )
+        };
+        self.providers.fallback = Some(provider.to_string());
+        self.providers.default = Some(provider.to_string());
+        self.providers.default_model = model;
+        self.providers.default_api_key = api_key;
+        self.providers.default_base_url = base_url;
     }
 
     /// Resolve the active provider name.
@@ -1389,6 +1534,126 @@ port = 8080
         assert_eq!(config.agent.max_tool_iterations, 20);
         assert_eq!(config.gateway.port, 8080);
     }
+
+    fn dsh_env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let entries: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name: &str| entries.get(name).cloned()
+    }
+
+    #[test]
+    fn explicit_clawseed_overrides_update_active_profile() {
+        let mut config = Config::default();
+        config.providers.fallback = Some("custom:keep".into());
+        config
+            .providers
+            .models
+            .insert("custom:keep".into(), ModelProviderConfig::default());
+        config.apply_explicit_provider_overrides(
+            None,
+            Some("explicit-model"),
+            Some("explicit-key"),
+            Some("https://explicit.example/v1"),
+        );
+        let profile = &config.providers.models["custom:keep"];
+        assert_eq!(profile.model.as_deref(), Some("explicit-model"));
+        assert_eq!(profile.api_key.as_deref(), Some("explicit-key"));
+        assert_eq!(
+            profile.base_url.as_deref(),
+            Some("https://explicit.example/v1")
+        );
+
+        config.apply_explicit_provider_overrides(Some("openai"), None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("openai"));
+    }
+
+    #[test]
+    fn dsh_go_openai_env_overrides_active_profile() {
+        let mut config = Config::default();
+        config.providers.fallback = Some("custom:https://api.deepseek.com".into());
+        let lookup = dsh_env(&[
+            ("OPENAI_BASE_URL", "http://127.0.0.1:47115/v1"),
+            ("OPENAI_API_KEY", "gateway-token"),
+            ("OPENAI_MODEL", "deepseek-chat"),
+        ]);
+        config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("openai"));
+        let profile = &config.providers.models["openai"];
+        assert_eq!(profile.model.as_deref(), Some("deepseek-chat"));
+        assert_eq!(profile.api_key.as_deref(), Some("gateway-token"));
+        assert_eq!(
+            profile.base_url.as_deref(),
+            Some("http://127.0.0.1:47115/v1")
+        );
+    }
+
+    #[test]
+    fn dsh_go_anthropic_and_gemini_env_are_supported() {
+        let mut config = Config::default();
+        let lookup = dsh_env(&[
+            ("ANTHROPIC_AUTH_TOKEN", "anthropic-token"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example/anthropic"),
+            ("ANTHROPIC_MODEL", "claude-sonnet"),
+        ]);
+        config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("anthropic"));
+        let profile = &config.providers.models["anthropic"];
+        assert_eq!(profile.api_key.as_deref(), Some("anthropic-token"));
+        assert_eq!(profile.model.as_deref(), Some("claude-sonnet"));
+
+        let mut config = Config::default();
+        let lookup = dsh_env(&[
+            ("GEMINI_API_KEY", "gemini-token"),
+            ("GEMINI_MODEL", "gemini-2.5-pro"),
+            ("GOOGLE_GEMINI_BASE_URL", "https://gateway.example"),
+        ]);
+        config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("gemini"));
+        let profile = &config.providers.models["gemini"];
+        assert_eq!(profile.api_key.as_deref(), Some("gemini-token"));
+        assert_eq!(profile.model.as_deref(), Some("gemini-2.5-pro"));
+    }
+
+    #[test]
+    fn explicit_clawseed_env_beats_dsh_go_channel() {
+        let mut config = Config::default();
+        let lookup = dsh_env(&[
+            ("OPENAI_BASE_URL", "http://gateway/v1"),
+            ("OPENAI_API_KEY", "gateway-token"),
+            ("OPENAI_MODEL", "env-model"),
+        ]);
+        config.apply_dsh_go_env_overrides(
+            &lookup,
+            None,
+            Some("explicit-model"),
+            Some("explicit-key"),
+            Some("https://explicit.example/v1"),
+        );
+        let profile = &config.providers.models["openai"];
+        assert_eq!(profile.model.as_deref(), Some("explicit-model"));
+        assert_eq!(profile.api_key.as_deref(), Some("explicit-key"));
+        assert_eq!(
+            profile.base_url.as_deref(),
+            Some("https://explicit.example/v1")
+        );
+
+        let mut config = Config::default();
+        config.providers.fallback = Some("custom:keep".into());
+        config.apply_dsh_go_env_overrides(&lookup, Some("deepseek"), None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("custom:keep"));
+    }
+
+    #[test]
+    fn dsh_go_base_url_without_key_does_not_trigger_mapping() {
+        let mut config = Config::default();
+        config.providers.fallback = Some("custom:keep".into());
+        let lookup = dsh_env(&[("ANTHROPIC_BASE_URL", "https://example.invalid")]);
+        config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
+        assert_eq!(config.providers.fallback.as_deref(), Some("custom:keep"));
+    }
+
 }
 
 // ── Stub config types for gateway compatibility ──────────────────
