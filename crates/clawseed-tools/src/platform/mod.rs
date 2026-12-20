@@ -29,11 +29,6 @@ pub(crate) fn plugin_runtime() -> &'static dyn plugins::PluginRuntime {
     }
 }
 
-/// Whether the active platform provides a native host shell executor.
-pub(crate) fn host_command_available() -> bool {
-    command_runtime().has_backend("host")
-}
-
 /// Platform-specific tool adapters available for the active runtime.
 pub(crate) fn supplemental_tools() -> Vec<Box<dyn clawseed_api::tool::Tool>> {
     let runtime = command_runtime();
@@ -63,6 +58,11 @@ pub(crate) fn append_linux_guest_system_mounts(cmd: &mut tokio::process::Command
 
 /// Build the default command runtime from the adapters available on this target.
 pub(crate) fn command_runtime() -> Arc<CommandRuntime> {
+    command_runtime_with_shell(None)
+}
+
+/// Build the default runtime with an explicit Windows host shell backend.
+pub(crate) fn command_runtime_with_shell(shell_backend: Option<String>) -> Arc<CommandRuntime> {
     let mut executors: Vec<Arc<dyn CommandExecutor>> = Vec::new();
     #[cfg(unix)]
     {
@@ -73,5 +73,7 @@ pub(crate) fn command_runtime() -> Arc<CommandRuntime> {
     {
         executors.push(Arc::new(crate::shell::HostShellExecutor));
     }
-    Arc::new(CommandRuntime::new(executors, CommandBackend::host()))
+    Arc::new(
+        CommandRuntime::new(executors, CommandBackend::host()).with_shell_backend(shell_backend),
+    )
 }

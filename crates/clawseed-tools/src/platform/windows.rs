@@ -190,28 +190,26 @@ fn find_cmd() -> ResolvedShell {
     }
 }
 
-fn resolve_override() -> Option<ResolvedShell> {
-    let raw = std::env::var(SHELL_ENV).ok()?;
-    let value = raw.trim();
+fn resolve_specified(value: &str) -> Option<ResolvedShell> {
+    let value = value.trim();
     if value.is_empty() {
         return None;
     }
     match value.to_ascii_lowercase().as_str() {
         "git-bash" | "gitbash" | "bash" => find_git_bash(),
-        "pwsh" => find_pwsh().or_else(|| {
-            which::which("pwsh")
-                .or_else(|_| which::which("pwsh.exe"))
-                .ok()
-                .map(|program| ResolvedShell {
-                    program,
-                    kind: ShellKind::Pwsh,
-                    git_root: None,
-                })
-        }),
+        "pwsh" => find_pwsh(),
         "powershell" | "windows-powershell" => find_windows_powershell(),
         "cmd" | "cmd.exe" => Some(find_cmd()),
         _ => {
             let program = PathBuf::from(value);
+            let lower = value.to_ascii_lowercase();
+            if !(program.is_absolute()
+                || value.contains('/')
+                || value.contains('\\')
+                || lower.ends_with(".exe"))
+            {
+                return None;
+            }
             let kind = kind_from_program(&program);
             let git_root = if kind == ShellKind::GitBash {
                 git_root_from_git(&program)
@@ -227,9 +225,30 @@ fn resolve_override() -> Option<ResolvedShell> {
     }
 }
 
+fn resolve_override() -> Option<ResolvedShell> {
+    let raw = std::env::var(SHELL_ENV).ok()?;
+    resolve_specified(&raw)
+}
+
 pub(crate) fn resolve_shell() -> ResolvedShell {
+    resolve_shell_with_backend(None)
+}
+
+pub(crate) fn resolve_shell_with_backend(configured: Option<&str>) -> ResolvedShell {
     if let Some(shell) = resolve_override() {
         return shell;
+    }
+    if let Some(value) = configured
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+    {
+        if let Some(shell) = resolve_specified(value) {
+            return shell;
+        }
+        tracing::warn!(
+            backend = value,
+            "unknown Windows shell backend; falling back to auto"
+        );
     }
     if let Some(shell) = find_git_bash() {
         return shell;
@@ -267,11 +286,24 @@ fn prepare_command(
             }
         }
         ShellKind::Pwsh | ShellKind::PowerShell => {
+            let script = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
+            );
             cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-                .arg(command);
+                .arg(script);
         }
         ShellKind::Cmd => {
-            cmd.args(["/D", "/S", "/C"]).arg(command);
+            #[cfg(windows)]
+            {
+                cmd.arg("/D")
+                    .arg("/S")
+                    .arg("/C")
+                    .raw_arg(format!("\"{command}\""));
+            }
+            #[cfg(not(windows))]
+            {
+                cmd.args(["/D", "/S", "/C"]).arg(command);
+            }
         }
     }
     cmd.current_dir(workspace);
@@ -285,8 +317,9 @@ pub(crate) async fn run_shell_command(
     timeout: Duration,
     max_output_bytes: usize,
     cancel_rx: Option<watch::Receiver<bool>>,
+    shell_backend: Option<&str>,
 ) -> anyhow::Result<CommandOutput> {
-    let shell = resolve_shell();
+    let shell = resolve_shell_with_backend(shell_backend);
     let cmd = prepare_command(&shell, command, workspace);
     tracing::debug!(
         shell = ?shell.kind,
@@ -515,15 +548,11 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(
-            args,
-            [
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Write-Output hi"
-            ]
+            args[..4],
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
         );
+        assert!(args[4].starts_with("[Console]::OutputEncoding"));
+        assert!(args[4].ends_with("Write-Output hi"));
 
         let cmd_shell = ResolvedShell {
             program: PathBuf::from("cmd.exe"),
@@ -536,6 +565,9 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        #[cfg(windows)]
+        assert_eq!(args, ["/D", "/S", "/C", "\"echo hi\""]);
+        #[cfg(not(windows))]
         assert_eq!(args, ["/D", "/S", "/C", "echo hi"]);
     }
 
@@ -559,6 +591,7 @@ mod tests {
             Duration::from_secs(10),
             4096,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -566,6 +599,129 @@ mod tests {
         assert_eq!(result.termination, CommandTermination::Exited);
         assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
         assert_eq!(result.stdout.trim(), "hello-win");
+    }
+
+    #[cfg(windows)]
+    fn slow_command(kind: ShellKind) -> &'static str {
+        match kind {
+            ShellKind::GitBash => "sleep 5",
+            ShellKind::Pwsh | ShellKind::PowerShell => "Start-Sleep -Seconds 5",
+            ShellKind::Cmd => "ping -n 6 127.0.0.1 > nul",
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn respects_configured_cmd_backend() {
+        let workspace =
+            std::env::temp_dir().join(format!("clawseed-windows-cmd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let result = run_shell_command(
+            "echo cmd-ok",
+            &workspace,
+            Duration::from_secs(10),
+            4096,
+            None,
+            Some("cmd"),
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(result.termination, CommandTermination::Exited);
+        assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+        assert_eq!(result.stdout.trim(), "cmd-ok");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn preserves_utf8_output_from_resolved_shell() {
+        let shell = resolve_shell();
+        let command = match shell.kind {
+            ShellKind::GitBash => "printf '你好'",
+            ShellKind::Pwsh | ShellKind::PowerShell => "Write-Output '你好'",
+            ShellKind::Cmd => return,
+        };
+        let workspace =
+            std::env::temp_dir().join(format!("clawseed-windows-utf8-test-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let result = run_shell_command(
+            command,
+            &workspace,
+            Duration::from_secs(10),
+            4096,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(result.termination, CommandTermination::Exited);
+        assert!(
+            result.stdout.contains("你好"),
+            "stdout: {:?}",
+            result.stdout
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn times_out_slow_command() {
+        let shell = resolve_shell();
+        let workspace = std::env::temp_dir().join(format!(
+            "clawseed-windows-timeout-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let started = std::time::Instant::now();
+        let result = run_shell_command(
+            slow_command(shell.kind),
+            &workspace,
+            Duration::from_millis(200),
+            4096,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(result.termination, CommandTermination::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancel_terminates_slow_command() {
+        let shell = resolve_shell();
+        let workspace = std::env::temp_dir().join(format!(
+            "clawseed-windows-cancel-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn({
+            let workspace = workspace.clone();
+            let command = slow_command(shell.kind).to_string();
+            async move {
+                run_shell_command(
+                    &command,
+                    &workspace,
+                    Duration::from_secs(10),
+                    4096,
+                    Some(rx),
+                    None,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = tx.send(true);
+        let result = tokio::time::timeout(Duration::from_secs(4), handle)
+            .await
+            .expect("cancel should settle")
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(result.termination, CommandTermination::Cancelled);
     }
 
     #[tokio::test]

@@ -110,16 +110,27 @@ pub struct BackgroundJobManager {
 
 impl BackgroundJobManager {
     pub fn new(event_sink: Option<BackgroundEventSink>) -> Arc<Self> {
-        Self::with_limits(BackgroundLimits::default(), event_sink)
+        Self::new_with_runtime(event_sink, CommandRuntime::standard())
     }
 
-    fn with_limits(limits: BackgroundLimits, event_sink: Option<BackgroundEventSink>) -> Arc<Self> {
+    pub fn new_with_runtime(
+        event_sink: Option<BackgroundEventSink>,
+        runtime: Arc<CommandRuntime>,
+    ) -> Arc<Self> {
+        Self::with_limits(BackgroundLimits::default(), event_sink, runtime)
+    }
+
+    fn with_limits(
+        limits: BackgroundLimits,
+        event_sink: Option<BackgroundEventSink>,
+        runtime: Arc<CommandRuntime>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             jobs: Mutex::new(HashMap::new()),
             permits: Arc::new(Semaphore::new(limits.max_running)),
             limits,
             event_sink,
-            runtime: CommandRuntime::standard(),
+            runtime,
             store: None,
             storage_error: false,
         })
@@ -131,7 +142,15 @@ impl BackgroundJobManager {
 
     /// Keep bounded results across gateway restarts. Never replay commands.
     pub fn persistent(directory: PathBuf, event_sink: Option<BackgroundEventSink>) -> Arc<Self> {
-        let mut manager = Self::with_limits(BackgroundLimits::default(), event_sink);
+        Self::persistent_with_runtime(directory, event_sink, CommandRuntime::standard())
+    }
+
+    pub fn persistent_with_runtime(
+        directory: PathBuf,
+        event_sink: Option<BackgroundEventSink>,
+        runtime: Arc<CommandRuntime>,
+    ) -> Arc<Self> {
+        let mut manager = Self::with_limits(BackgroundLimits::default(), event_sink, runtime);
         let inner = Arc::get_mut(&mut manager).expect("new manager is exclusively owned");
         match JobStore::open(directory) {
             Ok(store) => {
@@ -816,6 +835,7 @@ mod tests {
                 max_output_bytes,
             },
             None,
+            CommandRuntime::standard(),
         )
     }
 
@@ -847,6 +867,7 @@ mod tests {
                 max_output_bytes: 1024,
             },
             Some(sink),
+            CommandRuntime::standard(),
         );
         let started = manager
             .start("true".into(), workspace.path().into())

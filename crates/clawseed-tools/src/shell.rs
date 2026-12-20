@@ -95,6 +95,7 @@ impl CommandExecutor for HostShellExecutor {
                 request.timeout,
                 request.max_output_bytes,
                 request.cancel_rx,
+                request.shell_backend,
             )
             .await
         }

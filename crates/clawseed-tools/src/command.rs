@@ -87,6 +87,8 @@ pub struct CommandRequest<'a> {
     pub cancel_rx: Option<watch::Receiver<bool>>,
     pub runtime_dir: Option<PathBuf>,
     pub mounts: &'a [BindMount],
+    /// Configured host shell backend (`[shell].backend`) for Windows adapters.
+    pub shell_backend: Option<&'a str>,
 }
 
 /// Concrete execution backend adapter (host shell, container runtime, etc.).
@@ -110,6 +112,7 @@ pub trait CommandExecutor: Send + Sync {
 pub struct CommandRuntime {
     executors: Vec<Arc<dyn CommandExecutor>>,
     default_backend: CommandBackend,
+    shell_backend: Option<String>,
 }
 
 impl CommandRuntime {
@@ -117,12 +120,28 @@ impl CommandRuntime {
         Self {
             executors,
             default_backend,
+            shell_backend: None,
         }
+    }
+
+    /// Attach the configured host shell backend (used by the Windows adapter).
+    pub fn with_shell_backend(mut self, shell_backend: Option<String>) -> Self {
+        self.shell_backend = shell_backend;
+        self
+    }
+
+    pub fn shell_backend(&self) -> Option<&str> {
+        self.shell_backend.as_deref()
     }
 
     /// Default runtime assembled by the active platform adapter.
     pub fn standard() -> Arc<Self> {
         crate::platform::command_runtime()
+    }
+
+    /// Default runtime with an explicit host shell backend configuration.
+    pub fn standard_with_shell(shell_backend: Option<String>) -> Arc<Self> {
+        crate::platform::command_runtime_with_shell(shell_backend)
     }
 
     pub fn default_backend(&self) -> &CommandBackend {
@@ -347,6 +366,7 @@ pub(crate) async fn run_workspace_command(
                 cancel_rx,
                 runtime_dir,
                 mounts,
+                shell_backend: runtime.shell_backend(),
             },
         )
         .await

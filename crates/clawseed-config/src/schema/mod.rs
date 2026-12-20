@@ -6,6 +6,7 @@ mod filesystem;
 mod gateway;
 mod media;
 mod providers;
+mod shell;
 mod storage;
 
 pub use acp::*;
@@ -14,6 +15,7 @@ pub use filesystem::*;
 pub use gateway::*;
 pub use media::*;
 pub use providers::*;
+pub use shell::*;
 pub use storage::*;
 
 use std::path::PathBuf;
@@ -170,6 +172,9 @@ pub struct Config {
 
     #[serde(default)]
     pub acp: AcpConfig,
+
+    #[serde(default)]
+    pub shell: ShellConfig,
 
     #[serde(default)]
     pub storage: StorageConfig,
@@ -963,6 +968,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             gateway: GatewayConfig::default(),
             acp: AcpConfig::default(),
+            shell: ShellConfig::default(),
             storage: StorageConfig::default(),
             reliability: ReliabilityConfig::default(),
             secrets: SecretsConfig::default(),

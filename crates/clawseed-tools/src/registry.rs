@@ -183,12 +183,22 @@ pub fn all_tools_with_runtime(
     background_event_sink: Option<BackgroundEventSink>,
     ask_user_handler: Option<Arc<dyn AskUserHandler>>,
 ) -> Vec<Box<dyn Tool>> {
+    let configured_shell = {
+        let backend = config.shell.backend.trim();
+        if backend.is_empty() || backend.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(backend.to_string())
+        }
+    };
+    let command_runtime = crate::command::CommandRuntime::standard_with_shell(configured_shell);
     let background_manager = if config.config_path.as_os_str().is_empty() {
-        BackgroundJobManager::new(background_event_sink)
+        BackgroundJobManager::new_with_runtime(background_event_sink, command_runtime.clone())
     } else {
-        BackgroundJobManager::persistent(
+        BackgroundJobManager::persistent_with_runtime(
             config.config_path.with_extension("background-jobs"),
             background_event_sink,
+            command_runtime.clone(),
         )
     };
     let mut tools: Vec<Box<dyn Tool>> = vec![
@@ -205,7 +215,7 @@ pub fn all_tools_with_runtime(
         Box::new(GlobSearchTool::new()),
         Box::new(JavaScriptTool::new()),
     ];
-    if crate::platform::host_command_available() {
+    if command_runtime.has_backend("host") {
         tools.push(Box::new(BackgroundRunTool::new(background_manager.clone())));
     }
     if ContentSearchTool::is_available() {
@@ -257,8 +267,8 @@ pub fn all_tools_with_runtime(
     tools.push(Box::new(MediaReadTool::new()));
     tools.push(Box::new(PdfReadTool::new()));
     tools.push(Box::new(ReadImageTool::new()));
-    if crate::platform::host_command_available() {
-        tools.push(Box::new(ShellTool::new()));
+    if command_runtime.has_backend("host") {
+        tools.push(Box::new(ShellTool::with_runtime(command_runtime.clone())));
     }
     tools.extend(crate::platform::supplemental_tools());
     tools.push(Box::new(PluginCreateTool::new()));
