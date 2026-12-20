@@ -33,7 +33,7 @@ pub(crate) fn try_lock_exclusive(file: &File) -> io::Result<()> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        file.try_lock().map_err(io::Error::other)
+        file.try_lock().map_err(io::Error::from)
     }
 }
 

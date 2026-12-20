@@ -152,6 +152,7 @@ impl BackgroundJobManager {
     ) -> Arc<Self> {
         let mut manager = Self::with_limits(BackgroundLimits::default(), event_sink, runtime);
         let inner = Arc::get_mut(&mut manager).expect("new manager is exclusively owned");
+        let inner_store_dir_hint = directory.display().to_string();
         match JobStore::open(directory) {
             Ok(store) => {
                 for mut snapshot in store.load() {
@@ -174,6 +175,14 @@ impl BackgroundJobManager {
                 }
                 inner.store = Some(store);
                 inner.prune(&mut inner.jobs());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                tracing::warn!(
+                    %error,
+                    directory = %inner_store_dir_hint,
+                    "Background job store is owned by another process; using in-memory storage for this process"
+                );
+                inner.storage_error = false;
             }
             Err(error) => {
                 tracing::error!(%error, "Background job storage unavailable; new jobs are disabled");
@@ -712,13 +721,12 @@ mod tests {
         assert_eq!(manager.summary()["active_count"], 0);
         assert!(!manager.summary().to_string().contains("saved output"));
         let second = BackgroundJobManager::persistent(directory.path().into(), None);
-        assert!(second.storage_error);
-        assert_eq!(
-            second
-                .start("touch must-not-run".into(), directory.path().into())
-                .unwrap_err(),
-            "background_storage_unavailable"
+        assert!(
+            !second.storage_error,
+            "lock contention falls back to in-memory storage"
         );
+        assert!(second.status(&finished.job_id).is_none());
+        assert_eq!(second.summary()["storage_available"], true);
         drop(manager);
         let reopened = BackgroundJobManager::persistent(directory.path().into(), None);
         assert!(!reopened.storage_error);
@@ -730,6 +738,25 @@ mod tests {
                 .as_deref(),
             Some("interrupted_by_restart")
         );
+    }
+
+    #[tokio::test]
+    async fn lock_contention_still_allows_background_jobs_in_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let owner = BackgroundJobManager::persistent(directory.path().into(), None);
+        assert!(!owner.storage_error);
+        let fallback = BackgroundJobManager::persistent(directory.path().into(), None);
+        assert!(!fallback.storage_error);
+        let started = fallback
+            .start("printf fallback".into(), workspace.path().into())
+            .unwrap();
+        let completed = wait_terminal(&fallback, &started.job_id).await;
+        assert_eq!(completed.status, BackgroundJobStatus::Succeeded);
+        assert_eq!(completed.stdout, "fallback");
+        drop(fallback);
+        let reopened = BackgroundJobManager::persistent(directory.path().into(), None);
+        assert!(!reopened.storage_error);
     }
 
     #[test]
