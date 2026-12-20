@@ -123,11 +123,35 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
 
+  # ── Stage 3: Windows ACP build & shell tests ─────────────────────
+  windows:
+    name: Windows build & tests
+    needs: [lint]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test config and ACP
+        run: |
+          cargo test --locked -p clawseed-config --lib
+          cargo test --locked -p clawseed-acp
+      - name: Test Windows shell executor
+        run: cargo test --locked -p clawseed-tools --lib platform::windows
+      - name: Build ACP binary
+        run: cargo build --release --locked --no-default-features --features acp
+
   # ── Required gate ────────────────────────────────────────────────
   gate:
     name: CI Required Gate
     if: always()
-    needs: [lint, build, check, test]
+    needs: [lint, build, check, test, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Check results
