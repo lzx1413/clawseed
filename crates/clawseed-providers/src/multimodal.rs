@@ -59,6 +59,7 @@ pub enum MultimodalError {
 /// illustrative markdown in a conversation does not trigger loader errors.
 fn is_loadable_image_reference(candidate: &str) -> bool {
     candidate.starts_with('/')
+        || Path::new(candidate).is_absolute()
         || candidate.starts_with("http://")
         || candidate.starts_with("https://")
         || candidate.starts_with("data:")
