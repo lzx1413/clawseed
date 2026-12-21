@@ -1,5 +1,6 @@
 //! Configuration schema — the main `Config` struct and sub-configs.
 
+mod a2a;
 mod acp;
 mod agent;
 mod filesystem;
@@ -9,6 +10,7 @@ mod providers;
 mod shell;
 mod storage;
 
+pub use a2a::*;
 pub use acp::*;
 pub use agent::*;
 pub use filesystem::*;
@@ -172,6 +174,9 @@ pub struct Config {
 
     #[serde(default)]
     pub acp: AcpConfig,
+
+    #[serde(default)]
+    pub a2a: A2aConfig,
 
     #[serde(default)]
     pub shell: ShellConfig,
@@ -968,6 +973,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             gateway: GatewayConfig::default(),
             acp: AcpConfig::default(),
+            a2a: A2aConfig::default(),
             shell: ShellConfig::default(),
             storage: StorageConfig::default(),
             reliability: ReliabilityConfig::default(),
@@ -1659,7 +1665,6 @@ port = 8080
         config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
         assert_eq!(config.providers.fallback.as_deref(), Some("custom:keep"));
     }
-
 }
 
 // ── Stub config types for gateway compatibility ──────────────────

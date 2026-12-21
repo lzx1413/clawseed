@@ -21,7 +21,7 @@ if (-not $SkipTests) {
     cargo test --locked -p clawseed-tools --lib platform::windows
 }
 
-cargo build --release --locked --no-default-features --features acp
+cargo build --release --locked --no-default-features --features acp,a2a
 
 $exe = Join-Path $repoRoot "target\release\clawseed.exe"
 if (-not (Test-Path $exe)) {

@@ -19,6 +19,7 @@ clawseed-agent = { workspace = true }
 clawseed-memory = { workspace = true }
 clawseed-providers = { workspace = true }
 clawseed-tools = { workspace = true }
+clawseed-a2a = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
@@ -57,6 +58,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = []
+a2a = ["dep:clawseed-a2a", "clawseed-agent/a2a", "clawseed-tools/a2a"]
 android = ["clawseed-agent/android", "clawseed-tools/android", "clawseed-memory/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-memory/local-embedding"]
 channel-nostr = []

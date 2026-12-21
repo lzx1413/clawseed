@@ -28,5 +28,6 @@ clawseed-acp = { workspace = true, optional = true }
 [features]
 default = ["local-embedding"]
 acp = ["dep:clawseed-acp"]
+a2a = ["clawseed-agent/a2a", "clawseed-gateway/a2a"]
 android = ["clawseed-agent/android", "clawseed-gateway/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-gateway/local-embedding"]

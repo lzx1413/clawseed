@@ -44,6 +44,7 @@ futures-util = { workspace = true }
 rquickjs = { workspace = true }
 
 pdf-extract = { workspace = true, optional = true }
+clawseed-a2a = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -55,4 +56,5 @@ rquickjs-sys = { workspace = true, features = ["bindgen"] }
 
 [features]
 rag-pdf = ["pdf-extract"]
+a2a = ["dep:clawseed-a2a"]
 android = ["clawseed-config/android", "clawseed-memory/android"]

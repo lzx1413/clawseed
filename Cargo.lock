@@ -494,6 +494,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "clawseed-a2a"
+version = "0.7.6"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "clawseed-api",
+ "clawseed-config",
+ "futures-util",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "clawseed-acp"
 version = "0.7.6"
 dependencies = [
@@ -592,6 +614,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "clawseed-a2a",
  "clawseed-agent",
  "clawseed-api",
  "clawseed-config",
@@ -703,6 +726,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "clawseed-a2a",
  "clawseed-api",
  "clawseed-config",
  "clawseed-memory",

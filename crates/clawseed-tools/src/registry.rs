@@ -318,6 +318,11 @@ pub fn all_tools_with_runtime(
         tools.push(Box::new(search_tool));
     }
 
+    #[cfg(feature = "a2a")]
+    if config.a2a.enabled {
+        tools.extend(clawseed_a2a::tools::a2a_tools(&config.a2a));
+    }
+
     tools
 }
 
@@ -348,6 +353,35 @@ mod tests {
             resolve_deepseek_search_key(&config).as_deref(),
             Some("llm-key")
         );
+    }
+
+    #[cfg(feature = "a2a")]
+    #[test]
+    fn a2a_tools_register_only_when_configured() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let memory = Arc::new(clawseed_memory::none::NoneMemory::new())
+            as Arc<dyn clawseed_api::memory_traits::Memory>;
+        let mut config = Config::default();
+        config.a2a.enabled = true;
+        config
+            .a2a
+            .agents
+            .push(clawseed_config::schema::A2aAgentConfig {
+                id: "desktop".into(),
+                name: "Desktop".into(),
+                agent_card_url: "https://desktop.example/.well-known/agent-card.json".into(),
+                ..Default::default()
+            });
+
+        let tools = all_tools(dir.path().to_path_buf(), &config, memory.clone());
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert!(names.contains(&"a2a_call"));
+        assert!(names.contains(&"a2a_task_status"));
+        assert!(names.contains(&"a2a_task_cancel"));
+
+        config.a2a.enabled = false;
+        let tools = all_tools(dir.path().to_path_buf(), &config, memory);
+        assert!(!tools.iter().any(|tool| tool.name().starts_with("a2a_")));
     }
 
     #[test]

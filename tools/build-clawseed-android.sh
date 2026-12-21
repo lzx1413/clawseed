@@ -16,7 +16,7 @@ ACTION="${2:-build}"
 NDK_ROOT="${ANDROID_NDK_ROOT:-${ANDROID_HOME:-/home/zuoxin/Android/Sdk}/ndk/29.0.14206865}"
 NDK_BIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 NDK_LIB="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/lib"
-FEATURES="android,local-embedding"
+FEATURES="${CLAWSEED_ANDROID_FEATURES:-android,local-embedding,a2a}"
 ORT_AAR_URL="https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.24.2/onnxruntime-android-1.24.2.aar"
 
 case "${ARCH}" in

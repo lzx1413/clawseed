@@ -45,6 +45,7 @@ sha2 = { workspace = true }
 [features]
 default = ["cron-engine"]
 cron-engine = ["dep:cron", "dep:chrono-tz"]
+a2a = ["clawseed-tools/a2a"]
 android = ["clawseed-tools/android", "clawseed-config/android", "clawseed-memory/android"]
 local-embedding = ["clawseed-memory/local-embedding"]
 

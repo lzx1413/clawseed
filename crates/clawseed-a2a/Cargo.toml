@@ -1,0 +1,29 @@
+[package]
+name = "clawseed-a2a"
+version = "0.7.6"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A2A (Agent2Agent) v1 client and tool adapter for ClawSeed"
+publish = false
+
+[dependencies]
+clawseed-api = { workspace = true }
+clawseed-config = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
+bytes = "1"
+tracing = { workspace = true }
+uuid = { workspace = true }
+parking_lot = { workspace = true }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+tempfile = { workspace = true }

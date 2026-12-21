@@ -37,6 +37,25 @@ enum Cli {
         #[arg(long)]
         debug: bool,
     },
+    /// Serve Agent2Agent (A2A) protocol over HTTP
+    #[cfg(feature = "a2a")]
+    A2aServe {
+        /// Path to the configuration file
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+        /// Bind host (default: 127.0.0.1)
+        #[arg(long)]
+        host: Option<String>,
+        /// Bind port (default: 18080)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Public A2A interface URL advertised in the Agent Card
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Environment variable holding an optional bearer token for /a2a
+        #[arg(long)]
+        token_env: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -77,6 +96,33 @@ async fn main() -> anyhow::Result<()> {
             clawseed_acp::run_stdio(config, clawseed_acp::AcpOptions { debug })
                 .await
                 .context("ACP startup failed")?;
+        }
+        #[cfg(feature = "a2a")]
+        Cli::A2aServe {
+            config,
+            host,
+            port,
+            public_url,
+            token_env,
+        } => {
+            let config = match config {
+                Some(path) => clawseed_config::load_config_from(&path)
+                    .with_context(|| format!("failed to load configuration {}", path.display()))?,
+                None => {
+                    clawseed_config::load_config().context("failed to load A2A configuration")?
+                }
+            };
+            clawseed_gateway::a2a_server::run_server(
+                config,
+                clawseed_gateway::a2a_server::A2aServerOptions {
+                    host: host.unwrap_or_else(|| "127.0.0.1".into()),
+                    port: port.unwrap_or(18080),
+                    public_url,
+                    token_env,
+                },
+            )
+            .await
+            .context("A2A server failed")?;
         }
     }
     Ok(())
