@@ -1,0 +1,24 @@
+{
+  "id": "zh-topic",
+  "extractor": {
+    "kind": "self-pilot"
+  },
+  "facts": [
+    {
+      "key": "zh-topic:0",
+      "fact": "用户提到了咖啡和地铁。",
+      "importance": 0.7,
+      "keywords": [
+        "咖啡",
+        "地铁"
+      ],
+      "event_date": null,
+      "source_sessions": [
+        "0"
+      ],
+      "source_turns": [
+        "0/0"
+      ]
+    }
+  ]
+}

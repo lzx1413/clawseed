@@ -2,7 +2,7 @@
 
 ## 概述
 
-`clawseed-memory` 提供 SQLite 支持的记忆存储，具备混合搜索（BM25 关键词 + 向量嵌入）、Reciprocal Rank Fusion (RRF) 排序、多信号冲突检测、延迟嵌入、LLM 驱动的记忆策展人、文本分块和生命周期管理（整合、卫生、快照）。
+`clawseed-memory` 提供 SQLite 支持的记忆存储，具备混合搜索（BM25 关键词 + 向量嵌入）、实体匹配、时间感知排序、Reciprocal Rank Fusion (RRF) 排序、多信号冲突检测、延迟嵌入、LLM 驱动的记忆策展人、文本分块和生命周期管理（整合、卫生、快照）。
 
 ## Namespace 作用域与当前边界
 
@@ -12,7 +12,7 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 `memory.namespace` 选择全局 Agent 的记忆 namespace；`agents.<name>.memory_namespace` 为该 Persona 覆盖此值。两者都不是 session ID。
 
-`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。摘要模型给每条事实标 high / medium / low 并提供 keywords：重要性达到 `memory.auto_save_min_importance`（默认 0.7，即只有 high）的事实经冲突检测后存为 Core，其余存为 Daily。Daily 不会自动注入提示词——自动召回只取 Core——因此 medium 事实只能通过显式 `memory_recall` 取回，并在 `conversation_retention_days`（默认 30 天）到期后由 hygiene 删除。只有当这些事实值得保留该窗口时，才调低 `auto_save_min_importance`。仍返回旧版纯字符串格式的模型按 medium 处理。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
+`memory.auto_save` 控制回复后静默 3 分钟的项目事实总结，与画像学习共用后台请求。摘要器同时从 user 与 assistant 消息抽取，结合观察/当前日期把相对时间解析为绝对 `event_date`，采用粗粒度合并：优先每个对话/话题输出 1 条 consolidated fact（单条最长 `memory.auto_save_fact_max_chars`，默认 260 字符），合并具体活动、数量、日期和 assistant 明确推荐；每次最多写入 `memory.auto_save_max_items`（默认 8）条；每条事实标 high / medium / low 并提供 keywords：重要性达到 `memory.auto_save_min_importance`（默认 0.7，即只有 high）的事实经冲突检测后存为 Core，其余存为 Daily。Daily 不会自动注入提示词——自动召回只取 Core——因此 medium 事实只能通过显式 `memory_recall` 取回，并在 `conversation_retention_days`（默认 30 天）到期后由 hygiene 删除。只有当这些事实值得保留该窗口时，才调低 `auto_save_min_importance`。仍返回旧版纯字符串格式的模型按 medium 处理。原始用户消息仅保存在会话历史中，不复制到 `brain.db`。长期用户属性和回答偏好属于用户画像，项目事件、决策与执行结果属于记忆。Knowledge Graph 的当前入口是独立的手动捕获 API，自动对话抽取暂未启用。
 
 `memory.provider` 与 `memory.model` 用于后台画像推断。两者留空时跟随当前对话，指定服务商后可使用该服务商的默认模型或手动选择模型。项目记忆整合使用现有规则。Android 的“记忆管理”通过现有 Gateway 配置更新和重启流程保存设置。
 
@@ -115,7 +115,7 @@ pub trait Memory: Send + Sync {
 
 | 表 | 字段 | 说明 |
 |----|------|------|
-| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords（JSON 数组） | 记忆存储（嵌入内联存储） |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords（JSON 数组）, event_date | 记忆存储（嵌入内联存储） |
 | `memories_fts` | key, content, keywords（FTS5 虚拟表，基于 `memories`） | 全文搜索索引 |
 | `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU 淘汰嵌入缓存 |
 
@@ -135,7 +135,7 @@ pub trait Memory: Send + Sync {
 
 **查询词提取**（`relevance.rs`）：先按非字母数字切分，中文连续段用 jieba 精确模式分词，再过滤：少于 2 个字符的词、英文虚词，以及中文助词、代词、轻动词和口语填充词都会被丢弃，最后去重。向量路径仍然对整条 query 计算 embedding。
 
-**相关性与排序**：`MemoryEntry.score` 和 `min_relevance_score` 使用 0–1 范围的查询相关性，与 BM25、RRF、加权融合的排序分数分离。关键词相关性按 key、content 和模型提供的 keywords 覆盖的查询词比例计算；拉丁词要求完整词匹配，中文词允许子串匹配。混合搜索取关键词覆盖率与向量余弦相似度中的较大值。这些是启发式相关性指标，并非概率。先过滤相关性，再截取最终结果数。
+**相关性与排序**：`MemoryEntry.score` 和 `min_relevance_score` 使用 0–1 范围的查询相关性，与 BM25、RRF、加权融合的排序分数分离。关键词相关性按 key、content 和模型提供的 keywords 覆盖的查询词比例计算；拉丁词要求完整词匹配，中文词允许子串匹配。混合搜索取关键词覆盖率、向量余弦相似度和实体匹配信号（`entities.rs`：拉丁大写专名/缩写、jieba 标注的中文专名以及显式中文姓名介绍）中的较大值。融合后先归一化，再叠加有上限的排序权重：实体匹配（`entity_boost_weight`）、查询时间表达与日期匹配（`temporal_boost_weight`，由 `temporal.rs` 对照 `event_date` 或正文/时间戳日期）、时效（`recency_boost_weight`）。默认权重 0.15 / 0.15 / 0.05，设为 0 即关闭。这些是启发式相关性指标，并非概率。先过滤相关性，再截取最终结果数。
 
 **候选阶段**：拉丁词走 FTS5 索引。FTS5 的 unicode61 分词把中文整段当成一个 token，所以中文词改用 `LIKE '%词%'` 在 key、content 和 keywords 上扫描。两个阶段共用同一套词法过滤。keywords 由 `store_with_keywords()` 写入（`memory_store`、`memory_update` 工具和空闲摘要）；不带 keywords 的写入会保留该键已有的 keywords。
 
@@ -398,6 +398,11 @@ pub async fn create_memory_with_storage_and_routes(
 backend = "sqlite"
 auto_save = true
 auto_save_min_importance = 0.7            # 摘要事实进入 Core 的最低重要性（默认：0.7），低于此值存为 Daily
+auto_save_max_items = 8                   # 单次空闲摘要最多写入事实数（默认：8）
+auto_save_fact_max_chars = 260            # 单条合并事实最大字符数（默认：260，范围 120-1000）
+entity_boost_weight = 0.15                # 实体匹配排序权重，0 关闭（默认：0.15）
+temporal_boost_weight = 0.15              # 时间表达/日期匹配排序权重，0 关闭（默认：0.15）
+recency_boost_weight = 0.05               # 时效排序权重，0 关闭（默认：0.05）
 hygiene_enabled = true                    # 启用定期清理（默认：true）
 conversation_retention_days = 30          # 修剪保留天数（默认：30）
 snapshot_enabled = false                  # 导出 Core 记忆到 MEMORY_SNAPSHOT.md（默认：false）

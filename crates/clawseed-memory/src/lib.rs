@@ -9,6 +9,7 @@ pub mod consolidation;
 pub mod curator;
 pub mod decay;
 pub mod embeddings;
+pub mod entities;
 pub mod hygiene;
 pub mod importance;
 pub mod knowledge;
@@ -19,6 +20,7 @@ pub mod relevance;
 pub mod retrieval;
 pub mod snapshot;
 pub mod sqlite;
+pub mod temporal;
 pub mod traits;
 pub mod user_profile;
 pub mod vector;
@@ -184,7 +186,8 @@ pub async fn create_memory_with_storage_and_routes(
                 defer_embedding,
             ) {
                 Ok(mem) => {
-                    let mem = Arc::new(mem);
+                    let (entity, temporal, recency) = config.effective_signal_weights();
+                    let mem = Arc::new(mem.with_signal_weights(entity, temporal, recency));
                     if config.backfill_on_startup && mem.dimensions() > 0 {
                         mem.arm_lazy_backfill();
                     }

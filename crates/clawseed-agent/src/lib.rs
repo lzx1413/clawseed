@@ -17,6 +17,7 @@ pub mod hooks;
 pub mod identity;
 pub mod knowledge;
 mod knowledge_coordinator;
+pub use knowledge_coordinator::{EvalExtraction, EvalFact, extract_facts_for_eval};
 pub mod observability;
 pub mod observer;
 pub mod parser;

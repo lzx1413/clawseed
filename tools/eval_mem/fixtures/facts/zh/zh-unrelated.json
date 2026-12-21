@@ -1,0 +1,39 @@
+{
+  "id": "zh-unrelated",
+  "extractor": {
+    "kind": "self-pilot"
+  },
+  "facts": [
+    {
+      "key": "zh-unrelated:0",
+      "fact": "用户喜欢骑行。",
+      "importance": 0.6,
+      "keywords": [
+        "骑行"
+      ],
+      "event_date": null,
+      "source_sessions": [
+        "0"
+      ],
+      "source_turns": [
+        "0/0"
+      ]
+    },
+    {
+      "key": "zh-unrelated:1",
+      "fact": "用户上次出差在深圳。",
+      "importance": 0.6,
+      "keywords": [
+        "出差",
+        "深圳"
+      ],
+      "event_date": null,
+      "source_sessions": [
+        "0"
+      ],
+      "source_turns": [
+        "0/1"
+      ]
+    }
+  ]
+}

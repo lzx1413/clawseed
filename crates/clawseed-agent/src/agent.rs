@@ -168,6 +168,10 @@ pub struct Agent {
     memory_conflict_mode: clawseed_api::memory_traits::ConflictMode,
     memory_conflict_threshold: f64,
     memory_auto_save_min_importance: f64,
+    memory_auto_save_max_items: usize,
+    memory_auto_save_fact_max_chars: usize,
+    memory_reference_date: Option<String>,
+    legacy_memory_injection_order: bool,
     stable_memory_in_system_prompt: bool,
     memory_session_id: Option<String>,
     user_profile_store: Option<Arc<dyn UserProfileStore>>,
@@ -321,6 +325,10 @@ pub struct AgentBuilder {
     memory_conflict_mode: Option<clawseed_api::memory_traits::ConflictMode>,
     memory_conflict_threshold: Option<f64>,
     memory_auto_save_min_importance: Option<f64>,
+    memory_auto_save_max_items: Option<usize>,
+    memory_auto_save_fact_max_chars: Option<usize>,
+    memory_reference_date: Option<String>,
+    legacy_memory_injection_order: Option<bool>,
     stable_memory_in_system_prompt: Option<bool>,
     memory_session_id: Option<String>,
     user_profile_store: Option<Arc<dyn UserProfileStore>>,
@@ -369,6 +377,10 @@ impl AgentBuilder {
             memory_conflict_mode: None,
             memory_conflict_threshold: None,
             memory_auto_save_min_importance: None,
+            memory_auto_save_max_items: None,
+            memory_auto_save_fact_max_chars: None,
+            memory_reference_date: None,
+            legacy_memory_injection_order: None,
             stable_memory_in_system_prompt: None,
             memory_session_id: None,
             user_profile_store: None,
@@ -496,6 +508,32 @@ impl AgentBuilder {
 
     pub fn memory_auto_save_min_importance(mut self, importance: f64) -> Self {
         self.memory_auto_save_min_importance = Some(importance);
+        self
+    }
+
+    /// Maximum facts accepted from one idle summarizer run.
+    pub fn memory_auto_save_max_items(mut self, max_items: usize) -> Self {
+        self.memory_auto_save_max_items = Some(max_items);
+        self
+    }
+
+    /// Maximum length of one consolidated auto-saved fact.
+    pub fn memory_auto_save_fact_max_chars(mut self, chars: usize) -> Self {
+        self.memory_auto_save_fact_max_chars = Some(chars);
+        self
+    }
+
+    /// Optional reference date (`YYYY-MM-DD`) for relative-time recall. Used by
+    /// evaluation harnesses replaying historical conversations; production
+    /// leaves this unset and uses the current date.
+    pub fn memory_reference_date(mut self, reference_date: Option<String>) -> Self {
+        self.memory_reference_date = reference_date;
+        self
+    }
+
+    /// A/B only: restore the old timestamp/key tie-break for injected memory.
+    pub fn legacy_memory_injection_order(mut self, legacy: bool) -> Self {
+        self.legacy_memory_injection_order = Some(legacy);
         self
     }
 
@@ -641,6 +679,13 @@ impl AgentBuilder {
             memory_conflict_mode: self.memory_conflict_mode.unwrap_or_default(),
             memory_conflict_threshold: self.memory_conflict_threshold.unwrap_or(0.82),
             memory_auto_save_min_importance: self.memory_auto_save_min_importance.unwrap_or(0.7),
+            memory_auto_save_max_items: self.memory_auto_save_max_items.unwrap_or(8).max(1),
+            memory_auto_save_fact_max_chars: self
+                .memory_auto_save_fact_max_chars
+                .unwrap_or(260)
+                .clamp(120, 1000),
+            memory_reference_date: self.memory_reference_date,
+            legacy_memory_injection_order: self.legacy_memory_injection_order.unwrap_or(false),
             stable_memory_in_system_prompt: self.stable_memory_in_system_prompt.unwrap_or(true),
             memory_session_id: self.memory_session_id,
             user_profile_store: self.user_profile_store,
@@ -1113,6 +1158,8 @@ impl Agent {
             .memory_conflict_mode(config.memory.effective_conflict_mode())
             .memory_conflict_threshold(config.memory.conflict_threshold)
             .memory_auto_save_min_importance(config.memory.auto_save_min_importance)
+            .memory_auto_save_max_items(config.memory.effective_auto_save_max_items())
+            .memory_auto_save_fact_max_chars(config.memory.effective_auto_save_fact_max_chars())
             .stable_memory_in_system_prompt(
                 config.memory.effective_stable_memory_in_system_prompt(),
             )

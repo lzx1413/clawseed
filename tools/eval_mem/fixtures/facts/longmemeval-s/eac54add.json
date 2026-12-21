@@ -1,0 +1,277 @@
+{
+  "id": "eac54add",
+  "extractor": {
+    "kind": "self-pilot",
+    "note": "Model-authored facts for selected sessions 34,35,36,38,39,42 (2023-03-01)"
+  },
+  "facts": [
+    {
+      "key": "eac54add:0000",
+      "fact": "User is organizing beach trip photos and plans to group them by activities such as Beach, Games, and BBQ.",
+      "importance": 0.6,
+      "keywords": [
+        "beach",
+        "photos",
+        "airbnb"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "34"
+      ],
+      "source_turns": [
+        "34/0",
+        "34/2"
+      ]
+    },
+    {
+      "key": "eac54add:0001",
+      "fact": "User stayed at a cozy Airbnb during a weekend getaway and wants to share its interior and exterior photos.",
+      "importance": 0.6,
+      "keywords": [
+        "airbnb",
+        "beach",
+        "photos",
+        "weekend"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "34"
+      ],
+      "source_turns": [
+        "34/0",
+        "34/4",
+        "34/6"
+      ]
+    },
+    {
+      "key": "eac54add:0002",
+      "fact": "User signed a contract with their first freelance client today, a significant business milestone.",
+      "importance": 0.9,
+      "keywords": [
+        "contract",
+        "freelance",
+        "client",
+        "business",
+        "milestone"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "35"
+      ],
+      "source_turns": [
+        "35/0"
+      ]
+    },
+    {
+      "key": "eac54add:0003",
+      "fact": "User uses QuickBooks for accounting and will use its Estimates feature as a contract document.",
+      "importance": 0.6,
+      "keywords": [
+        "quickbooks",
+        "accounting",
+        "contract",
+        "invoice"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "35"
+      ],
+      "source_turns": [
+        "35/2",
+        "35/4"
+      ]
+    },
+    {
+      "key": "eac54add:0004",
+      "fact": "User attended a marketing workshop and decided to create a branding-project checklist lead magnet delivered through Mailchimp.",
+      "importance": 0.6,
+      "keywords": [
+        "marketing",
+        "lead magnet",
+        "mailchimp",
+        "branding"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "35"
+      ],
+      "source_turns": [
+        "35/4",
+        "35/6",
+        "35/8"
+      ]
+    },
+    {
+      "key": "eac54add:0005",
+      "fact": "User bought Adidas sneakers for about $80 and a Coach handbag for $120 after a 20% birthday discount.",
+      "importance": 0.6,
+      "keywords": [
+        "adidas",
+        "coach",
+        "shopping",
+        "expenses"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "36"
+      ],
+      "source_turns": [
+        "36/0",
+        "36/2"
+      ]
+    },
+    {
+      "key": "eac54add:0006",
+      "fact": "User bought a laptop from Best Buy for about $1,200 and has 5-6 online subscriptions including dog food, a book club, and a beauty box.",
+      "importance": 0.6,
+      "keywords": [
+        "laptop",
+        "best buy",
+        "subscriptions",
+        "budget"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "36"
+      ],
+      "source_turns": [
+        "36/6",
+        "36/8"
+      ]
+    },
+    {
+      "key": "eac54add:0007",
+      "fact": "User's supervisor is Rachel and the user is still getting used to a new role.",
+      "importance": 0.7,
+      "keywords": [
+        "rachel",
+        "supervisor",
+        "new role",
+        "work"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "38"
+      ],
+      "source_turns": [
+        "38/0"
+      ]
+    },
+    {
+      "key": "eac54add:0008",
+      "fact": "User is wrapping up the Johnson account, onboarding a new team, and mentoring Alex.",
+      "importance": 0.7,
+      "keywords": [
+        "johnson account",
+        "onboarding",
+        "mentoring",
+        "alex"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "38"
+      ],
+      "source_turns": [
+        "38/2",
+        "38/6",
+        "38/8"
+      ]
+    },
+    {
+      "key": "eac54add:0009",
+      "fact": "User spent an hour reading New York Times articles about European political developments and EU COVID-19 vaccine supply chains.",
+      "importance": 0.5,
+      "keywords": [
+        "europe",
+        "politics",
+        "vaccine",
+        "new york times"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "39"
+      ],
+      "source_turns": [
+        "39/0",
+        "39/2"
+      ]
+    },
+    {
+      "key": "eac54add:0010",
+      "fact": "User is buying a home with a $325,000 loan and estimated a monthly mortgage payment near $1,542 at 4% over 30 years.",
+      "importance": 0.6,
+      "keywords": [
+        "mortgage",
+        "home",
+        "loan",
+        "325000"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "42"
+      ],
+      "source_turns": [
+        "42/0"
+      ]
+    },
+    {
+      "key": "eac54add:0011",
+      "fact": "User is arranging homeowner's and auto insurance with State Farm and considering bundling the policies.",
+      "importance": 0.6,
+      "keywords": [
+        "state farm",
+        "insurance",
+        "home",
+        "auto"
+      ],
+      "event_date": "2023-03-01",
+      "source_sessions": [
+        "42"
+      ],
+      "source_turns": [
+        "42/6",
+        "42/8",
+        "42/10"
+      ]
+    },
+    {
+      "key": "eac54add:0012",
+      "fact": "User launched their website and created a business plan outline for their graphic design business.",
+      "importance": 0.8,
+      "keywords": [
+        "website",
+        "business plan",
+        "graphic design",
+        "launch"
+      ],
+      "event_date": "2023-02-10",
+      "source_sessions": [
+        "9"
+      ],
+      "source_turns": [
+        "9/0"
+      ]
+    },
+    {
+      "key": "eac54add:0013",
+      "fact": "User is creating an educational graphic design content calendar and repurposing blog posts into Facebook and Instagram posts.",
+      "importance": 0.6,
+      "keywords": [
+        "social media",
+        "content calendar",
+        "graphic design",
+        "instagram"
+      ],
+      "event_date": "2023-02-10",
+      "source_sessions": [
+        "9"
+      ],
+      "source_turns": [
+        "9/0",
+        "9/2",
+        "9/4",
+        "9/6"
+      ]
+    }
+  ]
+}

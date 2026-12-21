@@ -320,6 +320,21 @@ pub struct MemoryConfig {
     /// (0.3); facts below this bar are stored as Daily instead.
     #[serde(default = "default_auto_save_min_importance")]
     pub auto_save_min_importance: f64,
+    /// Maximum facts accepted from one idle summarizer run.
+    #[serde(default = "default_auto_save_max_items")]
+    pub auto_save_max_items: usize,
+    /// Maximum character length of one consolidated extracted fact.
+    #[serde(default = "default_auto_save_fact_max_chars")]
+    pub auto_save_fact_max_chars: usize,
+    /// Additive ranking weight for exact entity matches (0.0 disables).
+    #[serde(default = "default_entity_boost_weight")]
+    pub entity_boost_weight: f32,
+    /// Additive ranking weight for query-time/date matches (0.0 disables).
+    #[serde(default = "default_temporal_boost_weight")]
+    pub temporal_boost_weight: f32,
+    /// Additive ranking weight for recency (0.0 disables).
+    #[serde(default = "default_recency_boost_weight")]
+    pub recency_boost_weight: f32,
     /// Run incremental memory maintenance inside the Gateway.
     #[serde(default)]
     pub auto_organize: bool,
@@ -540,6 +555,21 @@ fn default_auto_recall_limit() -> usize {
 fn default_auto_save_min_importance() -> f64 {
     0.7
 }
+fn default_auto_save_max_items() -> usize {
+    8
+}
+fn default_auto_save_fact_max_chars() -> usize {
+    260
+}
+fn default_entity_boost_weight() -> f32 {
+    0.15
+}
+fn default_temporal_boost_weight() -> f32 {
+    0.15
+}
+fn default_recency_boost_weight() -> f32 {
+    0.05
+}
 
 impl Default for MemoryConfig {
     fn default() -> Self {
@@ -549,6 +579,11 @@ impl Default for MemoryConfig {
             model: None,
             auto_save: false,
             auto_save_min_importance: default_auto_save_min_importance(),
+            auto_save_max_items: default_auto_save_max_items(),
+            auto_save_fact_max_chars: default_auto_save_fact_max_chars(),
+            entity_boost_weight: default_entity_boost_weight(),
+            temporal_boost_weight: default_temporal_boost_weight(),
+            recency_boost_weight: default_recency_boost_weight(),
             auto_organize: false,
             organize_interval_days: default_memory_organize_interval_days(),
             min_relevance_score: default_min_relevance(),
@@ -588,6 +623,25 @@ impl MemoryConfig {
     /// Resolve the effective search mode (Hybrid when None).
     pub fn effective_search_mode(&self) -> SearchMode {
         self.search_mode.unwrap_or_default()
+    }
+
+    /// Resolve the effective per-run auto-save fact cap.
+    pub fn effective_auto_save_max_items(&self) -> usize {
+        self.auto_save_max_items.max(1)
+    }
+
+    /// Resolve the effective maximum length of one consolidated fact.
+    pub fn effective_auto_save_fact_max_chars(&self) -> usize {
+        self.auto_save_fact_max_chars.clamp(120, 1000)
+    }
+
+    /// Resolve clamping for ranking signal weights.
+    pub fn effective_signal_weights(&self) -> (f32, f32, f32) {
+        (
+            self.entity_boost_weight.clamp(0.0, 1.0),
+            self.temporal_boost_weight.clamp(0.0, 1.0),
+            self.recency_boost_weight.clamp(0.0, 1.0),
+        )
     }
 
     /// Resolve the effective vector weight (0.7 when None).
@@ -1812,7 +1866,6 @@ port = 8080
         config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
         assert_eq!(config.providers.fallback.as_deref(), Some("custom:keep"));
     }
-
 }
 
 // ── Stub config types for gateway compatibility ──────────────────

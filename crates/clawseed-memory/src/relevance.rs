@@ -3,7 +3,7 @@
 use jieba_rs::Jieba;
 use std::sync::LazyLock;
 
-static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
+pub(crate) static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
 
 /// Floor for matches backed by vector similarity alone.
 ///
@@ -72,10 +72,133 @@ pub fn is_supported(lexical_score: f64, relevance_score: Option<f64>, min_releva
 }
 
 /// English function words: no evidence on their own.
-const EN_STOPWORDS: &[&str] = &[
+const EN_STOPWORDS_LEGACY: &[&str] = &[
     "the", "an", "and", "or", "of", "to", "in", "on", "at", "is", "are", "was", "be", "it", "this",
     "that", "my", "me", "you", "your", "we", "our", "do", "does", "can", "could", "would",
     "please", "what", "which", "how", "tell", "about",
+];
+
+pub(crate) const EN_STOPWORDS: &[&str] = &[
+    "the",
+    "an",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "on",
+    "at",
+    "is",
+    "are",
+    "was",
+    "be",
+    "it",
+    "this",
+    "that",
+    "my",
+    "me",
+    "you",
+    "your",
+    "we",
+    "our",
+    "do",
+    "does",
+    "can",
+    "could",
+    "would",
+    "please",
+    "what",
+    "which",
+    "how",
+    "tell",
+    "about",
+    // Question words, auxiliaries, measure nouns, and temporal filler. They
+    // carry intent but rarely identify a matching record on their own.
+    "did",
+    "done",
+    "doing",
+    "have",
+    "has",
+    "had",
+    "am",
+    "were",
+    "been",
+    "being",
+    "i",
+    "he",
+    "she",
+    "they",
+    "them",
+    "their",
+    "his",
+    "her",
+    "its",
+    "there",
+    "here",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "when",
+    "where",
+    "many",
+    "much",
+    "more",
+    "most",
+    "some",
+    "any",
+    "all",
+    "each",
+    "every",
+    "other",
+    "another",
+    "such",
+    "so",
+    "than",
+    "then",
+    "too",
+    "very",
+    "just",
+    "also",
+    "only",
+    "will",
+    "shall",
+    "should",
+    "may",
+    "might",
+    "must",
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "total",
+    "amount",
+    "number",
+    "times",
+    "currently",
+    "current",
+    "typical",
+    "recently",
+    "recent",
+    "ago",
+    "often",
+    "usually",
+    "still",
+    "ever",
+    "past",
+    "kind",
+    "type",
+    "long",
+    "take",
+    "took",
+    "taken",
+    "get",
+    "got",
+    "make",
+    "made",
+    "use",
+    "used",
+    "using",
 ];
 
 /// Chinese function words, light verbs, pronouns, and conversational filler.
@@ -320,8 +443,195 @@ const ZH_STOPWORDS: &[&str] = &[
     "这时",
 ];
 
+const EN_IRREGULAR: &[(&str, &str)] = &[
+    ("took", "take"),
+    ("taken", "take"),
+    ("taking", "take"),
+    ("made", "make"),
+    ("making", "make"),
+    ("went", "go"),
+    ("gone", "go"),
+    ("going", "go"),
+    ("came", "come"),
+    ("coming", "come"),
+    ("bought", "buy"),
+    ("buying", "buy"),
+    ("spent", "spend"),
+    ("spending", "spend"),
+    ("paid", "pay"),
+    ("paying", "pay"),
+    ("caught", "catch"),
+    ("catching", "catch"),
+    ("rode", "ride"),
+    ("ridden", "ride"),
+    ("riding", "ride"),
+    ("met", "meet"),
+    ("meeting", "meet"),
+    ("ate", "eat"),
+    ("eaten", "eat"),
+    ("eating", "eat"),
+    ("drank", "drink"),
+    ("drunk", "drink"),
+    ("drinking", "drink"),
+    ("wrote", "write"),
+    ("written", "write"),
+    ("writing", "write"),
+    ("saw", "see"),
+    ("seen", "see"),
+    ("seeing", "see"),
+    ("told", "tell"),
+    ("telling", "tell"),
+    ("said", "say"),
+    ("saying", "say"),
+    ("found", "find"),
+    ("finding", "find"),
+    ("thought", "think"),
+    ("thinking", "think"),
+    ("brought", "bring"),
+    ("bringing", "bring"),
+    ("left", "leave"),
+    ("leaving", "leave"),
+    ("felt", "feel"),
+    ("feeling", "feel"),
+    ("kept", "keep"),
+    ("keeping", "keep"),
+    ("held", "hold"),
+    ("holding", "hold"),
+    ("sent", "send"),
+    ("sending", "send"),
+    ("sold", "sell"),
+    ("selling", "sell"),
+    ("gave", "give"),
+    ("given", "give"),
+    ("giving", "give"),
+    ("grew", "grow"),
+    ("grown", "grow"),
+    ("growing", "grow"),
+    ("drove", "drive"),
+    ("driven", "drive"),
+    ("driving", "drive"),
+    ("won", "win"),
+    ("winning", "win"),
+    ("began", "begin"),
+    ("begun", "begin"),
+    ("beginning", "begin"),
+    ("broke", "break"),
+    ("broken", "break"),
+    ("breaking", "break"),
+    ("wore", "wear"),
+    ("worn", "wear"),
+    ("wearing", "wear"),
+    ("chose", "choose"),
+    ("chosen", "choose"),
+    ("choosing", "choose"),
+    ("spoke", "speak"),
+    ("spoken", "speak"),
+    ("speaking", "speak"),
+    ("stole", "steal"),
+    ("stolen", "steal"),
+    ("stealing", "steal"),
+    ("threw", "throw"),
+    ("thrown", "throw"),
+    ("throwing", "throw"),
+    ("heard", "hear"),
+    ("hearing", "hear"),
+    ("lost", "lose"),
+    ("losing", "lose"),
+    ("meant", "mean"),
+    ("meaning", "mean"),
+    ("sat", "sit"),
+    ("sitting", "sit"),
+    ("stood", "stand"),
+    ("standing", "stand"),
+    ("slept", "sleep"),
+    ("sleeping", "sleep"),
+    ("swam", "swim"),
+    ("swum", "swim"),
+    ("swimming", "swim"),
+    ("ran", "run"),
+    ("running", "run"),
+    ("taught", "teach"),
+    ("teaching", "teach"),
+    ("understood", "understand"),
+    ("understanding", "understand"),
+    ("became", "become"),
+    ("becoming", "become"),
+    ("forgot", "forget"),
+    ("forgotten", "forget"),
+    ("forgetting", "forget"),
+];
+
+/// Lightweight English normalization for lexical matching.
+///
+/// Handles common irregular verbs and regular plural/past/gerund suffixes,
+/// then canonicalizes a trailing `e`. This is deliberately not a full
+/// stemmer; it only needs to make query and record wording meet on common
+/// inflections such as day/days, break/breaks, and take/took.
+pub(crate) fn match_stem(word: &str) -> String {
+    let lower = word.to_lowercase();
+    if let Some((_, canonical)) = EN_IRREGULAR.iter().find(|(form, _)| *form == lower) {
+        return match_stem(canonical);
+    }
+    let mut stem = lower;
+    if stem.chars().count() <= 3 {
+        return stem;
+    }
+
+    if stem.ends_with("ies") && stem.chars().count() > 4 {
+        stem.truncate(stem.len() - 3);
+        stem.push('y');
+    } else if stem.ends_with("es")
+        && stem.chars().count() > 4
+        && (stem.ends_with("shes")
+            || stem.ends_with("ches")
+            || stem.ends_with("xes")
+            || stem.ends_with("zes")
+            || stem.ends_with("sses"))
+    {
+        stem.truncate(stem.len() - 2);
+    } else if stem.ends_with('s')
+        && !stem.ends_with("ss")
+        && !stem.ends_with("us")
+        && !stem.ends_with("is")
+    {
+        stem.truncate(stem.len() - 1);
+    }
+
+    if stem.ends_with("ing") && stem.chars().count() > 5 {
+        stem.truncate(stem.len() - 3);
+        let bytes = stem.as_bytes();
+        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+            stem.pop();
+        }
+    } else if stem.ends_with("ed") && stem.chars().count() > 4 {
+        if stem.ends_with("ied") && stem.chars().count() > 5 {
+            stem.truncate(stem.len() - 3);
+            stem.push('y');
+        } else {
+            let keep_e = stem.ends_with("eed");
+            stem.truncate(stem.len() - 2);
+            if keep_e {
+                stem.push('e');
+            } else {
+                let bytes = stem.as_bytes();
+                if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+                    stem.pop();
+                }
+            }
+        }
+    }
+    if stem.ends_with("ly") && stem.chars().count() > 5 {
+        stem.truncate(stem.len() - 2);
+    }
+    if stem.ends_with('e') && stem.chars().count() > 3 {
+        stem.pop();
+    }
+    stem
+}
+
 pub struct LexicalQuery {
     terms: Vec<String>,
+    legacy: bool,
 }
 
 impl LexicalQuery {
@@ -333,6 +643,21 @@ impl LexicalQuery {
     /// such a term only matches text containing that exact run. HMM discovery
     /// is off because it invents over-specific compounds such as 喝拿铁.
     pub fn new(query: &str) -> Self {
+        Self::with_mode(query, false)
+    }
+
+    /// Pre-upgrade keyword matching for A/B comparisons: original stopword
+    /// list, no stemming, and no extra question/measure stopwords.
+    pub fn new_legacy(query: &str) -> Self {
+        Self::with_mode(query, true)
+    }
+
+    fn with_mode(query: &str, legacy: bool) -> Self {
+        let stopwords: &[&str] = if legacy {
+            EN_STOPWORDS_LEGACY
+        } else {
+            EN_STOPWORDS
+        };
         let mut terms = Vec::new();
         for segment in query.split(|c: char| !c.is_alphanumeric()) {
             if segment.is_empty() {
@@ -350,7 +675,7 @@ impl LexicalQuery {
                     && (if has_cjk(&word) {
                         !ZH_STOPWORDS.contains(&word.as_str())
                     } else {
-                        !EN_STOPWORDS.contains(&word.as_str())
+                        !stopwords.contains(&word.as_str())
                     })
                 {
                     terms.push(word);
@@ -359,7 +684,7 @@ impl LexicalQuery {
         }
         terms.sort();
         terms.dedup();
-        Self { terms }
+        Self { terms, legacy }
     }
 
     /// Extracted terms, sorted and deduplicated.
@@ -376,25 +701,43 @@ impl LexicalQuery {
         if self.terms.is_empty() {
             return 0.0;
         }
-        let text = format!("{key}\n{content}\n{}", keywords.join("\n")).to_lowercase();
-        let words = text
-            .split(|c: char| !c.is_alphanumeric())
-            .collect::<Vec<_>>();
-        let matched = self
-            .terms
-            .iter()
-            .filter(|term| {
-                if has_cjk(term) {
-                    text.contains(term.as_str())
-                } else {
-                    words.contains(&term.as_str())
-                }
-            })
-            .count();
+        let matched = self.matched_indices(key, content, keywords).len();
         #[allow(clippy::cast_precision_loss)]
         {
             matched as f64 / self.terms.len() as f64
         }
+    }
+
+    /// Indices into `terms()` that match this entry.
+    pub fn matched_indices(&self, key: &str, content: &str, keywords: &[String]) -> Vec<usize> {
+        if self.terms.is_empty() {
+            return Vec::new();
+        }
+        let text = format!("{key}\n{content}\n{}", keywords.join("\n")).to_lowercase();
+        let words = text
+            .split(|c: char| !c.is_alphanumeric())
+            .collect::<Vec<_>>();
+        let stemmed_words = if self.legacy {
+            std::collections::HashSet::new()
+        } else {
+            words
+                .iter()
+                .filter(|word| !has_cjk(word))
+                .map(|word| match_stem(word))
+                .collect::<std::collections::HashSet<_>>()
+        };
+        self.terms
+            .iter()
+            .enumerate()
+            .filter(|(_, term)| {
+                if has_cjk(term) {
+                    text.contains(term.as_str())
+                } else {
+                    words.contains(&term.as_str()) || stemmed_words.contains(&match_stem(term))
+                }
+            })
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 
@@ -497,6 +840,37 @@ mod tests {
         let query = LexicalQuery::new("car");
         assert_eq!(query.score("k", "cartography", &[]), 0.0);
         assert!((query.score("k", "a car", &[]) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn english_inflections_match_without_losing_terms() {
+        let query = LexicalQuery::new("how many days did I take social media breaks in total?");
+        assert_eq!(query.terms(), &["breaks", "days", "media", "social"]);
+        let score = query.score("k", "I got back from a 10-day break from social media", &[]);
+        assert!((score - 1.0).abs() < f64::EPSILON, "{score}");
+        let score = query.score("k", "took a week-long break from social media", &[]);
+        assert!((score - 0.75).abs() < f64::EPSILON, "{score}");
+    }
+
+    #[test]
+    fn legacy_query_keeps_original_stopwords_and_no_stemming() {
+        let legacy = LexicalQuery::new_legacy("how many days did I take breaks");
+        assert!(legacy.terms().contains(&"many".to_string()));
+        let current = LexicalQuery::new("how many days did I take breaks");
+        assert!(!current.terms().contains(&"many".to_string()));
+        assert_eq!(legacy.score("k", "a break", &[]), 0.0);
+        assert!(current.score("k", "a break", &[]) > 0.0);
+    }
+
+    #[test]
+    fn irregular_verbs_and_plurals_share_stems() {
+        assert_eq!(match_stem("took"), match_stem("take"));
+        assert_eq!(match_stem("breaks"), match_stem("break"));
+        assert_eq!(match_stem("days"), match_stem("day"));
+        assert_eq!(match_stem("working"), match_stem("work"));
+        assert_eq!(match_stem("activities"), match_stem("activity"));
+        assert_eq!(match_stem("initially"), match_stem("initial"));
+        assert_eq!(match_stem("quoted"), match_stem("quote"));
     }
 
     #[test]

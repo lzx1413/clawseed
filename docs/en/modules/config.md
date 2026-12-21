@@ -191,6 +191,11 @@ pub struct MemoryConfig {
     pub model: Option<String>,     // Post-turn learning model; None uses the active chat model
     pub auto_save: bool,
     pub auto_save_min_importance: f64, // Min importance for summarized facts to become Core (default 0.7)
+    pub auto_save_max_items: usize, // Max facts per idle summarizer run (default 8)
+    pub auto_save_fact_max_chars: usize, // Max chars per consolidated fact (default 260)
+    pub entity_boost_weight: f32, // Entity-match ranking boost, 0 disables (default 0.15)
+    pub temporal_boost_weight: f32, // Query-time/date ranking boost, 0 disables (default 0.15)
+    pub recency_boost_weight: f32, // Recency ranking boost, 0 disables (default 0.05)
     pub auto_organize: bool,       // Incremental memory maintenance inside the gateway (default false)
     pub organize_interval_days: u8, // Days between maintenance runs, 1–7 (default 7)
     pub min_relevance_score: f64,

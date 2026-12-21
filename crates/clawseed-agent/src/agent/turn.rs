@@ -235,22 +235,25 @@ impl Agent {
         for namespace in &namespaces {
             let recalled = self
                 .memory
-                .recall_scoped(MemoryQuery {
-                    query: user_message,
-                    scope: MemoryScope {
-                        namespace,
-                        session_id: None,
+                .recall_scoped_at(
+                    MemoryQuery {
+                        query: user_message,
+                        scope: MemoryScope {
+                            namespace,
+                            session_id: None,
+                        },
+                        category: Some(&core_category),
+                        since: None,
+                        until: None,
+                        limit: self.auto_recall_limit.saturating_mul(4),
+                        min_relevance_score: Some(self.memory_min_relevance_score),
+                        search_mode: None,
+                        // System context contains lookup keys, not record bodies.
+                        exclude_ids: &[],
+                        exclude_keys: &[],
                     },
-                    category: Some(&core_category),
-                    since: None,
-                    until: None,
-                    limit: self.auto_recall_limit.saturating_mul(4),
-                    min_relevance_score: Some(self.memory_min_relevance_score),
-                    search_mode: None,
-                    // System context contains lookup keys, not record bodies.
-                    exclude_ids: &[],
-                    exclude_keys: &[],
-                })
+                    self.memory_reference_date.as_deref(),
+                )
                 .await;
             match recalled {
                 Ok(found) => entries.extend(found),
@@ -272,15 +275,28 @@ impl Agent {
             );
             supported && !self.memory_is_covered_by_profile(entry)
         });
-        entries.sort_by(|left, right| {
-            right
-                .score
-                .unwrap_or_default()
-                .partial_cmp(&left.score.unwrap_or_default())
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| right.timestamp.cmp(&left.timestamp))
-                .then_with(|| left.key.cmp(&right.key))
-        });
+        if self.legacy_memory_injection_order {
+            entries.sort_by(|left, right| {
+                right
+                    .score
+                    .unwrap_or_default()
+                    .partial_cmp(&left.score.unwrap_or_default())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| right.timestamp.cmp(&left.timestamp))
+                    .then_with(|| left.key.cmp(&right.key))
+            });
+        } else {
+            // Stable sort by evidence score: the backend already ordered equal
+            // scores by its ranking signals (lexical/entity/temporal fusion),
+            // so do not override that order with recency/key tie-breakers.
+            entries.sort_by(|left, right| {
+                right
+                    .score
+                    .unwrap_or_default()
+                    .partial_cmp(&left.score.unwrap_or_default())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
         entries.truncate(self.auto_recall_limit);
         let context = entries
             .iter()

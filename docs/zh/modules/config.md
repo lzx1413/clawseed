@@ -191,6 +191,11 @@ pub struct MemoryConfig {
     pub model: Option<String>,     // 后台学习模型；None 使用当前对话模型
     pub auto_save: bool,
     pub auto_save_min_importance: f64, // 摘要事实进入 Core 的最低重要性（默认 0.7）
+    pub auto_save_max_items: usize, // 单次空闲摘要最多写入事实数（默认 8）
+    pub auto_save_fact_max_chars: usize, // 单条合并事实最大字符数（默认 260）
+    pub entity_boost_weight: f32, // 实体匹配排序权重，0 关闭（默认 0.15）
+    pub temporal_boost_weight: f32, // 时间表达/日期匹配排序权重，0 关闭（默认 0.15）
+    pub recency_boost_weight: f32, // 时效排序权重，0 关闭（默认 0.05）
     pub auto_organize: bool,       // 在 Gateway 内运行增量记忆维护（默认 false）
     pub organize_interval_days: u8, // 维护间隔天数，1–7（默认 7）
     pub min_relevance_score: f64,

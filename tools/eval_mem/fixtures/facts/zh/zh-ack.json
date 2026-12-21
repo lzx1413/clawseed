@@ -1,0 +1,24 @@
+{
+  "id": "zh-ack",
+  "extractor": {
+    "kind": "self-pilot"
+  },
+  "facts": [
+    {
+      "key": "zh-ack:0",
+      "fact": "用户下周出差。",
+      "importance": 0.6,
+      "keywords": [
+        "出差",
+        "下周"
+      ],
+      "event_date": null,
+      "source_sessions": [
+        "0"
+      ],
+      "source_turns": [
+        "0/1"
+      ]
+    }
+  ]
+}

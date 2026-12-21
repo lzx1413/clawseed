@@ -302,6 +302,18 @@ impl Memory for NamespacedMemory {
         }
     }
 
+    async fn recall_scoped_at(
+        &self,
+        query: MemoryQuery<'_>,
+        reference_date: Option<&str>,
+    ) -> anyhow::Result<Vec<MemoryEntry>> {
+        if self.can_access_namespace(query.scope.namespace) {
+            self.inner.recall_scoped_at(query, reference_date).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     async fn recall_scoped_with_embeddings(
         &self,
         query: MemoryQuery<'_>,
@@ -388,6 +400,31 @@ impl Memory for NamespacedMemory {
                 Some(self.resolve_namespace(namespace)),
                 importance,
                 keywords,
+            )
+            .await
+    }
+
+    async fn store_with_details(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: &[String],
+        event_date: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.inner
+            .store_with_details(
+                key,
+                content,
+                category,
+                session_id,
+                Some(self.resolve_namespace(namespace)),
+                importance,
+                keywords,
+                event_date,
             )
             .await
     }

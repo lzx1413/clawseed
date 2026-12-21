@@ -2,7 +2,7 @@
 
 ## Overview
 
-`clawseed-memory` provides SQLite-backed memory storage with hybrid search (BM25 keyword + vector embeddings), Reciprocal Rank Fusion (RRF) ranking, multi-signal conflict detection, deferred embedding, LLM-driven curator, text chunking, and lifecycle management (consolidation, hygiene, snapshot).
+`clawseed-memory` provides SQLite-backed memory storage with hybrid search (BM25 keyword + vector embeddings), entity matching, time-aware ranking, Reciprocal Rank Fusion (RRF) ranking, multi-signal conflict detection, deferred embedding, LLM-driven curator, text chunking, and lifecycle management (consolidation, hygiene, snapshot).
 
 ## Namespace Scope and Current Boundary
 
@@ -12,7 +12,7 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 `memory.namespace` selects the global agent's memory namespace. A persona's `agents.<name>.memory_namespace` overrides it for that persona. Neither setting is a session ID.
 
-`memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. The summarizer rates each fact high, medium, or low and supplies keywords: facts at or above `memory.auto_save_min_importance` (default 0.7, i.e. high only) are stored as Core with conflict detection; the rest are stored as Daily. Daily entries are not injected into the prompt automatically — automatic recall selects Core only — so a medium fact is reachable only through an explicit `memory_recall`, and hygiene deletes it once `conversation_retention_days` (default 30) has elapsed. Lower `auto_save_min_importance` only if those facts are worth keeping for that window. Facts returned in the legacy plain-string form count as medium. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
+`memory.auto_save` enables project-fact extraction after three idle minutes, sharing a background request with profile inference. The summarizer extracts from both user and assistant messages, anchors relative time expressions to an absolute `event_date` using the observation/current date, and uses coarse granularity: it prefers one consolidated fact per conversation/topic (up to `memory.auto_save_fact_max_chars`, default 260 characters) covering concrete details, dates, quantities, and specific assistant recommendations, and accepts at most `memory.auto_save_max_items` (default 8) facts per run. It rates each fact high, medium, or low and supplies keywords: facts at or above `memory.auto_save_min_importance` (default 0.7, i.e. high only) are stored as Core with conflict detection; the rest are stored as Daily. Daily entries are not injected into the prompt automatically — automatic recall selects Core only — so a medium fact is reachable only through an explicit `memory_recall`, and hygiene deletes it once `conversation_retention_days` (default 30) has elapsed. Lower `auto_save_min_importance` only if those facts are worth keeping for that window. Facts returned in the legacy plain-string form count as medium. Raw user messages remain in session history and are not copied to `brain.db`. Durable user attributes and response preferences belong to the user profile, while project events, decisions, and results belong to memory. The current Knowledge Graph entry point is a separate manual capture API, and conversational extraction is disabled.
 
 `memory.provider` and `memory.model` select the model for background profile inference. When both are unset, they follow the current chat; with a provider configured, its default model or a manually selected model is used. Project memory consolidation keeps the existing rules. Android's “Memory management” saves these settings through the existing gateway config-update and restart flow.
 
@@ -115,7 +115,7 @@ pub trait Memory: Send + Sync {
 
 | Table | Fields | Description |
 |-------|--------|-------------|
-| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords (JSON array) | Memory storage with inline embeddings |
+| `memories` | user_id, id, key, content, category, embedding (BLOB), created_at, updated_at, session_id, namespace, importance, superseded_by, source_status, embedding_content_hash, keywords (JSON array), event_date | Memory storage with inline embeddings |
 | `memories_fts` | key, content, keywords (FTS5 virtual table on `memories`) | Full-text search index |
 | `embedding_cache` | user_id, content_hash, embedding (BLOB), created_at, accessed_at | LRU-evicted embedding cache |
 
@@ -135,7 +135,7 @@ Three-stage pipeline with early return optimization:
 
 **Query terms** (`relevance.rs`): the query is split on non-alphanumeric characters, Chinese runs are segmented with jieba's precise mode, and the result is filtered: terms shorter than two characters, English function words, and Chinese particles, pronouns, light verbs, and conversational filler are dropped. Terms are deduplicated. The vector path still embeds the whole query.
 
-**Relevance and ranking**: `MemoryEntry.score` and `min_relevance_score` use query evidence on a 0–1 scale, independently of BM25, RRF, or weighted ranking scores. Lexical evidence is the fraction of distinct query terms matched in the key, content, or model-provided keywords; Latin terms require word matches and Chinese terms may match substrings. Hybrid relevance uses the stronger of lexical coverage and vector cosine similarity. These are heuristic relevance measures, not probabilities. Filtering precedes the final result limit.
+**Relevance and ranking**: `MemoryEntry.score` and `min_relevance_score` use query evidence on a 0–1 scale, independently of BM25, RRF, or weighted ranking scores. Lexical evidence is the fraction of distinct query terms matched in the key, content, or model-provided keywords; Latin terms require word matches and Chinese terms may match substrings. Hybrid relevance uses the stronger of lexical coverage, vector cosine similarity, and an entity-match signal (`entities.rs`: capitalized Latin names/acronyms, jieba-tagged Chinese proper nouns, and explicit Chinese name introductions). After fusion, a normalized ranking score adds bounded additive weights: entity match (`entity_boost_weight`), query-time/date match (`temporal_boost_weight`, using `temporal.rs` query expressions against `event_date` or a date in content/timestamp), and recency (`recency_boost_weight`). Weights default to 0.15 / 0.15 / 0.05 and 0 disables a signal. These are heuristic relevance measures, not probabilities. Filtering precedes the final result limit.
 
 **Candidate stages**: Latin terms go through the FTS5 index. FTS5's unicode61 tokenizer keeps a whole Chinese run as one token, so Chinese terms are found with a `LIKE '%term%'` scan over key, content, and keywords instead. Both stages feed the same lexical filter. Keywords come from `store_with_keywords()` (the `memory_store` and `memory_update` tools and the idle summarizer); a write that does not supply keywords keeps the ones already stored.
 
@@ -398,6 +398,11 @@ pub async fn create_memory_with_storage_and_routes(
 backend = "sqlite"
 auto_save = true
 auto_save_min_importance = 0.7            # Min importance for summarized facts to become Core (default: 0.7); lower ones become Daily
+auto_save_max_items = 8                   # Max facts stored per idle summarizer run (default: 8)
+auto_save_fact_max_chars = 260            # Max chars per consolidated fact (default: 260, range 120-1000)
+entity_boost_weight = 0.15                # Entity-match ranking boost, 0 disables (default: 0.15)
+temporal_boost_weight = 0.15              # Query-time/date match boost, 0 disables (default: 0.15)
+recency_boost_weight = 0.05               # Recency boost, 0 disables (default: 0.05)
 hygiene_enabled = true                    # Enable periodic cleanup (default: true)
 conversation_retention_days = 30          # Days before pruning (default: 30)
 snapshot_enabled = false                  # Export Core memories to MEMORY_SNAPSHOT.md (default: false)

@@ -62,6 +62,10 @@ pub struct SqliteMemory {
     search_mode: SearchMode,
     merge_strategy: MergeStrategy,
     defer_embedding: bool,
+    entity_boost_weight: f32,
+    temporal_boost_weight: f32,
+    recency_boost_weight: f32,
+    legacy_retrieval: bool,
     pending_embeds: Arc<AtomicUsize>,
     indexing: AtomicBool,
     index_failed: AtomicBool,
@@ -73,6 +77,20 @@ impl SqliteMemory {
     /// Return the embedding dimensions (0 = no embedding, vector search disabled).
     pub fn dimensions(&self) -> usize {
         self.embedder.dimensions()
+    }
+
+    /// Configure additive ranking weights for entity, temporal, and recency signals.
+    pub fn with_signal_weights(mut self, entity: f32, temporal: f32, recency: f32) -> Self {
+        self.entity_boost_weight = entity.clamp(0.0, 1.0);
+        self.temporal_boost_weight = temporal.clamp(0.0, 1.0);
+        self.recency_boost_weight = recency.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Restore the pre-upgrade keyword matching/fusion behavior (A/B only).
+    pub fn with_legacy_retrieval(mut self, legacy: bool) -> Self {
+        self.legacy_retrieval = legacy;
+        self
     }
 
     pub fn new(workspace_dir: &Path) -> anyhow::Result<Self> {
@@ -209,6 +227,10 @@ impl SqliteMemory {
             search_mode,
             merge_strategy,
             defer_embedding,
+            entity_boost_weight: 0.15,
+            temporal_boost_weight: 0.15,
+            recency_boost_weight: 0.05,
+            legacy_retrieval: false,
             indexing: AtomicBool::new(false),
             index_failed: AtomicBool::new(false),
             lazy_backfill: AtomicBool::new(false),
@@ -276,6 +298,7 @@ impl SqliteMemory {
                 user_id                TEXT NOT NULL DEFAULT 'owner',
                 source_status          TEXT NOT NULL DEFAULT 'unlinked',
                 keywords               TEXT NOT NULL DEFAULT '[]',
+                event_date             TEXT,
                 UNIQUE(user_id, namespace, key)
             );";
         const MEMORY_INDEX_SCHEMA: &str =
@@ -322,6 +345,7 @@ impl SqliteMemory {
                     ("superseded_by", "TEXT"),
                     ("embedding_content_hash", "TEXT"),
                     ("keywords", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("event_date", "TEXT"),
                 ] {
                     if !tx.column_exists(None, "memories", column)? {
                         tx.execute_batch(&format!(
@@ -389,6 +413,9 @@ impl SqliteMemory {
                 tx.execute_batch(
                     "ALTER TABLE memories ADD COLUMN keywords TEXT NOT NULL DEFAULT '[]'",
                 )?;
+            }
+            if !tx.column_exists(None, "memories", "event_date")? {
+                tx.execute_batch("ALTER TABLE memories ADD COLUMN event_date TEXT")?;
             }
             tx.execute_batch(MEMORY_INDEX_SCHEMA)?;
             let fts_has_keywords: bool = tx.query_row(
@@ -923,6 +950,7 @@ impl SqliteMemory {
         namespace: Option<&str>,
         importance: Option<f64>,
         keywords: Option<&[String]>,
+        event_date: Option<&str>,
     ) -> anyhow::Result<()> {
         let cached_embedding = self.get_or_compute_embedding(content).await?;
         let defer =
@@ -938,6 +966,9 @@ impl SqliteMemory {
         let content_hash = Self::content_hash(&content);
         let keywords_json = keywords.map(serde_json::to_string).transpose()?;
         let replace_keywords = keywords.is_some();
+        let event_date = event_date
+            .map(super::temporal::normalize_event_date)
+            .unwrap_or(None);
         let deferred = (
             ns.clone(),
             key.clone(),
@@ -952,8 +983,8 @@ impl SqliteMemory {
             let id = Uuid::new_v4().to_string();
 
             conn.execute(
-                "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash, keywords)
-                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(?12, '[]'))
+                "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash, keywords, event_date)
+                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(?12, '[]'), ?13)
                  ON CONFLICT(user_id, namespace, key) DO UPDATE SET
                     content = excluded.content,
                     category = excluded.category,
@@ -963,7 +994,8 @@ impl SqliteMemory {
                     namespace = excluded.namespace,
                     importance = excluded.importance,
                     embedding_content_hash = excluded.embedding_content_hash,
-                    keywords = CASE WHEN ?13 THEN excluded.keywords ELSE memories.keywords END",
+                    keywords = CASE WHEN ?14 THEN excluded.keywords ELSE memories.keywords END,
+                    event_date = COALESCE(excluded.event_date, memories.event_date)",
                 params![
                     id,
                     key,
@@ -977,6 +1009,7 @@ impl SqliteMemory {
                     imp,
                     content_hash,
                     keywords_json,
+                    event_date,
                     replace_keywords
                 ],
             )?;
@@ -989,6 +1022,779 @@ impl SqliteMemory {
             self.spawn_deferred_embedding(ns, key, content, content_hash);
         }
         Ok(())
+    }
+}
+
+impl SqliteMemory {
+    /// Scoped recall with an optional reference date (`YYYY-MM-DD`) used to
+    /// resolve relative time expressions in the query.
+    async fn recall_scoped_at_impl(
+        &self,
+        query: MemoryQuery<'_>,
+        reference_date: Option<&str>,
+    ) -> anyhow::Result<Vec<MemoryEntry>> {
+        if query.limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let query_is_empty = query.query.trim().is_empty();
+        let mut effective_mode = query.search_mode.unwrap_or(self.search_mode);
+        if !query_is_empty && effective_mode != SearchMode::Bm25 {
+            self.maybe_start_lazy_backfill();
+        }
+        if effective_mode == SearchMode::Hybrid && self.indexing.load(Ordering::Acquire) {
+            effective_mode = SearchMode::Bm25;
+        }
+        let query_embedding = if query_is_empty || effective_mode == SearchMode::Bm25 {
+            None
+        } else {
+            self.get_or_compute_embedding(query.query).await?
+        };
+
+        let conn = self.conn.clone();
+        let query_text = query.query.to_string();
+        let namespace = query.scope.namespace.to_string();
+        let category = query.category.map(Self::category_to_str);
+        let session_id = query.scope.session_id.map(String::from);
+        let since = query.since.map(String::from);
+        let until = query.until.map(String::from);
+        let exclude_ids = serde_json::to_string(query.exclude_ids)?;
+        let exclude_keys = serde_json::to_string(query.exclude_keys)?;
+        let minimum = query.min_relevance_score;
+        let limit = query.limit;
+        let merge_strategy = self.merge_strategy.clone();
+        let reference_date = reference_date.map(str::to_string);
+        let legacy_retrieval = self.legacy_retrieval;
+        let (entity_boost_weight, temporal_boost_weight, recency_boost_weight) = if legacy_retrieval
+        {
+            (0.0, 0.0, 0.0)
+        } else {
+            (
+                self.entity_boost_weight,
+                self.temporal_boost_weight,
+                self.recency_boost_weight,
+            )
+        };
+
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
+            let conn = conn.lock();
+            #[allow(clippy::cast_possible_wrap)]
+            let candidate_limit = limit.saturating_mul(2) as i64;
+
+            let map_entry = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryEntry> {
+                Ok(MemoryEntry {
+                    id: row.get(0)?,
+                    key: row.get(1)?,
+                    content: row.get(2)?,
+                    category: Self::str_to_category(&row.get::<_, String>(3)?),
+                    timestamp: row.get(4)?,
+                    session_id: row.get(5)?,
+                    score: None,
+                    namespace: row.get(6)?,
+                    importance: row.get(7)?,
+                    superseded_by: row.get(8)?,
+                    embedding: None,
+                    keywords: Self::parse_keywords(row.get(9)?),
+                })
+            };
+
+            if query_text.trim().is_empty() {
+                if minimum.is_some() {
+                    return Ok(Vec::new());
+                }
+                let mut stmt = conn.prepare(
+                    "SELECT id, key, content, category, created_at, session_id, namespace,
+                            importance, superseded_by, keywords
+                     FROM memories
+                     WHERE user_id = memory_user() AND superseded_by IS NULL
+                       AND namespace = ?1
+                       AND (?2 IS NULL OR category = ?2)
+                       AND (?3 IS NULL OR session_id = ?3)
+                       AND (?4 IS NULL OR created_at >= ?4)
+                       AND (?5 IS NULL OR created_at <= ?5)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?6) WHERE value = memories.id)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.key)
+                     ORDER BY updated_at DESC, key ASC
+                     LIMIT ?8",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        namespace,
+                        category,
+                        session_id,
+                        since,
+                        until,
+                        exclude_ids,
+                        exclude_keys,
+                        candidate_limit
+                    ],
+                    map_entry,
+                )?;
+                return rows
+                    .take(limit)
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(Into::into);
+            }
+
+            let lexical_query = if legacy_retrieval {
+                super::relevance::LexicalQuery::new_legacy(&query_text)
+            } else {
+                super::relevance::LexicalQuery::new(&query_text)
+            };
+            let mut lexical_scores = std::collections::HashMap::new();
+            let mut candidate_masks: std::collections::HashMap<String, Vec<usize>> =
+                std::collections::HashMap::new();
+            // Per id: (term coverage, best BM25). Weighted coverage ranks
+            // candidates; BM25 breaks ties.
+            let mut keyword_candidates: std::collections::HashMap<String, (f32, f32)> =
+                std::collections::HashMap::new();
+            if effective_mode != SearchMode::Embedding {
+                // With a relevance floor the SQL ordering (bm25 / updated_at)
+                // does not match the coverage score used for gating, so the cap
+                // must be looser than the candidate pool. It still has to be
+                // bounded: the CJK pass is a LIKE '%term%' scan no index can
+                // serve, so an unbounded LIMIT reads every matching row in the
+                // table on every recall. 8x the pool leaves room for coverage
+                // scoring to reorder without letting a common term drag the
+                // whole table into memory. Trade-off: CJK matches are capped by
+                // recency, so a very old matching row can be missed. An early
+                // break is not an option -- SQL order is not coverage order, so
+                // it would truncate before the reordering done below.
+                let row_limit = if minimum.is_some() {
+                    candidate_limit.saturating_mul(8)
+                } else {
+                    candidate_limit
+                };
+                let mut consider = |id: String, bm25: f32, score: f64, mask: Vec<usize>| {
+                    lexical_scores.insert(id.clone(), score);
+                    let keep = !legacy_retrieval
+                        || minimum.is_none_or(|minimum| score > 0.0 && score >= minimum);
+                    if keep {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let coverage = score as f32;
+                        candidate_masks.insert(id.clone(), mask);
+                        let best = keyword_candidates.entry(id).or_insert((coverage, bm25));
+                        best.0 = best.0.max(coverage);
+                        best.1 = best.1.max(bm25);
+                    }
+                };
+
+                // Latin terms go through the FTS index.
+                let fts_terms = lexical_query
+                    .terms()
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|term| !super::relevance::has_cjk(term))
+                    .collect::<Vec<_>>();
+                if !fts_terms.is_empty() {
+                    let fts_query = fts_terms
+                        .iter()
+                        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    let mut stmt = conn.prepare(
+                        "SELECT m.id, bm25(memories_fts) AS score, m.key, m.content, m.keywords
+                         FROM memories_fts f
+                         JOIN memories m ON m.rowid = f.rowid
+                         WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
+                           AND m.superseded_by IS NULL
+                           AND m.namespace = ?2
+                           AND (?3 IS NULL OR m.category = ?3)
+                           AND (?4 IS NULL OR m.session_id = ?4)
+                           AND (?5 IS NULL OR m.created_at >= ?5)
+                           AND (?6 IS NULL OR m.created_at <= ?6)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = m.id)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = m.key)
+                         ORDER BY score, m.updated_at DESC, m.key ASC
+                         LIMIT ?9",
+                    )?;
+                    let rows = stmt.query_map(
+                        params![
+                            fts_query,
+                            namespace,
+                            category,
+                            session_id,
+                            since,
+                            until,
+                            exclude_ids,
+                            exclude_keys,
+                            row_limit
+                        ],
+                        |row| {
+                            let score: f64 = row.get(1)?;
+                            #[allow(clippy::cast_possible_truncation)]
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                (-score) as f32,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, String>(3)?,
+                                Self::parse_keywords(row.get(4)?),
+                            ))
+                        },
+                    )?;
+                    for row in rows {
+                        let (id, bm25, key, content, keywords) = row?;
+                        let mask = lexical_query.matched_indices(&key, &content, &keywords);
+                        #[allow(clippy::cast_precision_loss)]
+                        let score = mask.len() as f64 / lexical_query.terms().len().max(1) as f64;
+                        consider(id, bm25, score, mask);
+                    }
+                }
+
+                // FTS5's unicode61 tokenizer keeps a whole Chinese run as one
+                // token, so segmented Chinese terms would never match it. Find
+                // them as substrings of the key, content, and keywords instead.
+                let cjk_terms = lexical_query
+                    .terms()
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|term| super::relevance::has_cjk(term))
+                    .collect::<Vec<_>>();
+                if !cjk_terms.is_empty() {
+                    let mut sql = String::from(
+                        "SELECT id, key, content, keywords FROM memories
+                         WHERE user_id = memory_user() AND superseded_by IS NULL AND (",
+                    );
+                    let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+                    for (index, term) in cjk_terms.iter().enumerate() {
+                        if index > 0 {
+                            sql.push_str(" OR ");
+                        }
+                        let idx = values.len() + 1;
+                        let _ = write!(
+                            sql,
+                            "content LIKE ?{idx} ESCAPE '\\' OR key LIKE ?{idx} ESCAPE '\\' OR keywords LIKE ?{idx} ESCAPE '\\'"
+                        );
+                        values.push(Box::new(format!("%{}%", escape_like(term))));
+                    }
+                    let mut idx = values.len() + 1;
+                    let _ = write!(sql, ") AND namespace = ?{idx}");
+                    values.push(Box::new(namespace.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR category = ?{idx})");
+                    values.push(Box::new(category.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR session_id = ?{idx})");
+                    values.push(Box::new(session_id.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at >= ?{idx})");
+                    values.push(Box::new(since.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at <= ?{idx})");
+                    values.push(Box::new(until.clone()));
+                    idx += 1;
+                    let _ = write!(
+                        sql,
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.id)"
+                    );
+                    values.push(Box::new(exclude_ids.clone()));
+                    idx += 1;
+                    let _ = write!(
+                        sql,
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.key)"
+                    );
+                    values.push(Box::new(exclude_keys.clone()));
+                    idx += 1;
+                    let _ = write!(sql, " ORDER BY updated_at DESC, key ASC LIMIT ?{idx}");
+                    values.push(Box::new(row_limit));
+
+                    let mut stmt = conn.prepare(&sql)?;
+                    let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+                        values.iter().map(AsRef::as_ref).collect();
+                    let rows = stmt.query_map(params_ref.as_slice(), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            Self::parse_keywords(row.get(3)?),
+                        ))
+                    })?;
+                    for row in rows {
+                        let (id, key, content, keywords) = row?;
+                        let mask = lexical_query.matched_indices(&key, &content, &keywords);
+                        #[allow(clippy::cast_precision_loss)]
+                        let score = mask.len() as f64 / lexical_query.terms().len().max(1) as f64;
+                        // A substring hit has no BM25; coverage ranks it alone.
+                        consider(id, 0.0, score, mask);
+                    }
+                }
+            }
+            // Weight matched terms by inverse document frequency across the
+            // candidate pool: a rare matching term carries more evidence than
+            // a generic one. Raw coverage stays in lexical_scores for gating.
+            let term_count = lexical_query.terms().len().max(1);
+            let mut document_frequency = vec![0usize; term_count];
+            for mask in candidate_masks.values() {
+                for &index in mask {
+                    document_frequency[index] += 1;
+                }
+            }
+            let pool = keyword_candidates.len() as f64;
+            let idf: Vec<f64> = document_frequency
+                .iter()
+                .map(|&count| ((pool + 1.0) / (count as f64 + 1.0)).ln() + 1.0)
+                .collect();
+            let total_idf = idf.iter().sum::<f64>().max(f64::EPSILON);
+            let max_bm25 = keyword_candidates
+                .values()
+                .map(|(_, bm25)| *bm25)
+                .fold(0.0_f32, f32::max);
+            let mut ranked: Vec<(String, f32, f32)> = keyword_candidates
+                .into_iter()
+                .map(|(id, (coverage, bm25))| {
+                    let weighted = candidate_masks
+                        .get(&id)
+                        .map(|mask| mask.iter().map(|&index| idf[index]).sum::<f64>() / total_idf)
+                        .unwrap_or(f64::from(coverage));
+                    let normalized_bm25 = if max_bm25 > f32::EPSILON {
+                        f64::from(bm25 / max_bm25)
+                    } else {
+                        0.0
+                    };
+                    let score = if legacy_retrieval {
+                        f64::from(coverage)
+                    } else {
+                        0.7 * weighted + 0.3 * normalized_bm25
+                    };
+                    #[allow(clippy::cast_possible_truncation)]
+                    (id, score as f32, bm25)
+                })
+                .collect();
+            ranked.sort_by(|left, right| {
+                right
+                    .1
+                    .partial_cmp(&left.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        right
+                            .2
+                            .partial_cmp(&left.2)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| left.0.cmp(&right.0))
+            });
+            ranked.truncate(limit.saturating_mul(2));
+            let keyword_results: Vec<(String, f32)> = ranked
+                .into_iter()
+                .map(|(id, coverage, _)| (id, coverage))
+                .collect();
+
+            let vector_results = if effective_mode == SearchMode::Bm25 {
+                Vec::new()
+            } else if let Some(ref query_embedding) = query_embedding {
+                let mut stmt = conn.prepare(
+                    "SELECT id, embedding
+                     FROM memories
+                     WHERE user_id = memory_user() AND embedding IS NOT NULL
+                       AND superseded_by IS NULL
+                       AND namespace = ?1
+                       AND (?2 IS NULL OR category = ?2)
+                       AND (?3 IS NULL OR session_id = ?3)
+                       AND (?4 IS NULL OR created_at >= ?4)
+                       AND (?5 IS NULL OR created_at <= ?5)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?6) WHERE value = memories.id)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.key)",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        namespace,
+                        category,
+                        session_id,
+                        since,
+                        until,
+                        exclude_ids,
+                        exclude_keys
+                    ],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?;
+                let mut scored = rows
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter_map(|(id, bytes)| {
+                        let score = vector::cosine_similarity(
+                            query_embedding,
+                            &vector::bytes_to_vec(&bytes),
+                        );
+                        (score > 0.0).then_some((id, score))
+                    })
+                    .collect::<Vec<_>>();
+                scored.sort_by(|left, right| {
+                    right
+                        .1
+                        .partial_cmp(&left.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| left.0.cmp(&right.0))
+                });
+                scored.truncate(limit.saturating_mul(2));
+                scored
+            } else {
+                Vec::new()
+            };
+
+            // Entity-match candidates: a query naming a proper entity can
+            // surface a memory that neither lexical coverage nor vector
+            // similarity caught. Latin entities match whole words; CJK ones
+            // match substrings just like the Chinese lexical path.
+            let query_entities = if entity_boost_weight > 0.0
+                && effective_mode != SearchMode::Embedding
+            {
+                super::entities::extract_entities(&query_text)
+            } else {
+                Vec::new()
+            };
+            let mut entity_scores: std::collections::HashMap<String, f32> =
+                std::collections::HashMap::new();
+            if !query_entities.is_empty() {
+                for entity in query_entities.iter().take(8) {
+                    let pattern = super::entities::like_pattern(entity);
+                    let mut stmt = conn.prepare(
+                        "SELECT id, key, content, keywords
+                         FROM memories
+                         WHERE user_id = memory_user() AND superseded_by IS NULL
+                           AND (lower(content) LIKE ?1 ESCAPE '\\' OR lower(keywords) LIKE ?1 ESCAPE '\\' OR lower(key) LIKE ?1 ESCAPE '\\')
+                           AND namespace = ?2
+                           AND (?3 IS NULL OR category = ?3)
+                           AND (?4 IS NULL OR session_id = ?4)
+                           AND (?5 IS NULL OR created_at >= ?5)
+                           AND (?6 IS NULL OR created_at <= ?6)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.id)
+                           AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = memories.key)
+                         ORDER BY updated_at DESC, key ASC
+                         LIMIT ?9",
+                    )?;
+                    let rows = stmt.query_map(
+                        params![
+                            pattern,
+                            namespace,
+                            category,
+                            session_id,
+                            since,
+                            until,
+                            exclude_ids,
+                            exclude_keys,
+                            candidate_limit
+                        ],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                Self::parse_keywords(row.get(3)?),
+                            ))
+                        },
+                    )?;
+                    for row in rows {
+                        let (id, key, content, keywords) = row?;
+                        if super::entities::entity_match_score(
+                            std::slice::from_ref(entity),
+                            &key,
+                            &content,
+                            &keywords,
+                        ) > 0.0
+                        {
+                            *entity_scores.entry(id).or_insert(0.0) += 1.0;
+                        }
+                    }
+                }
+                let total = query_entities.len() as f32;
+                for score in entity_scores.values_mut() {
+                    *score = (*score / total).min(1.0);
+                }
+            }
+
+            let query_range = super::temporal::query_date_range(
+                &query_text,
+                super::temporal::reference_date(reference_date.as_deref()),
+            );
+            let query_span_days = query_range
+                .map(|(start, end)| (end - start).num_days() + 1)
+                .unwrap_or(0);
+            let temporal_evidence = if query_span_days <= 31 {
+                0.65
+            } else if query_span_days <= 92 {
+                0.5
+            } else {
+                0.3
+            };
+            let now_date = super::temporal::reference_date(reference_date.as_deref());
+
+            // Time expressions also act as a candidate path: a narrow range
+            // can surface dated memories with no lexical overlap at all.
+            let mut temporal_candidates: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            if temporal_boost_weight > 0.0
+                && let Some((start, end)) = query_range
+            {
+                let start_s = start.format("%Y-%m-%d").to_string();
+                let end_s = end.format("%Y-%m-%d").to_string();
+                let temporal_limit = candidate_limit.max(200);
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM memories
+                     WHERE user_id = memory_user() AND superseded_by IS NULL
+                       AND (
+                         (event_date IS NOT NULL AND event_date >= ?1 AND event_date <= ?2)
+                         OR (event_date IS NULL AND substr(created_at, 1, 10) >= ?1 AND substr(created_at, 1, 10) <= ?2)
+                       )
+                       AND namespace = ?3
+                       AND (?4 IS NULL OR category = ?4)
+                       AND (?5 IS NULL OR session_id = ?5)
+                       AND (?6 IS NULL OR created_at >= ?6)
+                       AND (?7 IS NULL OR created_at <= ?7)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = memories.id)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?9) WHERE value = memories.key)
+                     ORDER BY importance DESC, updated_at DESC, key ASC
+                     LIMIT ?10",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        start_s,
+                        end_s,
+                        namespace,
+                        category,
+                        session_id,
+                        since,
+                        until,
+                        exclude_ids,
+                        exclude_keys,
+                        temporal_limit
+                    ],
+                    |row| row.get::<_, String>(0),
+                )?;
+                for row in rows {
+                    temporal_candidates.insert(row?);
+                }
+            }
+
+            // Fuse candidates first. Ranking scores (especially RRF) are not
+            // relevance scores, and filtering must precede the final result limit.
+            let merge_limit = vector_results.len() + keyword_results.len();
+            let mut merged = if vector_results.is_empty() {
+                keyword_results
+                    .into_iter()
+                    .map(|(id, score)| vector::ScoredResult {
+                        id,
+                        vector_score: None,
+                        keyword_score: Some(score),
+                        final_score: score,
+                    })
+                    .collect::<Vec<_>>()
+            } else if keyword_results.is_empty() {
+                vector_results
+                    .into_iter()
+                    .map(|(id, score)| vector::ScoredResult {
+                        id,
+                        vector_score: Some(score),
+                        keyword_score: None,
+                        final_score: score,
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                match merge_strategy {
+                    MergeStrategy::Rrf { k } => {
+                        vector::rrf_merge(&vector_results, &keyword_results, k, merge_limit)
+                    }
+                    MergeStrategy::Weighted {
+                        vector_weight,
+                        keyword_weight,
+                    } => vector::hybrid_merge(
+                        &vector_results,
+                        &keyword_results,
+                        vector_weight,
+                        keyword_weight,
+                        merge_limit,
+                    ),
+                }
+            };
+            for id in entity_scores.keys() {
+                if !merged.iter().any(|entry| &entry.id == id) {
+                    merged.push(vector::ScoredResult {
+                        id: id.clone(),
+                        vector_score: None,
+                        keyword_score: None,
+                        final_score: 0.0,
+                    });
+                }
+            }
+            for id in &temporal_candidates {
+                if !merged.iter().any(|entry| &entry.id == id) {
+                    merged.push(vector::ScoredResult {
+                        id: id.clone(),
+                        vector_score: None,
+                        keyword_score: None,
+                        final_score: 0.0,
+                    });
+                }
+            }
+            let relevance = |entry: &vector::ScoredResult| -> f64 {
+                // Entity matches only boost ordering; relevance evidence stays
+                // lexical, semantic, or a matched narrow time range so a
+                // common name cannot bypass the configured relevance floor.
+                let base = f64::from(entry.vector_score.unwrap_or_default())
+                    .max(lexical_scores.get(&entry.id).copied().unwrap_or_default());
+                if temporal_candidates.contains(&entry.id) {
+                    base.max(temporal_evidence)
+                } else {
+                    base
+                }
+            };
+            if let Some(minimum) = minimum {
+                merged.retain(|entry| relevance(entry) > 0.0 && relevance(entry) >= minimum);
+            }
+
+            let mut results = Vec::with_capacity(limit);
+            if !merged.is_empty() {
+                let placeholders = (1..=merged.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT id, key, content, category, created_at, session_id, namespace,
+                            importance, superseded_by, keywords, event_date
+                     FROM memories WHERE user_id = memory_user() AND id IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let values = merged
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect::<Vec<_>>();
+                let params = values
+                    .iter()
+                    .map(|value| value as &dyn rusqlite::types::ToSql)
+                    .collect::<Vec<_>>();
+                let entries = stmt
+                    .query_map(params.as_slice(), |row| {
+                        let entry = map_entry(row)?;
+                        let event_date: Option<String> = row.get(10)?;
+                        let id = entry.id.clone();
+                        Ok((id, (entry, event_date)))
+                    })?
+                    .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+
+                let is_rrf = matches!(merge_strategy, MergeStrategy::Rrf { .. });
+                let max_fusion = merged
+                    .iter()
+                    .map(|entry| entry.final_score)
+                    .fold(0.0_f32, f32::max);
+                let mut ranked: Vec<(f64, f32, String, MemoryEntry, f64)> =
+                    Vec::with_capacity(merged.len());
+                for scored in merged {
+                    let Some((entry, event_date)) = entries.get(&scored.id) else {
+                        continue;
+                    };
+                    let fusion = if is_rrf {
+                        if max_fusion > f32::EPSILON {
+                            f64::from(scored.final_score / max_fusion)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        f64::from(scored.final_score)
+                    };
+                    let entity =
+                        f64::from(entity_scores.get(&scored.id).copied().unwrap_or_default());
+                    let temporal_match = query_range
+                        .and_then(|(start, end)| {
+                            super::temporal::memory_date(
+                                event_date.as_deref(),
+                                &entry.timestamp,
+                                &entry.content,
+                            )
+                            .filter(|date| *date >= start && *date <= end)
+                            .map(|_| 1.0)
+                        })
+                        .unwrap_or(0.0);
+                    let recency = super::temporal::recency_score(
+                        event_date.as_deref().unwrap_or(entry.timestamp.as_str()),
+                        now_date,
+                    );
+                    let temporal_conf = if temporal_match > 0.0 && temporal_boost_weight > 0.0 {
+                        temporal_evidence
+                    } else {
+                        0.0
+                    };
+                    let base = fusion.max(temporal_conf);
+                    let rank = base
+                        + f64::from(entity_boost_weight) * entity
+                        + f64::from(temporal_boost_weight) * temporal_match
+                        + f64::from(recency_boost_weight) * recency;
+                    let rel = relevance(&scored).max(temporal_conf);
+                    ranked.push((rank, scored.final_score, scored.id, entry.clone(), rel));
+                }
+                ranked.sort_by(|left, right| {
+                    right
+                        .0
+                        .partial_cmp(&left.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| {
+                            right
+                                .1
+                                .partial_cmp(&left.1)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| left.2.cmp(&right.2))
+                });
+                ranked.truncate(limit);
+                results = Vec::with_capacity(ranked.len());
+                for (_, _, _, mut entry, rel) in ranked {
+                    entry.score = Some(rel);
+                    results.push(entry);
+                }
+            }
+
+            if results.is_empty() && effective_mode != SearchMode::Embedding {
+                let literal = query_text
+                    .trim()
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                let pattern = format!("%{literal}%");
+                let mut stmt = conn.prepare(
+                    "SELECT id, key, content, category, created_at, session_id, namespace,
+                            importance, superseded_by, keywords
+                     FROM memories
+                     WHERE user_id = memory_user() AND superseded_by IS NULL
+                       AND (content LIKE ?1 ESCAPE '\\' OR key LIKE ?1 ESCAPE '\\' OR keywords LIKE ?1 ESCAPE '\\')
+                       AND namespace = ?2
+                       AND (?3 IS NULL OR category = ?3)
+                       AND (?4 IS NULL OR session_id = ?4)
+                       AND (?5 IS NULL OR created_at >= ?5)
+                       AND (?6 IS NULL OR created_at <= ?6)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.id)
+                       AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = memories.key)
+                     ORDER BY updated_at DESC, key ASC
+                     LIMIT ?9",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        pattern,
+                        namespace,
+                        category,
+                        session_id,
+                        since,
+                        until,
+                        exclude_ids,
+                        exclude_keys,
+                        candidate_limit
+                    ],
+                    map_entry,
+                )?;
+                results = rows
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter_map(|mut entry| {
+                        let score = lexical_query.score(&entry.key, &entry.content, &entry.keywords);
+                        entry.score = Some(score);
+                        minimum
+                            .is_none_or(|minimum| score > 0.0 && score >= minimum)
+                            .then_some(entry)
+                    })
+                    .take(limit)
+                    .collect();
+            }
+
+            Ok(results)
+        })
+        .await?
     }
 }
 
@@ -1486,482 +2292,15 @@ impl Memory for SqliteMemory {
     }
 
     async fn recall_scoped(&self, query: MemoryQuery<'_>) -> anyhow::Result<Vec<MemoryEntry>> {
-        if query.limit == 0 {
-            return Ok(Vec::new());
-        }
+        self.recall_scoped_at_impl(query, None).await
+    }
 
-        let query_is_empty = query.query.trim().is_empty();
-        let mut effective_mode = query.search_mode.unwrap_or(self.search_mode);
-        if !query_is_empty && effective_mode != SearchMode::Bm25 {
-            self.maybe_start_lazy_backfill();
-        }
-        if effective_mode == SearchMode::Hybrid && self.indexing.load(Ordering::Acquire) {
-            effective_mode = SearchMode::Bm25;
-        }
-        let query_embedding = if query_is_empty || effective_mode == SearchMode::Bm25 {
-            None
-        } else {
-            self.get_or_compute_embedding(query.query).await?
-        };
-
-        let conn = self.conn.clone();
-        let query_text = query.query.to_string();
-        let namespace = query.scope.namespace.to_string();
-        let category = query.category.map(Self::category_to_str);
-        let session_id = query.scope.session_id.map(String::from);
-        let since = query.since.map(String::from);
-        let until = query.until.map(String::from);
-        let exclude_ids = serde_json::to_string(query.exclude_ids)?;
-        let exclude_keys = serde_json::to_string(query.exclude_keys)?;
-        let minimum = query.min_relevance_score;
-        let limit = query.limit;
-        let merge_strategy = self.merge_strategy.clone();
-
-        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
-            let conn = conn.lock();
-            #[allow(clippy::cast_possible_wrap)]
-            let candidate_limit = limit.saturating_mul(2) as i64;
-
-            let map_entry = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryEntry> {
-                Ok(MemoryEntry {
-                    id: row.get(0)?,
-                    key: row.get(1)?,
-                    content: row.get(2)?,
-                    category: Self::str_to_category(&row.get::<_, String>(3)?),
-                    timestamp: row.get(4)?,
-                    session_id: row.get(5)?,
-                    score: None,
-                    namespace: row.get(6)?,
-                    importance: row.get(7)?,
-                    superseded_by: row.get(8)?,
-                    embedding: None,
-                    keywords: Self::parse_keywords(row.get(9)?),
-                })
-            };
-
-            if query_text.trim().is_empty() {
-                if minimum.is_some() {
-                    return Ok(Vec::new());
-                }
-                let mut stmt = conn.prepare(
-                    "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by, keywords
-                     FROM memories
-                     WHERE user_id = memory_user() AND superseded_by IS NULL
-                       AND namespace = ?1
-                       AND (?2 IS NULL OR category = ?2)
-                       AND (?3 IS NULL OR session_id = ?3)
-                       AND (?4 IS NULL OR created_at >= ?4)
-                       AND (?5 IS NULL OR created_at <= ?5)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?6) WHERE value = memories.id)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.key)
-                     ORDER BY updated_at DESC, key ASC
-                     LIMIT ?8",
-                )?;
-                let rows = stmt.query_map(
-                    params![
-                        namespace,
-                        category,
-                        session_id,
-                        since,
-                        until,
-                        exclude_ids,
-                        exclude_keys,
-                        candidate_limit
-                    ],
-                    map_entry,
-                )?;
-                return rows
-                    .take(limit)
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(Into::into);
-            }
-
-            let lexical_query = super::relevance::LexicalQuery::new(&query_text);
-            let mut lexical_scores = std::collections::HashMap::new();
-            // Per id: (term coverage, best BM25). Coverage is the only ranking
-            // dimension. BM25 and coverage are not comparable, so a row hit by
-            // both stages must not take the max of the two; BM25 only breaks ties.
-            let mut keyword_candidates: std::collections::HashMap<String, (f32, f32)> =
-                std::collections::HashMap::new();
-            if effective_mode != SearchMode::Embedding {
-                // With a relevance floor the SQL ordering (bm25 / updated_at)
-                // does not match the coverage score used for gating, so the cap
-                // must be looser than the candidate pool. It still has to be
-                // bounded: the CJK pass is a LIKE '%term%' scan no index can
-                // serve, so an unbounded LIMIT reads every matching row in the
-                // table on every recall. 8x the pool leaves room for coverage
-                // scoring to reorder without letting a common term drag the
-                // whole table into memory. Trade-off: CJK matches are capped by
-                // recency, so a very old matching row can be missed. An early
-                // break is not an option -- SQL order is not coverage order, so
-                // it would truncate before the reordering done below.
-                let row_limit = if minimum.is_some() {
-                    candidate_limit.saturating_mul(8)
-                } else {
-                    candidate_limit
-                };
-                let mut consider = |id: String, bm25: f32, score: f64| {
-                    lexical_scores.insert(id.clone(), score);
-                    if minimum.is_none_or(|minimum| score > 0.0 && score >= minimum) {
-                        #[allow(clippy::cast_possible_truncation)]
-                        let coverage = score as f32;
-                        let best = keyword_candidates.entry(id).or_insert((coverage, bm25));
-                        best.0 = best.0.max(coverage);
-                        best.1 = best.1.max(bm25);
-                    }
-                };
-
-                // Latin terms go through the FTS index.
-                let fts_terms = lexical_query
-                    .terms()
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|term| !super::relevance::has_cjk(term))
-                    .collect::<Vec<_>>();
-                if !fts_terms.is_empty() {
-                    let fts_query = fts_terms
-                        .iter()
-                        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-                        .collect::<Vec<_>>()
-                        .join(" OR ");
-                    let mut stmt = conn.prepare(
-                        "SELECT m.id, bm25(memories_fts) AS score, m.key, m.content, m.keywords
-                         FROM memories_fts f
-                         JOIN memories m ON m.rowid = f.rowid
-                         WHERE m.user_id = memory_user() AND memories_fts MATCH ?1
-                           AND m.superseded_by IS NULL
-                           AND m.namespace = ?2
-                           AND (?3 IS NULL OR m.category = ?3)
-                           AND (?4 IS NULL OR m.session_id = ?4)
-                           AND (?5 IS NULL OR m.created_at >= ?5)
-                           AND (?6 IS NULL OR m.created_at <= ?6)
-                           AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = m.id)
-                           AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = m.key)
-                         ORDER BY score, m.updated_at DESC, m.key ASC
-                         LIMIT ?9",
-                    )?;
-                    let rows = stmt.query_map(
-                        params![
-                            fts_query,
-                            namespace,
-                            category,
-                            session_id,
-                            since,
-                            until,
-                            exclude_ids,
-                            exclude_keys,
-                            row_limit
-                        ],
-                        |row| {
-                            let score: f64 = row.get(1)?;
-                            #[allow(clippy::cast_possible_truncation)]
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                (-score) as f32,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, String>(3)?,
-                                Self::parse_keywords(row.get(4)?),
-                            ))
-                        },
-                    )?;
-                    for row in rows {
-                        let (id, bm25, key, content, keywords) = row?;
-                        let score = lexical_query.score(&key, &content, &keywords);
-                        consider(id, bm25, score);
-                    }
-                }
-
-                // FTS5's unicode61 tokenizer keeps a whole Chinese run as one
-                // token, so segmented Chinese terms would never match it. Find
-                // them as substrings of the key, content, and keywords instead.
-                let cjk_terms = lexical_query
-                    .terms()
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|term| super::relevance::has_cjk(term))
-                    .collect::<Vec<_>>();
-                if !cjk_terms.is_empty() {
-                    let mut sql = String::from(
-                        "SELECT id, key, content, keywords FROM memories
-                         WHERE user_id = memory_user() AND superseded_by IS NULL AND (",
-                    );
-                    let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-                    for (index, term) in cjk_terms.iter().enumerate() {
-                        if index > 0 {
-                            sql.push_str(" OR ");
-                        }
-                        let idx = values.len() + 1;
-                        let _ = write!(
-                            sql,
-                            "content LIKE ?{idx} ESCAPE '\\' OR key LIKE ?{idx} ESCAPE '\\' OR keywords LIKE ?{idx} ESCAPE '\\'"
-                        );
-                        values.push(Box::new(format!("%{}%", escape_like(term))));
-                    }
-                    let mut idx = values.len() + 1;
-                    let _ = write!(sql, ") AND namespace = ?{idx}");
-                    values.push(Box::new(namespace.clone()));
-                    idx += 1;
-                    let _ = write!(sql, " AND (?{idx} IS NULL OR category = ?{idx})");
-                    values.push(Box::new(category.clone()));
-                    idx += 1;
-                    let _ = write!(sql, " AND (?{idx} IS NULL OR session_id = ?{idx})");
-                    values.push(Box::new(session_id.clone()));
-                    idx += 1;
-                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at >= ?{idx})");
-                    values.push(Box::new(since.clone()));
-                    idx += 1;
-                    let _ = write!(sql, " AND (?{idx} IS NULL OR created_at <= ?{idx})");
-                    values.push(Box::new(until.clone()));
-                    idx += 1;
-                    let _ = write!(
-                        sql,
-                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.id)"
-                    );
-                    values.push(Box::new(exclude_ids.clone()));
-                    idx += 1;
-                    let _ = write!(
-                        sql,
-                        " AND NOT EXISTS (SELECT 1 FROM json_each(?{idx}) WHERE value = memories.key)"
-                    );
-                    values.push(Box::new(exclude_keys.clone()));
-                    idx += 1;
-                    let _ = write!(sql, " ORDER BY updated_at DESC, key ASC LIMIT ?{idx}");
-                    values.push(Box::new(row_limit));
-
-                    let mut stmt = conn.prepare(&sql)?;
-                    let params_ref: Vec<&dyn rusqlite::types::ToSql> =
-                        values.iter().map(AsRef::as_ref).collect();
-                    let rows = stmt.query_map(params_ref.as_slice(), |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            Self::parse_keywords(row.get(3)?),
-                        ))
-                    })?;
-                    for row in rows {
-                        let (id, key, content, keywords) = row?;
-                        let score = lexical_query.score(&key, &content, &keywords);
-                        // A substring hit has no BM25; coverage ranks it alone.
-                        consider(id, 0.0, score);
-                    }
-                }
-            }
-            // Rank by coverage alone so a Latin-only hit stays comparable with a
-            // Chinese-only hit; BM25 breaks ties, then the id keeps it stable.
-            let mut ranked: Vec<(String, f32, f32)> = keyword_candidates
-                .into_iter()
-                .map(|(id, (coverage, bm25))| (id, coverage, bm25))
-                .collect();
-            ranked.sort_by(|left, right| {
-                right
-                    .1
-                    .partial_cmp(&left.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        right
-                            .2
-                            .partial_cmp(&left.2)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .then_with(|| left.0.cmp(&right.0))
-            });
-            ranked.truncate(limit.saturating_mul(2));
-            let keyword_results: Vec<(String, f32)> = ranked
-                .into_iter()
-                .map(|(id, coverage, _)| (id, coverage))
-                .collect();
-
-            let vector_results = if effective_mode == SearchMode::Bm25 {
-                Vec::new()
-            } else if let Some(ref query_embedding) = query_embedding {
-                let mut stmt = conn.prepare(
-                    "SELECT id, embedding
-                     FROM memories
-                     WHERE user_id = memory_user() AND embedding IS NOT NULL
-                       AND superseded_by IS NULL
-                       AND namespace = ?1
-                       AND (?2 IS NULL OR category = ?2)
-                       AND (?3 IS NULL OR session_id = ?3)
-                       AND (?4 IS NULL OR created_at >= ?4)
-                       AND (?5 IS NULL OR created_at <= ?5)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?6) WHERE value = memories.id)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.key)",
-                )?;
-                let rows = stmt.query_map(
-                    params![
-                        namespace,
-                        category,
-                        session_id,
-                        since,
-                        until,
-                        exclude_ids,
-                        exclude_keys
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
-                )?;
-                let mut scored = rows
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-                    .into_iter()
-                    .filter_map(|(id, bytes)| {
-                        let score = vector::cosine_similarity(
-                            query_embedding,
-                            &vector::bytes_to_vec(&bytes),
-                        );
-                        (score > 0.0).then_some((id, score))
-                    })
-                    .collect::<Vec<_>>();
-                scored.sort_by(|left, right| {
-                    right
-                        .1
-                        .partial_cmp(&left.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| left.0.cmp(&right.0))
-                });
-                scored.truncate(limit.saturating_mul(2));
-                scored
-            } else {
-                Vec::new()
-            };
-
-            // Fuse all candidates first. Ranking scores (especially RRF) are not
-            // relevance scores, and filtering must precede the final result limit.
-            let merge_limit = vector_results.len() + keyword_results.len();
-            let mut merged = if vector_results.is_empty() {
-                keyword_results
-                    .into_iter()
-                    .map(|(id, score)| vector::ScoredResult {
-                        id,
-                        vector_score: None,
-                        keyword_score: Some(score),
-                        final_score: score,
-                    })
-                    .collect::<Vec<_>>()
-            } else if keyword_results.is_empty() {
-                vector_results
-                    .into_iter()
-                    .map(|(id, score)| vector::ScoredResult {
-                        id,
-                        vector_score: Some(score),
-                        keyword_score: None,
-                        final_score: score,
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                match merge_strategy {
-                    MergeStrategy::Rrf { k } => {
-                        vector::rrf_merge(&vector_results, &keyword_results, k, merge_limit)
-                    }
-                    MergeStrategy::Weighted {
-                        vector_weight,
-                        keyword_weight,
-                    } => vector::hybrid_merge(
-                        &vector_results,
-                        &keyword_results,
-                        vector_weight,
-                        keyword_weight,
-                        merge_limit,
-                    ),
-                }
-            };
-            let relevance = |entry: &vector::ScoredResult| {
-                f64::from(entry.vector_score.unwrap_or_default())
-                    .max(lexical_scores.get(&entry.id).copied().unwrap_or_default())
-            };
-            if let Some(minimum) = minimum {
-                merged.retain(|entry| relevance(entry) > 0.0 && relevance(entry) >= minimum);
-            }
-            merged.truncate(limit);
-
-            let mut results = Vec::with_capacity(merged.len());
-            if !merged.is_empty() {
-                let placeholders = (1..=merged.len())
-                    .map(|index| format!("?{index}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let sql = format!(
-                    "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by, keywords
-                     FROM memories WHERE user_id = memory_user() AND id IN ({placeholders})"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let values = merged
-                    .iter()
-                    .map(|entry| entry.id.clone())
-                    .collect::<Vec<_>>();
-                let params = values
-                    .iter()
-                    .map(|value| value as &dyn rusqlite::types::ToSql)
-                    .collect::<Vec<_>>();
-                let entries = stmt
-                    .query_map(params.as_slice(), map_entry)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-                    .into_iter()
-                    .map(|entry| (entry.id.clone(), entry))
-                    .collect::<std::collections::HashMap<_, _>>();
-                for scored in merged {
-                    if let Some(mut entry) = entries.get(&scored.id).cloned() {
-                        entry.score = Some(relevance(&scored));
-                        results.push(entry);
-                    }
-                }
-            }
-
-            if results.is_empty() && effective_mode != SearchMode::Embedding {
-                let literal = query_text
-                    .trim()
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                let pattern = format!("%{literal}%");
-                let mut stmt = conn.prepare(
-                    "SELECT id, key, content, category, created_at, session_id, namespace,
-                            importance, superseded_by, keywords
-                     FROM memories
-                     WHERE user_id = memory_user() AND superseded_by IS NULL
-                       AND (content LIKE ?1 ESCAPE '\\' OR key LIKE ?1 ESCAPE '\\' OR keywords LIKE ?1 ESCAPE '\\')
-                       AND namespace = ?2
-                       AND (?3 IS NULL OR category = ?3)
-                       AND (?4 IS NULL OR session_id = ?4)
-                       AND (?5 IS NULL OR created_at >= ?5)
-                       AND (?6 IS NULL OR created_at <= ?6)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE value = memories.id)
-                       AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value = memories.key)
-                     ORDER BY updated_at DESC, key ASC
-                     LIMIT ?9",
-                )?;
-                let rows = stmt.query_map(
-                    params![
-                        pattern,
-                        namespace,
-                        category,
-                        session_id,
-                        since,
-                        until,
-                        exclude_ids,
-                        exclude_keys,
-                        candidate_limit
-                    ],
-                    map_entry,
-                )?;
-                results = rows
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-                    .into_iter()
-                    .filter_map(|mut entry| {
-                        let score = lexical_query.score(&entry.key, &entry.content, &entry.keywords);
-                        entry.score = Some(score);
-                        minimum
-                            .is_none_or(|minimum| score > 0.0 && score >= minimum)
-                            .then_some(entry)
-                    })
-                    .take(limit)
-                    .collect();
-            }
-
-            Ok(results)
-        })
-        .await?
+    async fn recall_scoped_at(
+        &self,
+        query: MemoryQuery<'_>,
+        reference_date: Option<&str>,
+    ) -> anyhow::Result<Vec<MemoryEntry>> {
+        self.recall_scoped_at_impl(query, reference_date).await
     }
 
     async fn store_with_metadata(
@@ -1975,7 +2314,7 @@ impl Memory for SqliteMemory {
     ) -> anyhow::Result<()> {
         // No keywords supplied: keep whatever the key already carries.
         self.store_internal(
-            key, content, category, session_id, namespace, importance, None,
+            key, content, category, session_id, namespace, importance, None, None,
         )
         .await
     }
@@ -1999,6 +2338,32 @@ impl Memory for SqliteMemory {
             namespace,
             importance,
             Some(&keywords),
+            None,
+        )
+        .await
+    }
+
+    async fn store_with_details(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: &[String],
+        event_date: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let keywords = super::relevance::normalize_keywords(keywords);
+        self.store_internal(
+            key,
+            content,
+            category,
+            session_id,
+            namespace,
+            importance,
+            Some(&keywords),
+            event_date,
         )
         .await
     }

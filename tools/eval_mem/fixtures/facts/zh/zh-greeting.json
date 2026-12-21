@@ -1,0 +1,24 @@
+{
+  "id": "zh-greeting",
+  "extractor": {
+    "kind": "self-pilot"
+  },
+  "facts": [
+    {
+      "key": "zh-greeting:0",
+      "fact": "用户计划周末去杭州。",
+      "importance": 0.6,
+      "keywords": [
+        "周末",
+        "杭州"
+      ],
+      "event_date": null,
+      "source_sessions": [
+        "0"
+      ],
+      "source_turns": [
+        "0/1"
+      ]
+    }
+  ]
+}

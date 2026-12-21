@@ -530,6 +530,16 @@ pub trait Memory: Send + Sync {
             .collect())
     }
 
+    /// Scoped recall with an optional reference date for resolving relative
+    /// time expressions in the query. Defaults to `recall_scoped`.
+    async fn recall_scoped_at(
+        &self,
+        query: MemoryQuery<'_>,
+        _reference_date: Option<&str>,
+    ) -> anyhow::Result<Vec<MemoryEntry>> {
+        self.recall_scoped(query).await
+    }
+
     /// Scoped recall that also populates stored embeddings for conflict
     /// detection. Backends with native embeddings should override this.
     async fn recall_scoped_with_embeddings(
@@ -596,6 +606,27 @@ pub trait Memory: Send + Sync {
     ) -> anyhow::Result<()> {
         self.store_with_metadata(key, content, category, session_id, namespace, importance)
             .await
+    }
+
+    /// Store a memory with model-provided keywords and an optional absolute
+    /// event date (`YYYY-MM-DD`) used by time-aware retrieval. Backends that
+    /// do not persist dates fall back to `store_with_keywords`.
+    #[allow(clippy::too_many_arguments)]
+    async fn store_with_details(
+        &self,
+        key: &str,
+        content: &str,
+        category: MemoryCategory,
+        session_id: Option<&str>,
+        namespace: Option<&str>,
+        importance: Option<f64>,
+        keywords: &[String],
+        _event_date: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.store_with_keywords(
+            key, content, category, session_id, namespace, importance, keywords,
+        )
+        .await
     }
 
     /// Retrieve the top N Core memories by importance.
