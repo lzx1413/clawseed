@@ -23,6 +23,62 @@ mod state;
 mod tool_execution;
 mod turn;
 
+/// Agent-level reason a turn finished. Maps to provider stop reasons plus
+/// agent-enforced limits; ACP maps these to protocol `stopReason` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentStopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+}
+
+/// Final result of a completed turn, including why it stopped.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub text: String,
+    pub stop_reason: AgentStopReason,
+}
+
+/// Typed terminal limit error that transports can map to a normal stop
+/// reason instead of a generic failure.
+#[derive(Debug)]
+pub struct TurnLimitError {
+    stop_reason: AgentStopReason,
+    message: String,
+}
+
+impl TurnLimitError {
+    pub(crate) fn new(stop_reason: AgentStopReason, message: impl Into<String>) -> Self {
+        Self {
+            stop_reason,
+            message: message.into(),
+        }
+    }
+
+    pub fn stop_reason(&self) -> AgentStopReason {
+        self.stop_reason
+    }
+}
+
+impl std::fmt::Display for TurnLimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TurnLimitError {}
+
+/// Extract a terminal stop reason from a turn error, when it represents a
+/// protocol-visible stop (max tokens / max turn requests / refusal) rather
+/// than a transport or provider failure.
+pub fn turn_limit_stop_reason(error: &anyhow::Error) -> Option<AgentStopReason> {
+    error
+        .chain()
+        .find_map(|source| source.downcast_ref::<TurnLimitError>())
+        .map(TurnLimitError::stop_reason)
+}
+
 /// Streaming events emitted during an agent turn.
 #[derive(Debug, Clone)]
 pub enum TurnEvent {

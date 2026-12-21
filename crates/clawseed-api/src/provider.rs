@@ -197,6 +197,8 @@ pub enum StopReason {
     EndTurn,
     /// Output was truncated because the max_tokens limit was reached.
     MaxTokens,
+    /// The provider refused to continue (safety/content policy or refusal).
+    Refusal,
     /// The model stopped to invoke one or more tools.
     ToolUse,
 }

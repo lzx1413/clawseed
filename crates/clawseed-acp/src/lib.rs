@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use clawseed_agent::agent::{Agent, TurnEvent};
+use clawseed_agent::agent::{
+    Agent, AgentStopReason, TurnEvent, TurnOutcome, turn_limit_stop_reason,
+};
 use clawseed_agent::approval::ApprovalManager;
 use clawseed_agent::history::ContextCompaction;
 use clawseed_api::hook::{ApprovalDecision, ToolApprovalGate, ToolCall as HookToolCall};
@@ -263,6 +265,129 @@ impl RpcError {
         self.data = Some(data);
         self
     }
+}
+
+fn acp_stop_reason(reason: AgentStopReason) -> &'static str {
+    match reason {
+        AgentStopReason::EndTurn => "end_turn",
+        AgentStopReason::MaxTokens => "max_tokens",
+        AgentStopReason::MaxTurnRequests => "max_turn_requests",
+        AgentStopReason::Refusal => "refusal",
+    }
+}
+
+/// Redact credentials and bound length of provider/tool failure text before it
+/// crosses the ACP boundary.
+fn sanitize_error_detail(raw: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        vec![
+            (
+                Regex::new(r"sk-[A-Za-z0-9_-]{6,}").expect("secret regex"),
+                "[REDACTED]",
+            ),
+            (
+                Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+").expect("bearer regex"),
+                "Bearer [REDACTED]",
+            ),
+            (
+                Regex::new(
+                    r#"(?i)((?:api[\s_-]?key|secret|token|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',}]+"#,
+                )
+                .expect("secret assignment regex"),
+                "$1[REDACTED]",
+            ),
+        ]
+    });
+    let mut text = raw.replace(['\r', '\n', '\t'], " ");
+    for (pattern, replacement) in patterns {
+        text = pattern.replace_all(&text, *replacement).into_owned();
+    }
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.len() > 500 {
+        let mut truncated: String = chars.into_iter().take(500).collect();
+        truncated.push('…');
+        truncated
+    } else {
+        collapsed
+    }
+}
+
+fn turn_failure_to_rpc(error: &anyhow::Error) -> RpcError {
+    let raw = format!("{error:#}");
+    let lower = raw.to_ascii_lowercase();
+    let (kind, prefix) = if lower.contains("does not support image attachments") {
+        (
+            "image_unsupported",
+            "Model does not support image attachments",
+        )
+    } else if [
+        "context length",
+        "context window",
+        "maximum context",
+        "token limit",
+        "context_length_exceeded",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        ("context_overflow", "Context window exceeded")
+    } else if [
+        "401",
+        "unauthorized",
+        "authentication",
+        "invalid api key",
+        "invalid_api_key",
+        "403",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        ("authentication", "Provider authentication failed")
+    } else if ["429", "rate limit", "too many requests", "quota"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        ("rate_limit", "Provider rate limit exceeded")
+    } else if [
+        "model not found",
+        "unknown model",
+        "supported api model names",
+        "does not exist",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        ("model_unavailable", "Provider model unavailable")
+    } else if [
+        "error sending request",
+        "connection refused",
+        "timed out",
+        "timeout",
+        "network",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        ("network", "Provider network request failed")
+    } else if lower.contains("provider error") || lower.contains("all providers/models failed") {
+        ("provider", "Provider request failed")
+    } else {
+        ("agent", "Agent turn failed")
+    };
+    let detail = sanitize_error_detail(&raw);
+    let message = if detail.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}: {detail}")
+    };
+    RpcError::new(ERR_INTERNAL, message).with_data(json!({
+        "kind": kind,
+        "detail": detail,
+    }))
 }
 
 impl ServerState {
@@ -995,22 +1120,29 @@ async fn handle_session_prompt(
         }
     }
 
-    let cancelled = cancel.is_cancelled();
-    let outcome = if cancelled
+    let cancelled = cancel.is_cancelled()
         || result
             .as_ref()
             .err()
-            .is_some_and(|e| e.to_string().contains("ToolLoopCancelled"))
-    {
+            .is_some_and(clawseed_agent::agent_loop::is_tool_loop_cancelled);
+    let limit_stop = result.as_ref().err().and_then(turn_limit_stop_reason);
+    let outcome = if cancelled {
         Ok(json!({ "stopReason": "cancelled" }))
-    } else if result.is_ok() {
-        Ok(json!({ "stopReason": "end_turn" }))
     } else {
-        Err(RpcError::new(ERR_INTERNAL, "Agent turn failed"))
+        match &result {
+            Ok(turn) => Ok(json!({ "stopReason": acp_stop_reason(turn.stop_reason) })),
+            Err(error) => {
+                if let Some(reason) = limit_stop {
+                    Ok(json!({ "stopReason": acp_stop_reason(reason) }))
+                } else {
+                    Err(turn_failure_to_rpc(error))
+                }
+            }
+        }
     };
     if let Err(error) = &result
         && !cancelled
-        && !error.to_string().contains("ToolLoopCancelled")
+        && limit_stop.is_none()
     {
         tracing::error!(%error, "ACP prompt turn failed");
     }
@@ -1048,7 +1180,7 @@ async fn run_turn(
     media_refs: Vec<MediaRef>,
     cancel: CancellationToken,
 ) -> (
-    anyhow::Result<()>,
+    anyhow::Result<TurnOutcome>,
     String,
     Vec<ConversationMessage>,
     Option<ContextCompaction>,
@@ -1096,7 +1228,14 @@ async fn run_turn(
     let (result, history, compaction) = {
         let mut agent = session.agent.lock().await;
         let result = agent
-            .turn_streamed_with_media(&text, attachments, media_refs, tx, Some(cancel), debug)
+            .turn_streamed_with_media_outcome(
+                &text,
+                attachments,
+                media_refs,
+                tx,
+                Some(cancel),
+                debug,
+            )
             .await;
         let history = agent.history().to_vec();
         let compaction = agent.context_compaction().cloned();
@@ -1105,10 +1244,10 @@ async fn run_turn(
     let _ = forward.await;
     let accumulated = accumulated.lock().unwrap().clone();
     let assistant = match &result {
-        Ok(text) if !text.is_empty() => text.clone(),
+        Ok(outcome) if !outcome.text.is_empty() => outcome.text.clone(),
         _ => accumulated,
     };
-    (result.map(|_| ()), assistant, history, compaction)
+    (result, assistant, history, compaction)
 }
 
 fn image_extension(mime: &str) -> &'static str {

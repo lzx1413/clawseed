@@ -250,7 +250,20 @@ fn events(data: &str) -> anyhow::Result<Vec<StreamEvent>> {
                     cached_input_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
                 }));
             }
-            let reason = if value["type"] == "response.incomplete" {
+            let refused = response["incomplete_details"]["reason"].as_str()
+                == Some("content_filter")
+                || response["output"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["content"].as_array().is_some_and(|content| {
+                            content
+                                .iter()
+                                .any(|part| part["type"].as_str() == Some("refusal"))
+                        })
+                    })
+                });
+            let reason = if refused {
+                StopReason::Refusal
+            } else if value["type"] == "response.incomplete" {
                 StopReason::MaxTokens
             } else if response["output"]
                 .as_array()

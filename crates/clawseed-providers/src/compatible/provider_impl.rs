@@ -495,6 +495,9 @@ impl OpenAiCompatibleProvider {
             reasoning_blocks: Vec::new(),
             stop_reason: match finish_reason.as_deref() {
                 Some("length") => clawseed_api::provider::StopReason::MaxTokens,
+                Some("content_filter") | Some("refusal") => {
+                    clawseed_api::provider::StopReason::Refusal
+                }
                 Some("tool_calls") => clawseed_api::provider::StopReason::ToolUse,
                 _ => clawseed_api::provider::StopReason::EndTurn,
             },

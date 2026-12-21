@@ -779,6 +779,9 @@ pub(crate) fn sse_bytes_to_events(
                             if let Some(reason) = &choice.finish_reason {
                                 last_stop_reason = match reason.as_str() {
                                     "length" => clawseed_api::provider::StopReason::MaxTokens,
+                                    "content_filter" | "refusal" => {
+                                        clawseed_api::provider::StopReason::Refusal
+                                    }
                                     "tool_calls" => clawseed_api::provider::StopReason::ToolUse,
                                     _ => clawseed_api::provider::StopReason::EndTurn,
                                 };

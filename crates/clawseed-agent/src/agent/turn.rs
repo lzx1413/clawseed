@@ -1,6 +1,6 @@
 //! Standard and streaming agent turn orchestration.
 
-use super::{Agent, TurnEvent};
+use super::{Agent, AgentStopReason, TurnEvent, TurnLimitError, TurnOutcome};
 use crate::dispatcher::{ParsedToolCall, ToolExecutionResult};
 use anyhow::Result;
 use clawseed_api::memory_traits::{MemoryCategory, MemoryQuery, MemoryScope};
@@ -84,11 +84,32 @@ fn cancelled_error() -> anyhow::Error {
 }
 
 fn max_tool_iterations_error(limit: usize) -> anyhow::Error {
-    anyhow::anyhow!("Agent exceeded maximum tool iterations ({limit})")
+    anyhow::Error::new(TurnLimitError::new(
+        AgentStopReason::MaxTurnRequests,
+        format!("Agent exceeded maximum tool iterations ({limit})"),
+    ))
 }
 
 fn truncated_tool_call_error() -> anyhow::Error {
-    anyhow::anyhow!("Model response was truncated before tool calls completed")
+    anyhow::Error::new(TurnLimitError::new(
+        AgentStopReason::MaxTokens,
+        "Model response was truncated before tool calls completed",
+    ))
+}
+
+fn refusal_error() -> anyhow::Error {
+    anyhow::Error::new(TurnLimitError::new(
+        AgentStopReason::Refusal,
+        "Model refused the request",
+    ))
+}
+
+fn agent_stop_reason(reason: clawseed_api::provider::StopReason) -> AgentStopReason {
+    match reason {
+        clawseed_api::provider::StopReason::MaxTokens => AgentStopReason::MaxTokens,
+        clawseed_api::provider::StopReason::Refusal => AgentStopReason::Refusal,
+        _ => AgentStopReason::EndTurn,
+    }
 }
 
 #[derive(Default)]
@@ -484,6 +505,7 @@ impl Agent {
             false,
         )
         .await
+        .map(|outcome| outcome.text)
     }
 
     /// Execute a single agent turn while streaming intermediate events.
@@ -527,6 +549,29 @@ impl Agent {
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
     ) -> Result<String> {
+        self.turn_streamed_with_media_outcome(
+            user_message,
+            attachments,
+            media,
+            event_tx,
+            cancel_token,
+            debug,
+        )
+        .await
+        .map(|outcome| outcome.text)
+    }
+
+    /// Streaming turn returning both final text and the stop reason.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn turn_streamed_with_media_outcome(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<clawseed_api::provider::ImageAttachment>,
+        media: Vec<clawseed_api::media::MediaRef>,
+        event_tx: tokio::sync::mpsc::Sender<TurnEvent>,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
+        debug: bool,
+    ) -> Result<TurnOutcome> {
         let sink = TurnEventSink::channel(event_tx);
         self.run_turn(
             user_message,
@@ -551,7 +596,7 @@ impl Agent {
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
         streaming: bool,
-    ) -> Result<String> {
+    ) -> Result<TurnOutcome> {
         let generation = self.begin_learning_turn().await;
         self.current_turn_user_index = None;
         let turn_started = std::time::Instant::now();
@@ -977,14 +1022,22 @@ impl Agent {
                     self.discard_turn_artifacts();
                     return Err(cancelled_error());
                 }
+                let stop_reason = agent_stop_reason(response.stop_reason);
                 self.complete_turn(generation, user_message, &final_text, messages, tool_specs)
                     .await;
-                return Ok(final_text);
+                return Ok(TurnOutcome {
+                    text: final_text,
+                    stop_reason,
+                });
             }
 
             if response.stop_reason == clawseed_api::provider::StopReason::MaxTokens {
                 self.discard_turn_artifacts();
                 return Err(truncated_tool_call_error());
+            }
+            if response.stop_reason == clawseed_api::provider::StopReason::Refusal {
+                self.discard_turn_artifacts();
+                return Err(refusal_error());
             }
             if iteration + 1 >= max_iterations {
                 self.discard_turn_artifacts();

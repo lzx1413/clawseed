@@ -1252,6 +1252,9 @@ impl GeminiProvider {
             .and_then(|c| c.finish_reason.as_deref())
             .map(|r| match r {
                 "MAX_TOKENS" | "RECITATION" => clawseed_api::provider::StopReason::MaxTokens,
+                "SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" => {
+                    clawseed_api::provider::StopReason::Refusal
+                }
                 _ => clawseed_api::provider::StopReason::EndTurn,
             })
             .unwrap_or(clawseed_api::provider::StopReason::EndTurn);

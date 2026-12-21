@@ -694,6 +694,25 @@ fn captured_request_json(raw: &str) -> Value {
     serde_json::from_str(body).unwrap()
 }
 
+async fn start_mock_openai_error(status: &'static str, body: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let body = body.clone();
+            tokio::spawn(async move {
+                let _ = read_http_request(&mut socket).await;
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
 #[tokio::test]
 async fn resource_link_prompt_blocks_are_mapped_without_fetching() {
     let temp = tempfile::tempdir().unwrap();
@@ -1450,4 +1469,109 @@ async fn resume_preserves_image_attachments_and_sends_them_again() {
     );
     assert!(resumed.contains("describe this screenshot"));
     assert!(resumed.contains("follow up question"));
+}
+
+async fn prompt_stop_reason(base_url: &str, configure: impl FnOnce(&mut Config)) -> Value {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut config = mock_provider_config(temp.path(), base_url);
+    configure(&mut config);
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "test stop reason" }]
+            }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn maps_max_tokens_refusal_and_max_turn_requests_stop_reasons() {
+    let base =
+        start_mock_openai_script(vec![vec![sse_text("partial answer"), sse_finish("length")]])
+            .await;
+    let response = prompt_stop_reason(&base, |_| {}).await;
+    assert_eq!(response["result"]["stopReason"], "max_tokens", "{response}");
+
+    let base = start_mock_openai_script(vec![vec![
+        sse_text("cannot comply"),
+        sse_finish("content_filter"),
+    ]])
+    .await;
+    let response = prompt_stop_reason(&base, |_| {}).await;
+    assert_eq!(response["result"]["stopReason"], "refusal", "{response}");
+
+    let args = json!({"function": "add", "values": [1, 2]}).to_string();
+    let base = start_mock_openai_script(vec![vec![
+        sse_tool_call("call_limit", "calculator", &args),
+        sse_finish("tool_calls"),
+    ]])
+    .await;
+    let response = prompt_stop_reason(&base, |config| {
+        config.agent.max_tool_iterations = 1;
+    })
+    .await;
+    assert_eq!(
+        response["result"]["stopReason"], "max_turn_requests",
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn provider_errors_are_classified_and_secrets_redacted() {
+    let secret = "sk-super-secret-value-123456";
+    let body = json!({
+        "error": {
+            "message": format!("Authentication Fails, Your api key: {secret} is invalid"),
+            "type": "authentication_error"
+        }
+    })
+    .to_string();
+    let base = start_mock_openai_error("401 Unauthorized", body).await;
+    let response = prompt_stop_reason(&base, |_| {}).await;
+    assert_eq!(response["error"]["code"], -32603, "{response}");
+    assert_eq!(response["error"]["data"]["kind"], "authentication");
+    let message = response["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Provider authentication failed"),
+        "{message}"
+    );
+    let serialized = response.to_string();
+    assert!(
+        !serialized.contains(secret),
+        "secret leaked in ACP error: {serialized}"
+    );
+    assert!(message.contains("[REDACTED]"), "{message}");
+}
+
+#[tokio::test]
+async fn context_overflow_error_is_classified() {
+    let body = json!({
+        "error": {
+            "message": "This model's maximum context length is 131072 tokens",
+            "type": "invalid_request_error"
+        }
+    })
+    .to_string();
+    let base = start_mock_openai_error("400 Bad Request", body).await;
+    let response = prompt_stop_reason(&base, |_| {}).await;
+    assert_eq!(response["error"]["code"], -32603, "{response}");
+    assert_eq!(response["error"]["data"]["kind"], "context_overflow");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Context window exceeded")
+    );
 }

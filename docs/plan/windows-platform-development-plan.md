@@ -56,6 +56,7 @@ dsh-Go Windows UI
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
 | ACP 图片输入与媒体准入 | 已实现 | `initialize` 声明 `promptCapabilities.image=true`；解析 ACP `image` block 并准入会话媒体；ACP 绑定本地 `MediaAdmitter`，`read_image`/`media_read` 可用；DeepSeek 默认支持 vision，工具媒体映射到 `tool_call_update` |
 | ACP 结构化会话恢复 | 已实现 | `session/resume` 持久化并逐字节恢复 provider-visible 完整历史（系统提示、enriched user 内容与动态上下文标记、assistant tool_calls/tool results、media/attachment 引用）；旧版纯文本 transcript 保持兼容 |
+| ACP stopReason 与结构化错误 | 已实现 | 支持 `end_turn`/`cancelled`/`max_tokens`/`max_turn_requests`/`refusal`；Provider 错误按鉴权/限流/上下文/网络/模型分类并脱敏返回 ACP error.data.kind + 可读 message |
 | Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
 | `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |
@@ -72,7 +73,6 @@ dsh-Go Windows UI
 - Windows 上使用 `--no-default-features --features acp` 规避 `local-embedding`，本地 ONNX embedding 不可用；
 - API key 当前存在明文 `clawseed.toml`；
 - ACP 可选能力未完整：`configOptions`/模型切换、`usage_update`、完整 `stopReason`、`session/load`、MCP；
-- dsh-Go 中 ClawSeed 的 Provider 错误目前只显示通用 `Agent turn failed`，可诊断性不足。
 
 ## 3. 阶段路线
 

@@ -969,6 +969,9 @@ impl BedrockProvider {
     fn parse_converse_response(response: ConverseResponse) -> ProviderChatResponse {
         let stop_reason = match response.stop_reason.as_deref() {
             Some("max_tokens") => clawseed_api::provider::StopReason::MaxTokens,
+            Some("guardrail_intervened") | Some("content_filtered") | Some("refusal") => {
+                clawseed_api::provider::StopReason::Refusal
+            }
             Some("tool_use") => clawseed_api::provider::StopReason::ToolUse,
             _ => clawseed_api::provider::StopReason::EndTurn,
         };

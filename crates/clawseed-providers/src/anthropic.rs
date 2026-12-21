@@ -942,6 +942,7 @@ impl AnthropicProvider {
             reasoning_blocks,
             stop_reason: match stop_reason.as_deref() {
                 Some("max_tokens") => clawseed_api::provider::StopReason::MaxTokens,
+                Some("refusal") => clawseed_api::provider::StopReason::Refusal,
                 Some("tool_use") => clawseed_api::provider::StopReason::ToolUse,
                 _ => clawseed_api::provider::StopReason::EndTurn,
             },
@@ -1176,6 +1177,7 @@ impl AnthropicProvider {
                             );
                             clawseed_api::provider::StopReason::MaxTokens
                         }
+                        "refusal" => clawseed_api::provider::StopReason::Refusal,
                         "tool_use" => clawseed_api::provider::StopReason::ToolUse,
                         _ => {
                             tracing::debug!(

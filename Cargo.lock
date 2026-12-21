@@ -505,6 +505,7 @@ dependencies = [
  "clawseed-config",
  "hex",
  "image",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
