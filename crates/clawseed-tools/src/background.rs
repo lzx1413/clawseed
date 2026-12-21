@@ -699,6 +699,23 @@ mod tests {
         }
     }
 
+    /// Reopen a store until the OS releases a lock possibly inherited by a
+    /// concurrently forked child in another test. Production files are
+    /// close-on-exec, so this only races across a fork/exec window.
+    fn persistent_restoring(
+        directory: &std::path::Path,
+        job_id: &str,
+    ) -> Arc<BackgroundJobManager> {
+        for _ in 0..200 {
+            let manager = BackgroundJobManager::persistent(directory.to_path_buf(), None);
+            if manager.status(job_id).is_some() {
+                return manager;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        BackgroundJobManager::persistent(directory.to_path_buf(), None)
+    }
+
     #[test]
     fn restores_results_marks_interrupted_jobs_and_excludes_other_owners() {
         let directory = tempfile::tempdir().unwrap();
@@ -710,7 +727,7 @@ mod tests {
             store.save(&interrupted).unwrap();
             std::fs::write(directory.path().join("damaged.json"), b"broken").unwrap();
         }
-        let manager = BackgroundJobManager::persistent(directory.path().into(), None);
+        let manager = persistent_restoring(directory.path(), &finished.job_id);
         assert_eq!(
             manager.status(&finished.job_id).unwrap().stdout,
             "saved output"
@@ -728,7 +745,7 @@ mod tests {
         assert!(second.status(&finished.job_id).is_none());
         assert_eq!(second.summary()["storage_available"], true);
         drop(manager);
-        let reopened = BackgroundJobManager::persistent(directory.path().into(), None);
+        let reopened = persistent_restoring(directory.path(), &interrupted.job_id);
         assert!(!reopened.storage_error);
         assert_eq!(
             reopened
