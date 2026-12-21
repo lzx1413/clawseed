@@ -1580,6 +1580,10 @@ pub async fn load_plugin_tools_with_mounts(
     config: &PluginsConfig,
     mounts: &[clawseed_api::tool_context::BindMount],
 ) -> Vec<PluginToolRegistration> {
+    if !crate::plugin_runtime_available() {
+        tracing::debug!("plugin runtime is unavailable on this platform; skipping plugin loading");
+        return Vec::new();
+    }
     // Sessions that died with the process (app update, force stop, crash) leave
     // their task directory behind, including a full workspace snapshot. Reclaim
     // them once per process, even when no plugin is installed any more.

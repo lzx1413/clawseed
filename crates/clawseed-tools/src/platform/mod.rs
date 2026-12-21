@@ -17,6 +17,11 @@ pub(crate) mod unix;
 #[cfg(any(windows, test))]
 pub(crate) mod windows;
 
+/// Whether a local CETP plugin execution runtime is available on this target.
+pub fn plugin_runtime_available() -> bool {
+    cfg!(unix)
+}
+
 /// Active plugin runtime adapter for this target.
 pub(crate) fn plugin_runtime() -> &'static dyn plugins::PluginRuntime {
     #[cfg(unix)]

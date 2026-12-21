@@ -39,6 +39,7 @@ pub mod memory_update;
 pub mod model_routing_config;
 pub mod pdf_read;
 pub(crate) mod platform;
+pub use platform::plugin_runtime_available;
 pub mod plugin_create;
 pub mod plugins;
 pub mod read_image;

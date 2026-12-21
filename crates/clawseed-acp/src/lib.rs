@@ -608,6 +608,9 @@ async fn build_session(
         persona_id: None,
     }));
     agent.set_tool_workspace_dir(cwd.clone());
+    // ACP stdio is not an interactive TTY; the default CLI ask_user handler
+    // would always fail, so never advertise ask_user to the model here.
+    agent.unregister_tool("ask_user");
     if !history.is_empty() {
         let messages: Vec<ChatMessage> = history
             .iter()

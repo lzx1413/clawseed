@@ -706,6 +706,12 @@ impl Agent {
         self.tool_workspace_dir = Some(dir);
     }
 
+    /// Remove a tool from this agent's registry (used by ACP for tools that
+    /// require a local interactive TTY).
+    pub fn unregister_tool(&mut self, name: &str) -> bool {
+        self.tool_registry.unregister(name)
+    }
+
     /// Bind session-scoped media admission for tools. The gateway injects it
     /// when session persistence is available; without it tools report that
     /// media admission is unavailable instead of exposing local paths.

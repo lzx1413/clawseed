@@ -1497,3 +1497,44 @@ async fn windows_file_write_rejects_junction_escape() {
     assert!(!result.success, "file_write should reject junction escapes");
     assert!(!outside.path().join("new.txt").exists());
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_registry_gates_unavailable_plugin_tools() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let names: Vec<String> = all_tools(dir.path().to_path_buf())
+        .iter()
+        .map(|t| t.name().to_string())
+        .collect();
+    assert!(names.contains(&"plugin_create".to_string()));
+    assert!(names.contains(&"plugin_list".to_string()));
+    assert!(
+        !names.contains(&"plugin_validate".to_string()),
+        "plugin_validate requires a plugin runtime and must not be registered on Windows"
+    );
+}
+
+#[tokio::test]
+async fn web_search_requires_configured_provider_key() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.web_search.enabled = true;
+    config.web_search.provider = Some("brave".into());
+    config.web_search.brave_api_key = None;
+    let none_memory = std::sync::Arc::new(clawseed_memory::none::NoneMemory::new())
+        as std::sync::Arc<dyn clawseed_api::memory_traits::Memory>;
+    let names: Vec<String> =
+        clawseed_tools::registry::all_tools(dir.path().to_path_buf(), &config, none_memory.clone())
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+    assert!(!names.contains(&"web_search_tool".to_string()));
+
+    config.web_search.brave_api_key = Some("test-key".into());
+    let names: Vec<String> =
+        clawseed_tools::registry::all_tools(dir.path().to_path_buf(), &config, none_memory)
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+    assert!(names.contains(&"web_search_tool".to_string()));
+}

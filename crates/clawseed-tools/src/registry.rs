@@ -278,7 +278,9 @@ pub fn all_tools_with_runtime(
         workspace_dir.clone(),
         config.plugins.clone(),
     )));
-    tools.push(Box::new(PluginValidateTool::new()));
+    if crate::platform::plugin_runtime_available() {
+        tools.push(Box::new(PluginValidateTool::new()));
+    }
 
     // Skill tool: only include when skill system is enabled
     if config.skills.enabled {
@@ -302,11 +304,11 @@ pub fn all_tools_with_runtime(
         )));
     }
 
-    // web_search: only include when enabled
+    // web_search: only include when enabled and the selected provider is configured.
     if config.web_search.enabled {
         let provider = config.web_search.provider.clone().unwrap_or_default();
         let search_tool = WebSearchTool::new_with_config(
-            provider,
+            provider.clone(),
             config.web_search.brave_api_key.clone(),
             config.web_search.searxng_instance_url.clone(),
             config.web_search.tavily_api_key.clone(),
@@ -317,7 +319,43 @@ pub fn all_tools_with_runtime(
             Some(id) => search_tool.with_deepseek_channel(config.providers.channel_credentials(id)),
             None => search_tool.with_deepseek_api_key(resolve_deepseek_search_key(config)),
         };
-        tools.push(Box::new(search_tool));
+        let route =
+            crate::web_search_provider_routing::resolve_web_search_provider(&provider).route;
+        let configured = match route {
+            crate::web_search_provider_routing::WebSearchProviderRoute::DuckDuckGo
+            | crate::web_search_provider_routing::WebSearchProviderRoute::Bing => true,
+            crate::web_search_provider_routing::WebSearchProviderRoute::Brave => config
+                .web_search
+                .brave_api_key
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            crate::web_search_provider_routing::WebSearchProviderRoute::Tavily => config
+                .web_search
+                .tavily_api_key
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            crate::web_search_provider_routing::WebSearchProviderRoute::SearXNG => config
+                .web_search
+                .searxng_instance_url
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            crate::web_search_provider_routing::WebSearchProviderRoute::DeepSeek => {
+                config
+                    .web_search
+                    .deepseek_provider
+                    .as_ref()
+                    .is_some_and(|id| config.providers.channel_credentials(id).is_ok())
+                    || resolve_deepseek_search_key(config).is_some()
+            }
+        };
+        if configured {
+            tools.push(Box::new(search_tool));
+        } else {
+            tracing::warn!(
+                provider = %provider,
+                "web_search is enabled but the selected provider is not configured; tool not registered"
+            );
+        }
     }
 
     tools
