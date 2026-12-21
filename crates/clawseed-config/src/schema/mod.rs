@@ -1260,7 +1260,55 @@ encrypt = true
             explicit_key.as_deref(),
             explicit_url.as_deref(),
         );
+        self.apply_deepseek_env_key(&|name| std::env::var(name).ok(), explicit_key.as_deref());
         self
+    }
+
+    /// Fallback API-key injection from `DEEPSEEK_API_KEY` for the active
+    /// DeepSeek profile when neither CLAWSEED_* nor dsh-Go channel env supplied
+    /// a credential.
+    fn apply_deepseek_env_key(
+        &mut self,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        explicit_key: Option<&str>,
+    ) {
+        if explicit_key.is_some() {
+            return;
+        }
+        let Some(key) = lookup("DEEPSEEK_API_KEY")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        else {
+            return;
+        };
+        if self
+            .providers
+            .fallback
+            .as_deref()
+            .is_some_and(|id| matches!(id, "openai" | "anthropic" | "gemini"))
+        {
+            return;
+        }
+        let is_deepseek = self
+            .providers
+            .fallback
+            .as_deref()
+            .is_some_and(|id| id.to_ascii_lowercase().contains("deepseek"))
+            || self
+                .providers
+                .fallback_provider()
+                .and_then(|profile| profile.base_url.as_deref())
+                .and_then(|url| reqwest::Url::parse(url).ok())
+                .and_then(|url| url.host_str().map(|host| host == "api.deepseek.com"))
+                .unwrap_or(false);
+        if !is_deepseek {
+            return;
+        }
+        if let Some(fallback) = self.providers.fallback.clone() {
+            let profile = self.providers.models.entry(fallback).or_default();
+            profile.api_key = Some(key.clone());
+        }
+        self.providers.default_api_key = Some(key);
     }
 
     /// Apply explicit `CLAWSEED_*` provider overrides to the active profile so
@@ -1616,6 +1664,34 @@ port = 8080
 
         config.apply_explicit_provider_overrides(Some("openai"), None, None, None);
         assert_eq!(config.providers.fallback.as_deref(), Some("openai"));
+    }
+
+    #[test]
+    fn deepseek_api_key_env_overrides_deepseek_profile() {
+        let mut config = Config::default();
+        config.providers.fallback = Some("custom:https://api.deepseek.com".into());
+        config.providers.models.insert(
+            "custom:https://api.deepseek.com".into(),
+            ModelProviderConfig {
+                model: Some("deepseek-chat".into()),
+                base_url: Some("https://api.deepseek.com".into()),
+                ..Default::default()
+            },
+        );
+        let lookup = dsh_env(&[("DEEPSEEK_API_KEY", "env-key")]);
+        config.apply_deepseek_env_key(&lookup, None);
+        assert_eq!(
+            config.providers.models["custom:https://api.deepseek.com"]
+                .api_key
+                .as_deref(),
+            Some("env-key")
+        );
+
+        let mut openai = Config::default();
+        openai.providers.fallback = Some("openai".into());
+        let lookup = dsh_env(&[("DEEPSEEK_API_KEY", "env-key")]);
+        openai.apply_deepseek_env_key(&lookup, None);
+        assert!(!openai.providers.models.contains_key("openai"));
     }
 
     #[test]
