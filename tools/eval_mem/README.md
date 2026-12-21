@@ -50,7 +50,7 @@ LongMemEval 的 30 道拒答题保留逐题结果，从证据召回指标分母�
 
 ## 混合召回对照
 
-运行 `--hybrid` 使用 Android assets 中的 gte-multilingual-base INT8 权重和 tokenizer。评测直接调用 ClawSeed 的 LocalOnnxEmbedding，使用 Hybrid 模式和默认 RRF(k=60)。每题验证存储的向量数量、维度和查询向量。Linux 主机需要与项目 ort 绑定兼容的 libonnxruntime.so，可通过 ORT_DYLIB_PATH 指定。模型文件直接从仓库读取。
+运行 `--hybrid` 使用 Android assets 中的 gte-multilingual-base INT8 权重和 tokenizer。评测直接调用 ClawSeed 的 LocalOnnxEmbedding，使用 Hybrid 模式和默认 RRF(k=60)，弹性向量默认 128 维（`--embedding-dims 128`，支持 128–768）。`summary.json` 会记录 `embedding_model` 与 `embedding_dims`。每题验证存储的向量数量、维度和查询向量。Linux 主机需要与项目 ort 绑定兼容的 libonnxruntime.so，可通过 ORT_DYLIB_PATH 指定。模型文件直接从仓库读取。
 
 ## 总结后记忆的召回
 
@@ -75,8 +75,9 @@ python3 tools/eval_mem/eval_facts.py --suite zh
 # 单个 LongMemEval 题的 pilot 事实（fixtures/facts/longmemeval-s/eac54add.json）
 python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --ids eac54add
 
-# 实时抽取 + 问答/裁判（需要 provider key，见下）
-python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --extract --qa --max-tokens 500000
+# 实时抽取 + Hybrid 128 维检索 + 问答/裁判（需要 provider key，见下）
+python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --seed 42 \
+  --extract --hybrid --embedding-dims 128 --qa --k 5 --qa-k 10 --max-tokens 500000
 ```
 
 - 事实缓存位于 `--facts-dir`（默认 `tools/eval_mem/fixtures/facts/<suite>/<question-id>.json`）；`--extract` 只补缺失题目并复用已有缓存。
@@ -116,7 +117,7 @@ python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --seed 42
 - `--retrieval-mode legacy`：检索时关闭新信号（实体/时间/recency）、词形归一、扩展停用词、IDF/BM25 融合，并恢复旧注入排序
 - `--consolidate`：抽取后做 LLM 事实合并/去重（缓存为 `<id>.consolidated.json`）
 
-`summary.json` 会记录 `legacy_prompt`、`retrieval_mode`、`consolidated`、`qa_k` 与 `signal_weights`，便于区分实验组。旧 prompt 的抽取缓存应与新 prompt 分目录存放（例如 `--facts-dir results/real-facts-legacy`）。
+`summary.json` 会记录 `legacy_prompt`、`retrieval_mode`、`consolidated`、`qa_k`、`signal_weights`，以及 `sample`、`seed`、`sampled_ids`、`embedding_dims`、`extract_chunk_chars`、`extract_min_importance`、`total_facts`，便于复现和区分实验组。旧 prompt 的抽取缓存应与新 prompt 分目录存放（例如 `--facts-dir results/real-facts-legacy`）；更换抽取参数时也应使用独立的 `--facts-dir`。
 
 ### 事实数量上限（默认 2× 旧方案）
 
@@ -124,10 +125,23 @@ python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --seed 42
 
 默认使用 **`--fact-cap-mode merge`**：按来源顺序把相邻事实合并成更长的事实条目（保留全部原文、来源与关键词），合并结果缓存为 `<id>.capped-merge.json`（有 `--consolidate` 则为 `<id>.consolidated.capped-merge.json`）。也支持 `--fact-cap-mode select`：调用 `eval_fact_runtime` 的 `select` op 让 LLM 选出高价值事实（结果缓存为 `<id>.capped-select.json`），但会丢弃部分事实，质量风险更高。`summary.json` 会记录 `fact_cap_ratio` 与 `fact_cap_mode`。
 
+### 最新基准结果（10 题分层样本，seed 42）
+
+口径：`--suite longmemeval-s --sample 10 --seed 42`，粗粒度 consolidated prompt，`--extract-chunk-chars 50000`，`--extract-min-importance 0.0`，`--fact-cap-ratio 0`，Hybrid K=5、QA top-10。抽取阶段事实总数 **970**，对比旧 Android prompt 基线 **496**（1.96×，≤2× 上限）。
+
+| 检索维度 | recall.turn | recall.session | injection.turn | injection.session | QA |
+|---|---:|---:|---:|---:|---:|
+| 768 维基线 | 0.852 | 0.870 | 0.889 | 0.852 | 0.80 |
+| 128 维（当前默认） | 0.852 | 0.870 | 1.000 | 0.963 | 0.70 |
+
+说明：两次运行使用相同 970 条事实与同一 QA/judge 模型；128 维的一项 QA 差异来自回答模型对同一组 top-5 事实的答题失误。完整逐迭代记录见 `docs/plan/memory-upgrade-plan.md`。
+
 ### 抽取数量控制参数（不直接截断输出）
 
 新 prompt 默认按“粗粒度”抽取：同一 session/话题优先合并为 1 条事实，仅在不同高价值话题时拆成 2 条。评测默认参数：
 
 - `--extract-chunk-chars 50000`：按 session 级输入，减少 6,000 字符切分导致的碎片事实
-- `--extract-min-importance 0.5`：按重要性参数过滤低价值事实（0.3/low 不入库）
-- 设 `--fact-cap-ratio 0` 可关闭事后 merge/select，验证抽取阶段本身是否落在 2× 基线内
+- `--extract-min-importance 0.0`：默认保留全部重要性级别；需要过滤低价值事实时可设为 `0.5`
+- `--extract-jobs 2`：默认抽取并发为 2，避免兼容端点限流（429）
+- `--embedding-dims 128`：Hybrid 事实检索默认 128 维，可用 `128–768` 覆盖
+- 设 `--fact-cap-ratio 0`（默认）可关闭事后 merge/select，验证抽取阶段本身是否落在 2× 基线内

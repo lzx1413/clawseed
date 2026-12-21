@@ -20,11 +20,14 @@ from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
-from eval import DATA, HERE, ROOT, build, convert, evaluate_cases, read_array, stratified_ids
+from eval import (
+    DATA, HERE, ROOT, build, convert, effective_embedding_dims, evaluate_cases,
+    read_array, stratified_ids,
+)
 
 FACTS_ROOT = HERE / "fixtures" / "facts"
 DATE_RE = re.compile(r"(\d{4})[/-](\d{2})[/-](\d{2})")
-EXCHANGE_BUDGET = 6000
+EXCHANGE_BUDGET = 50000
 
 
 def build_fact_runtime():
@@ -287,7 +290,14 @@ def extract_facts(case, binary, model=None, max_items=8, budget=None, workers=1,
     payload = {
         "id": case["id"],
         "facts": facts,
-        "extractor": {"kind": "llm", "model": model},
+        "extractor": {
+            "kind": "llm",
+            "model": model,
+            "legacy_prompt": legacy_prompt,
+            "chunk_chars": chunk_chars,
+            "min_importance": min_importance,
+            "max_items": max_items,
+        },
     }
     if failures:
         payload["extraction_failures"] = failures
@@ -660,8 +670,8 @@ def main():
     parser.add_argument("--facts-dir", type=Path, default=FACTS_ROOT)
     parser.add_argument("--extract", action="store_true",
                         help="Extract missing facts with the LLM helper (requires provider config)")
-    parser.add_argument("--extract-jobs", type=int, default=4,
-                        help="Parallel extraction requests per question (default 4)")
+    parser.add_argument("--extract-jobs", type=int, default=2,
+                        help="Parallel extraction requests per question (default 2)")
     parser.add_argument("--extract-chunk-chars", type=int, default=50000,
                         help="Soft chunk budget in characters for extraction (default 50000)")
     parser.add_argument("--extract-min-importance", type=float, default=0.0,
@@ -685,14 +695,33 @@ def main():
     parser.add_argument("--hybrid", action="store_true", help="Use local embedding model for fact retrieval")
     parser.add_argument("--embedding-dims", type=int, default=None,
                         help="Elastic dense embedding dimension for local GTE (128-768, default 128)")
+    parser.add_argument("--entity-weight", type=float, default=None,
+                        help="Override entity boost weight (0 disables)")
+    parser.add_argument("--temporal-weight", type=float, default=None,
+                        help="Override temporal boost weight (0 disables)")
+    parser.add_argument("--recency-weight", type=float, default=None,
+                        help="Override recency boost weight (0 disables)")
     args = parser.parse_args()
+    try:
+        embedding_dims = effective_embedding_dims(args.hybrid, args.embedding_dims)
+    except ValueError as error:
+        parser.error(str(error))
+    weights = {
+        "entity_boost_weight": args.entity_weight,
+        "temporal_boost_weight": args.temporal_weight,
+        "recency_boost_weight": args.recency_weight,
+    }
 
+    sampled_ids = None
     if args.suite == "zh":
+        if args.sample:
+            parser.error("--sample applies only to longmemeval-s")
         cases = json.loads((HERE / "zh.json").read_text())
     else:
         subprocess.run([HERE / "download.sh"], check=True)
         if args.sample:
-            selected = set(stratified_ids(DATA, args.sample, args.seed))
+            sampled_ids = stratified_ids(DATA, args.sample, args.seed)
+            selected = set(sampled_ids)
             cases = [convert(row) for row in read_array(DATA) if row["question_id"] in selected]
         else:
             cases = [convert(row) for row in read_array(DATA)]
@@ -788,7 +817,7 @@ def main():
                 "reference_date": case.get("reference_date"),
                 "k": max(args.k, args.qa_k if args.qa else args.k),
                 "legacy_retrieval": args.retrieval_mode == "legacy",
-                "embedding_dims": args.embedding_dims,
+                "embedding_dims": embedding_dims,
                 "facts": [
                     {key: fact.get(key) for key in ("key", "fact", "keywords", "event_date", "importance")}
                     for fact in facts
@@ -797,7 +826,10 @@ def main():
             retrieval_cases.append(item)
 
         retrieval_k = max(args.k, args.qa_k if args.qa else args.k)
-        evaluated = evaluate_cases(retrieval_binary, retrieval_cases, retrieval_k, model_dir, args.jobs)
+        evaluated = evaluate_cases(
+            retrieval_binary, retrieval_cases, retrieval_k, model_dir, args.jobs,
+            weights=weights,
+        )
 
         out = HERE / "results" / f"facts-{args.suite}-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         out.mkdir(parents=True)
@@ -880,7 +912,18 @@ def main():
             "retrieval_mode": args.retrieval_mode,
             "fact_cap_ratio": args.fact_cap_ratio,
             "fact_cap_mode": args.fact_cap_mode,
-            "embedding_dims": args.embedding_dims,
+            "sample": args.sample,
+            "seed": args.seed,
+            "sampled_ids": sampled_ids,
+            "extract_chunk_chars": args.extract_chunk_chars,
+            "extract_min_importance": args.extract_min_importance,
+            "extract_jobs": args.extract_jobs,
+            "embedding_model": str(model_dir) if args.hybrid else None,
+            "embedding_dims": embedding_dims,
+            "signal_weights": {
+                key: value for key, value in weights.items() if value is not None
+            },
+            "total_facts": sum(len(facts) for facts in facts_by_case.values()),
             "scores": scores,
         }
         if budget is not None:

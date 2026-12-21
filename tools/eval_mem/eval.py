@@ -51,6 +51,21 @@ def _question_group(row):
     return row["question_type"]
 
 
+DEFAULT_EMBEDDING_DIMS = 128
+
+
+def effective_embedding_dims(hybrid, dims):
+    """Resolve and validate the local GTE elastic dimension for a run."""
+    if not hybrid:
+        if dims is not None:
+            raise ValueError("--embedding-dims requires --hybrid")
+        return None
+    value = DEFAULT_EMBEDDING_DIMS if dims is None else dims
+    if not 128 <= value <= 768:
+        raise ValueError("--embedding-dims must be between 128 and 768")
+    return value
+
+
 def stratified_ids(path, count, seed):
     """Pick a deterministic proportional sample across question types."""
     groups = defaultdict(list)
@@ -116,7 +131,7 @@ def score(case, ranked):
     return metrics
 
 
-def evaluate_chunk(binary, cases, k, model_dir, weights=None):
+def evaluate_chunk(binary, cases, k, model_dir, weights=None, embedding_dims=None):
     payload = []
     for case in cases:
         item = {key: case[key] for key in ("query", "queries", "history", "facts", "reference_date", "legacy_retrieval", "embedding_dims") if key in case}
@@ -125,6 +140,8 @@ def evaluate_chunk(binary, cases, k, model_dir, weights=None):
             item["model_dir"] = str(model_dir)
         if weights:
             item.update({key: value for key, value in weights.items() if value is not None})
+        if embedding_dims is not None:
+            item["embedding_dims"] = embedding_dims
         payload.append(json.dumps(item))
     proc = subprocess.run([binary, "--batch"], input="\n".join(payload) + "\n",
                           text=True, capture_output=True)
@@ -141,12 +158,17 @@ def evaluate_chunk(binary, cases, k, model_dir, weights=None):
     return rows
 
 
-def evaluate_cases(binary, cases, k, model_dir, jobs, weights=None):
+def evaluate_cases(binary, cases, k, model_dir, jobs, weights=None, embedding_dims=None):
     results = [None] * len(cases)
     chunks = [cases[index::jobs] for index in range(jobs) if cases[index::jobs]]
     with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
         parts = list(
-            pool.map(lambda chunk: evaluate_chunk(binary, chunk, k, model_dir, weights), chunks)
+            pool.map(
+                lambda chunk: evaluate_chunk(
+                    binary, chunk, k, model_dir, weights, embedding_dims
+                ),
+                chunks,
+            )
         )
     for offset, chunk_rows in enumerate(parts):
         for position, row in enumerate(chunk_rows):
@@ -172,6 +194,8 @@ def main():
     parser.add_argument("--k", type=positive, default=5)
     parser.add_argument("--jobs", type=positive, default=2)
     parser.add_argument("--hybrid", action="store_true", help="Use the bundled Android GTE INT8 model")
+    parser.add_argument("--embedding-dims", type=int, default=None,
+                        help="Elastic dense dimension for local GTE, 128-768 (default 128)")
     parser.add_argument("--entity-weight", type=float, default=None,
                         help="Override entity boost weight (0 disables)")
     parser.add_argument("--temporal-weight", type=float, default=None,
@@ -179,6 +203,10 @@ def main():
     parser.add_argument("--recency-weight", type=float, default=None,
                         help="Override recency boost weight (0 disables)")
     args = parser.parse_args()
+    try:
+        embedding_dims = effective_embedding_dims(args.hybrid, args.embedding_dims)
+    except ValueError as error:
+        parser.error(str(error))
     weights = {
         "entity_boost_weight": args.entity_weight,
         "temporal_boost_weight": args.temporal_weight,
@@ -208,7 +236,10 @@ def main():
     with (out / "questions.jsonl").open("w") as log:
         cases = islice(cases, args.limit) if args.limit else cases
         while batch := list(islice(cases, chunk_size)):
-            for row in evaluate_cases(binary, batch, args.k, model_dir, args.jobs, weights):
+            for row in evaluate_cases(
+                binary, batch, args.k, model_dir, args.jobs, weights,
+                embedding_dims=embedding_dims,
+            ):
                 print(json.dumps(row, ensure_ascii=False), file=log, flush=True)
                 group = "abstention" if row.get("abstention") else row.get("type", "zh")
                 for key, value in row["metrics"].items():
@@ -221,6 +252,7 @@ def main():
               for group, metrics in values.items()}
     report = dict(suite=args.suite, k=args.k, questions=count, scores=scores)
     report["embedding_model"] = str(model_dir) if args.hybrid else None
+    report["embedding_dims"] = embedding_dims
     report["sample"] = args.sample
     report["seed"] = args.seed
     report["sampled_ids"] = sampled_ids

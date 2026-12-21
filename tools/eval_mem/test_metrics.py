@@ -4,10 +4,19 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from eval import score, stratified_ids
+from eval import effective_embedding_dims, score, stratified_ids
 
 
 class MetricsTest(unittest.TestCase):
+    def test_effective_embedding_dims_defaults_and_validation(self):
+        self.assertEqual(effective_embedding_dims(True, None), 128)
+        self.assertEqual(effective_embedding_dims(True, 768), 768)
+        self.assertIsNone(effective_embedding_dims(False, None))
+        with self.assertRaises(ValueError):
+            effective_embedding_dims(True, 64)
+        with self.assertRaises(ValueError):
+            effective_embedding_dims(False, 128)
+
     def test_partial_turn_coverage_and_session_deduplication(self):
         case = {"gold": ["1/0", "1/2", "3/0"], "gold_sessions": ["1", "3"]}
         ranked = {"recall": ["1/0", "1/1"], "injection": ["1/0", "1/2", "3/0"]}
