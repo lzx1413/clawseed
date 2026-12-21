@@ -407,3 +407,32 @@ LongMemEval-S 全量 500 题的数据规模：平均每题 47.7 个 session、49
 - 评测参数默认值对齐策略：`--extract-chunk-chars 50000`、`--extract-min-importance 0.0`、事后 `--fact-cap-ratio` 默认改为 `0`（不做事后 merge/select 截断）。
 - 验证：10 题 OpenCode DeepSeek 1214 抽取总数 970（旧方案 496，1.96×，满足 ≤2×）；Hybrid K=5 / QA top-10 指标 recall.turn 0.852、recall.session 0.870、injection.turn 0.889、injection.session 0.852、QA 0.80。
 - 测试：agent/memory/config 相关测试与 clippy/fmt 通过。
+
+### 迭代十三：修复 deferred embedding 死分支（2026-12-21）
+
+- 问题：`store_internal` 在写入前调用 `get_or_compute_embedding()`，导致 `defer_embedding=true` 时仍同步推理，`spawn_deferred_embedding` 分支实际不可达。
+- 修复：
+  - 新增 `get_cached_embedding()` 只查 `embedding_cache` 不触发推理。
+  - `store_internal` 在 `defer_embedding=true` 且 cache miss 时先写行（`embedding=NULL` + `embedding_content_hash`），再 `spawn_deferred_embedding` 异步计算回填；cache 命中仍同步写入；`defer_embedding=false` 保持同步推理。
+  - 后台任务回填时同时更新 `embedding_cache` 与 LRU 淘汰，避免相同内容重复推理；保留 content_hash 防陈旧覆盖。
+- 测试：新增 3 个回归测试（deferred 写入先返回并回填、cache 命中不重复推理、内容变化丢弃陈旧 embedding）；memory 全量测试与 clippy/fmt 通过。
+
+
+### 迭代十四：本地默认 128 维与已有缓存兼容（2026-12-21）
+
+- 本地 GTE 默认弹性维度从 768 改为 128（`DEFAULT_LOCAL_EMBEDDING_DIMS = 128`，`embedding_dims` 未显式配置时生效；支持 128–768 覆盖）；截断 `sentence_embedding`/pooled 向量后重新 L2 归一化。网关 status 与 Android 设置默认值同步改为 128。
+- 兼容策略（不改表结构、保留旧数据）：
+  - 打开库时若配置维度与 `embedding_cache` 条目字节长度（`dims × 4`）不一致，清理该缓存条目；`get_cached_embedding()` 命中错误长度时也删除并返回 miss，下次写入按新维度重算。
+  - 旧维度 `memories.embedding` 在打开库时清空（`embedding = NULL, embedding_content_hash = NULL`），行内容仍由关键字/BM25 检索可用；向量召回 SQL 与 `vector_search` 仍保留 `length(embedding) = dims*4` 过滤作为防御。
+  - 构造时若清理了旧维度向量则置 `needs_backfill`，即使 `backfill_on_startup=false` 也自动 arm lazy backfill，在首次非空非 BM25 检索时后台重算；`backfill_embeddings()` / `reindex()` 同时处理 `NULL` 与维度不匹配的行。
+  - `NoopEmbedding`（BM25 模式）不会清理或改动已有向量与缓存。
+- 测试：新增 768→128 迁移（清缓存、清空旧向量、关键字可查、向量过滤、backfill 重算为 512 字节并复用新缓存）、`reindex` 修复维度、Noop 保留旧向量 3 个回归测试；`clawseed-memory` 全量测试、local-embedding 单测与 clippy 通过。
+
+
+### 迭代十五：常驻“修复记忆向量”与进度（2026-12-21）
+
+- 引入 embedding 版本标识（provider/model/dims），记忆与缓存记录写入时的版本；打开库时清理长度或显式版本不匹配的向量与缓存，旧的无版本同长度向量保留并计入待修复。
+- `Memory` trait 新增 `embedding_repair_status()` / `repair_embeddings()`；`SqliteMemory` 后台分批重算缺失、维度或版本不匹配的行，记录 `running/completed/failed`、`processed/total/failed/pending/error`，并与现有 indexing 状态互斥，修复期间 Hybrid 临时降级 BM25。
+- Gateway 新增 `POST /api/memory/embeddings/repair`（鉴权同记忆管理接口），`GET /api/status` 的 `memory.embedding_repair` 返回进度与待修复数量；SQLite 表新增可空 `embedding_version` 字段与缓存 `version` 字段，兼容旧库。
+- Android 记忆设置新增常驻“修复记忆向量”区域：显示待修复数量/已完成结果/失败原因，按钮触发后每秒轮询 `/api/status` 显示确定进度条与 `processed/total`。
+- 测试：新增版本变化清理、修复进度/重复启动保护/失败保持待修复等回归测试；新增 Gateway status 与修复接口测试。

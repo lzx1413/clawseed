@@ -34,6 +34,18 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
     val state by viewModel.uiState.collectAsState()
     val config = remember(state.configToml) { Toml.parse(state.configToml) }
     val ready = state.configToml.isNotBlank() && !config.hasErrors()
+    val repairStatus = state.status?.memory?.embeddingRepair
+    LaunchedEffect(Unit) { viewModel.refreshMemoryRuntime() }
+    LaunchedEffect(repairStatus?.state, state.memoryRepairRequesting) {
+        while (true) {
+            val latest = viewModel.uiState.value
+            val running = latest.memoryRepairRequesting ||
+                latest.status?.memory?.embeddingRepair?.state == "running"
+            if (!running) break
+            kotlinx.coroutines.delay(1000)
+            viewModel.refreshMemoryRuntime()
+        }
+    }
     var autoSave by rememberSaveable(state.configToml) { mutableStateOf(config.getBoolean("memory.auto_save") == true) }
     var infer by rememberSaveable(state.configToml) { mutableStateOf(state.userModelAutoInfer) }
     var provider by rememberSaveable(state.configToml) { mutableStateOf(config.getString("memory.provider").orEmpty()) }
@@ -90,6 +102,91 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                     }) { Text(stringResource(if (organizing) R.string.memory_organizing else R.string.memory_organize_now)) }
                     organizeStats?.let { Text(stringResource(R.string.memory_organize_result, it.inspected, it.removedDuplicates)) }
                     organizeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    val backendEnabled = config.getString("memory.backend") != "none"
+                    if (backendEnabled) {
+                        val embedProvider = state.embeddingProvider.ifBlank {
+                            config.getString("memory.embedding_provider").orEmpty()
+                        }
+                        val localEmbedding = embedProvider == "local"
+                        val hasEmbedding = embedProvider.isNotBlank() ||
+                            (config.getArray("providers.embedding_routes")?.size() ?: 0) > 0
+                        val keywordOnly = config.getString("memory.search_mode").equals("bm25", ignoreCase = true)
+                        val repairAvailable = hasEmbedding && !keywordOnly &&
+                            (!localEmbedding || state.embeddingModelDownloaded)
+                        val repairRunning = repairStatus?.state == "running" || state.memoryRepairRequesting
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                stringResource(R.string.memory_repair_embeddings_title),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                stringResource(R.string.memory_repair_embeddings_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            when {
+                                repairRunning -> {
+                                    val total = repairStatus?.total ?: 0
+                                    val processed = repairStatus?.processed ?: 0
+                                    if (total > 0) {
+                                        LinearProgressIndicator(
+                                            progress = { processed.toFloat() / total },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text(
+                                            stringResource(R.string.memory_repair_progress, processed, total),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text(
+                                            stringResource(R.string.memory_repair_preparing),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                                repairStatus?.state == "failed" -> Text(
+                                    stringResource(R.string.memory_repair_failed),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                repairStatus?.state == "completed" && repairStatus.processed > 0 -> Text(
+                                    stringResource(R.string.memory_repair_completed, repairStatus.processed),
+                                )
+                                repairStatus != null && repairStatus.pending == 0 -> Text(
+                                    stringResource(R.string.memory_repair_up_to_date),
+                                )
+                                repairStatus != null && repairStatus.pending > 0 -> Text(
+                                    stringResource(R.string.memory_repair_pending, repairStatus.pending),
+                                )
+                            }
+                            if (repairStatus?.state == "failed") {
+                                repairStatus.error?.let {
+                                    Text(it, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            state.memoryRepairError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error)
+                            }
+                            if (!repairAvailable) {
+                                Text(
+                                    stringResource(R.string.memory_repair_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            ClawSeedTextButton(
+                                enabled = repairAvailable && !repairRunning && !state.isSaving,
+                                onClick = { viewModel.repairMemoryEmbeddings() },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (repairRunning) R.string.memory_repair_running
+                                        else R.string.memory_repair_action
+                                    )
+                                )
+                            }
+                        }
+                    }
                     ProviderModelSelector(
                         providerId = provider, modelName = model,
                         availableProviders = listOf(followChat) + profiles.map { it.copy(models = catalogs[it.id] ?: it.models) },

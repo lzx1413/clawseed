@@ -186,9 +186,10 @@ pub async fn create_memory_with_storage_and_routes(
                 defer_embedding,
             ) {
                 Ok(mem) => {
+                    let needs_backfill = mem.needs_backfill();
                     let (entity, temporal, recency) = config.effective_signal_weights();
                     let mem = Arc::new(mem.with_signal_weights(entity, temporal, recency));
-                    if config.backfill_on_startup && mem.dimensions() > 0 {
+                    if mem.dimensions() > 0 && (config.backfill_on_startup || needs_backfill) {
                         mem.arm_lazy_backfill();
                     }
                     Ok(mem)

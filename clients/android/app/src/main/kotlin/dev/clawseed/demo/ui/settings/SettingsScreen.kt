@@ -1630,7 +1630,7 @@ private fun EmbeddingCard(
                     label = { Text("Dimensions") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text(if (isLocal) "768" else "1536") },
+                    placeholder = { Text(if (isLocal) "128" else "1536") },
                 )
 
                 if (isLocal) {

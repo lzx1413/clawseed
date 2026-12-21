@@ -29,6 +29,18 @@ data class MemoryStatus(
     @SerialName("search_mode") val searchMode: String = "hybrid",
     val count: Int = 0,
     @SerialName("semantic_search_status") val semanticSearchStatus: String? = null,
+    @SerialName("embedding_repair") val embeddingRepair: MemoryEmbeddingRepairStatus? = null,
+)
+
+/** Progress of repairing memory embeddings that do not match the active version. */
+@Serializable
+data class MemoryEmbeddingRepairStatus(
+    val state: String = "idle",
+    val processed: Int = 0,
+    val total: Int = 0,
+    val failed: Int = 0,
+    val pending: Int = 0,
+    val error: String? = null,
 )
 
 /** One configured LLM provider profile available to persona selection. */

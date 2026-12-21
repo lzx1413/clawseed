@@ -34,6 +34,7 @@ import okio.buffer
 import okio.sink
 import dev.clawseed.sdk.core.model.MemoryEntries
 import dev.clawseed.sdk.core.model.MemoryOrganizationResult
+import dev.clawseed.sdk.core.model.MemoryRepairResult
 import dev.clawseed.sdk.core.model.KnowledgeCaptureRequest
 import dev.clawseed.sdk.core.model.KnowledgeEntities
 import dev.clawseed.sdk.core.model.KnowledgeEvidence
@@ -684,6 +685,19 @@ class GatewayClient(
         runCatching {
             val body = execute(Request.Builder().url("$baseUrl/api/memory/organize").addAuth().post("".toRequestBody("application/json".toMediaType())).build()).getOrThrow()
             json.decodeFromString<MemoryOrganizationResult>(body)
+        }
+    }
+
+    suspend fun repairMemoryEmbeddings(): Result<MemoryRepairResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = execute(
+                Request.Builder()
+                    .url("$baseUrl/api/memory/embeddings/repair")
+                    .addAuth()
+                    .post("".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).getOrThrow()
+            json.decodeFromString<MemoryRepairResult>(body)
         }
     }
 

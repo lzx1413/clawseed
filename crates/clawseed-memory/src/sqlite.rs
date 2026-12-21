@@ -5,13 +5,15 @@ use anyhow::Context;
 use async_trait::async_trait;
 use chrono::Local;
 use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
-use clawseed_api::memory_traits::{MemoryQuery, MemoryScope, MergeStrategy, SearchMode};
+use clawseed_api::memory_traits::{
+    EmbeddingRepairStatus, MemoryQuery, MemoryScope, MergeStrategy, SearchMode,
+};
 use parking_lot::Mutex;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -44,6 +46,20 @@ fn escape_like(term: &str) -> String {
         .replace('_', "\\_")
 }
 
+const REPAIR_IDLE: u8 = 0;
+const REPAIR_RUNNING: u8 = 1;
+const REPAIR_COMPLETED: u8 = 2;
+const REPAIR_FAILED: u8 = 3;
+
+#[derive(Default)]
+struct RepairProgress {
+    state: AtomicU8,
+    total: AtomicUsize,
+    processed: AtomicUsize,
+    failed: AtomicUsize,
+    error: Mutex<Option<String>>,
+}
+
 /// SQLite-backed persistent memory — the brain
 ///
 /// Full-stack search engine:
@@ -56,6 +72,7 @@ pub struct SqliteMemory {
     conn: Arc<Mutex<Connection>>,
     _db_path: PathBuf,
     embedder: Arc<dyn EmbeddingProvider>,
+    embedding_version: String,
     _vector_weight: f32,
     _keyword_weight: f32,
     cache_max: usize,
@@ -66,9 +83,11 @@ pub struct SqliteMemory {
     temporal_boost_weight: f32,
     recency_boost_weight: f32,
     legacy_retrieval: bool,
+    needs_backfill: bool,
     pending_embeds: Arc<AtomicUsize>,
-    indexing: AtomicBool,
+    indexing: Arc<AtomicBool>,
     index_failed: AtomicBool,
+    repair: Arc<RepairProgress>,
     lazy_backfill: AtomicBool,
     self_weak: std::sync::OnceLock<std::sync::Weak<SqliteMemory>>,
 }
@@ -77,6 +96,12 @@ impl SqliteMemory {
     /// Return the embedding dimensions (0 = no embedding, vector search disabled).
     pub fn dimensions(&self) -> usize {
         self.embedder.dimensions()
+    }
+
+    /// True when existing memory embeddings have a different dimension than
+    /// the current embedder and need background re-embedding.
+    pub fn needs_backfill(&self) -> bool {
+        self.needs_backfill
     }
 
     /// Configure additive ranking weights for entity, temporal, and recency signals.
@@ -217,10 +242,36 @@ impl SqliteMemory {
 
         Self::init_schema(&mut conn)?;
 
+        let dims = embedder.dimensions();
+        let embedding_version = embedder.version();
+        let expected_bytes = i64::try_from(dims.saturating_mul(4)).unwrap_or(i64::MAX);
+        let needs_backfill = if dims > 0 {
+            // Embedding cache entries from a different dimension/model are not
+            // reusable; drop them so the next write recomputes with this model.
+            conn.execute(
+                "DELETE FROM embedding_cache WHERE length(embedding) != ?1 OR version != ?2",
+                params![expected_bytes, embedding_version],
+            )?;
+            // Drop incompatible vectors so the memory rows stay readable by
+            // keyword search and become eligible for lazy backfill.
+            let cleared = conn.execute(
+                "UPDATE memories SET embedding = NULL, embedding_content_hash = NULL, embedding_version = NULL
+                 WHERE embedding IS NOT NULL AND (
+                    length(embedding) != ?1
+                    OR (embedding_version IS NOT NULL AND embedding_version != ?2)
+                 )",
+                params![expected_bytes, embedding_version],
+            )?;
+            cleared > 0
+        } else {
+            false
+        };
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             _db_path: db_path.to_path_buf(),
             embedder,
+            embedding_version,
             _vector_weight: vector_weight,
             _keyword_weight: keyword_weight,
             cache_max,
@@ -231,8 +282,10 @@ impl SqliteMemory {
             temporal_boost_weight: 0.15,
             recency_boost_weight: 0.05,
             legacy_retrieval: false,
-            indexing: AtomicBool::new(false),
+            needs_backfill,
+            indexing: Arc::new(AtomicBool::new(false)),
             index_failed: AtomicBool::new(false),
+            repair: Arc::new(RepairProgress::default()),
             lazy_backfill: AtomicBool::new(false),
             self_weak: std::sync::OnceLock::new(),
             pending_embeds: Arc::new(AtomicUsize::new(0)),
@@ -295,6 +348,7 @@ impl SqliteMemory {
                 importance             REAL DEFAULT 0.5,
                 superseded_by          TEXT,
                 embedding_content_hash TEXT DEFAULT NULL,
+                embedding_version      TEXT,
                 user_id                TEXT NOT NULL DEFAULT 'owner',
                 source_status          TEXT NOT NULL DEFAULT 'unlinked',
                 keywords               TEXT NOT NULL DEFAULT '[]',
@@ -344,6 +398,7 @@ impl SqliteMemory {
                     ("importance", "REAL DEFAULT 0.5"),
                     ("superseded_by", "TEXT"),
                     ("embedding_content_hash", "TEXT"),
+                    ("embedding_version", "TEXT"),
                     ("keywords", "TEXT NOT NULL DEFAULT '[]'"),
                     ("event_date", "TEXT"),
                 ] {
@@ -381,9 +436,12 @@ impl SqliteMemory {
             if tx.table_exists(None, "embedding_cache")? {
                 tx.execute_batch("ALTER TABLE embedding_cache RENAME TO legacy_cache")?;
             }
-            tx.execute_batch("CREATE TABLE embedding_cache (
+            tx.execute_batch(
+                "CREATE TABLE embedding_cache (
                 user_id TEXT NOT NULL, content_hash TEXT NOT NULL, embedding BLOB NOT NULL,
-                created_at TEXT NOT NULL, accessed_at TEXT NOT NULL, PRIMARY KEY(user_id, content_hash))")?;
+                created_at TEXT NOT NULL, accessed_at TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id, content_hash))",
+            )?;
             if tx.table_exists(None, "legacy_cache")? {
                 let accessed = if tx.column_exists(None, "legacy_cache", "accessed_at")? {
                     "accessed_at"
@@ -391,8 +449,8 @@ impl SqliteMemory {
                     "created_at"
                 };
                 tx.execute_batch(&format!(
-                    "INSERT INTO embedding_cache SELECT 'owner', content_hash,
-                    embedding, created_at, {accessed} FROM legacy_cache;
+                    "INSERT INTO embedding_cache (user_id, content_hash, embedding, created_at, accessed_at)
+                    SELECT 'owner', content_hash, embedding, created_at, {accessed} FROM legacy_cache;
                     DROP TABLE legacy_cache;"
                 ))?;
             }
@@ -416,6 +474,9 @@ impl SqliteMemory {
             }
             if !tx.column_exists(None, "memories", "event_date")? {
                 tx.execute_batch("ALTER TABLE memories ADD COLUMN event_date TEXT")?;
+            }
+            if !tx.column_exists(None, "memories", "embedding_version")? {
+                tx.execute_batch("ALTER TABLE memories ADD COLUMN embedding_version TEXT")?;
             }
             tx.execute_batch(MEMORY_INDEX_SCHEMA)?;
             let fts_has_keywords: bool = tx.query_row(
@@ -461,10 +522,16 @@ impl SqliteMemory {
                 "CREATE TABLE IF NOT EXISTS embedding_cache (
                     user_id TEXT NOT NULL, content_hash TEXT NOT NULL, embedding BLOB NOT NULL,
                     created_at TEXT NOT NULL, accessed_at TEXT NOT NULL,
+                    version TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(user_id, content_hash));
                  CREATE INDEX IF NOT EXISTS idx_cache_accessed
                     ON embedding_cache(user_id, accessed_at);",
             )?;
+            if !tx.column_exists(None, "embedding_cache", "version")? {
+                tx.execute_batch(
+                    "ALTER TABLE embedding_cache ADD COLUMN version TEXT NOT NULL DEFAULT ''",
+                )?;
+            }
         }
         tx.pragma_update(None, "user_version", COMPAT_USER_VERSION)?;
         if !tx.table_exists(None, "memory_maintenance_pending")? {
@@ -577,6 +644,9 @@ impl SqliteMemory {
         let embedder = self.embedder.clone();
         let conn = self.conn.clone();
         let pending = self.pending_embeds.clone();
+        let embedding_version = self.embedding_version.clone();
+        #[allow(clippy::cast_possible_wrap)]
+        let cache_max = self.cache_max as i64;
 
         tokio::spawn(async move {
             // Phase 1: async embedding computation
@@ -589,9 +659,25 @@ impl SqliteMemory {
                     // Phase 2: blocking DB update
                     let updated = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
                         let conn = conn.lock();
+                        let now = Local::now().to_rfc3339();
+                        // Cache the computed vector even if the row content has
+                        // since changed; it is still valid for this content hash.
+                        conn.execute(
+                            "INSERT OR REPLACE INTO embedding_cache (user_id, content_hash, embedding, created_at, accessed_at, version)
+                             VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5)",
+                            params![content_hash, bytes, now, now, embedding_version],
+                        )?;
+                        conn.execute(
+                            "DELETE FROM embedding_cache WHERE user_id = memory_user() AND content_hash IN (
+                                SELECT content_hash FROM embedding_cache WHERE user_id = memory_user()
+                                ORDER BY accessed_at ASC
+                                LIMIT MAX(0, (SELECT COUNT(*) FROM embedding_cache WHERE user_id = memory_user()) - ?1)
+                            )",
+                            params![cache_max],
+                        )?;
                         let affected = conn.execute(
-                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND namespace = ?2 AND key = ?3 AND embedding_content_hash = ?4",
-                            params![bytes, namespace, key, content_hash],
+                            "UPDATE memories SET embedding = ?1, embedding_version = ?2 WHERE user_id = memory_user() AND namespace = ?3 AND key = ?4 AND embedding_content_hash = ?5",
+                            params![bytes, embedding_version, namespace, key, content_hash],
                         )?;
                         Ok(affected)
                     })
@@ -631,6 +717,45 @@ impl SqliteMemory {
         });
     }
 
+    /// Read an embedding from the cache without triggering model inference.
+    pub async fn get_cached_embedding(&self, text: &str) -> anyhow::Result<Option<Vec<f32>>> {
+        if self.embedder.dimensions() == 0 {
+            return Ok(None);
+        }
+        let hash = Self::content_hash(text);
+        let now = Local::now().to_rfc3339();
+        let expected_bytes = self.embedder.dimensions().saturating_mul(4);
+        let version = self.embedding_version.clone();
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Vec<f32>>> {
+            let conn = conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT embedding FROM embedding_cache WHERE user_id = memory_user() AND content_hash = ?1 AND version = ?2",
+            )?;
+            let blob: Option<Vec<u8>> = stmt.query_row(params![hash, version], |row| row.get(0)).ok();
+            if let Some(bytes) = blob {
+                if bytes.len() != expected_bytes {
+                    conn.execute(
+                        "DELETE FROM embedding_cache WHERE user_id = memory_user() AND content_hash = ?1",
+                        params![hash],
+                    )?;
+                    return Ok(None);
+                }
+                conn.execute(
+                    "UPDATE embedding_cache SET accessed_at = ?1 WHERE user_id = memory_user() AND content_hash = ?2",
+                    params![now, hash],
+                )?;
+                return Ok(Some(vector::bytes_to_vec(&bytes)));
+            }
+            conn.execute(
+                "DELETE FROM embedding_cache WHERE user_id = memory_user() AND content_hash = ?1 AND version != ?2",
+                params![hash, version],
+            )?;
+            Ok(None)
+        })
+        .await?
+    }
+
     /// Get embedding from cache, or compute + cache it
     pub async fn get_or_compute_embedding(&self, text: &str) -> anyhow::Result<Option<Vec<f32>>> {
         if self.embedder.dimensions() == 0 {
@@ -639,29 +764,10 @@ impl SqliteMemory {
 
         let hash = Self::content_hash(text);
         let now = Local::now().to_rfc3339();
+        let version = self.embedding_version.clone();
 
-        // Check cache (offloaded to blocking thread)
-        let conn = self.conn.clone();
-        let hash_c = hash.clone();
-        let now_c = now.clone();
-        let cached = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Vec<f32>>> {
-            let conn = conn.lock();
-            let mut stmt =
-                conn.prepare("SELECT embedding FROM embedding_cache WHERE user_id = memory_user() AND content_hash = ?1")?;
-            let blob: Option<Vec<u8>> = stmt.query_row(params![hash_c], |row| row.get(0)).ok();
-            if let Some(bytes) = blob {
-                conn.execute(
-                    "UPDATE embedding_cache SET accessed_at = ?1 WHERE user_id = memory_user() AND content_hash = ?2",
-                    params![now_c, hash_c],
-                )?;
-                return Ok(Some(vector::bytes_to_vec(&bytes)));
-            }
-            Ok(None)
-        })
-        .await??;
-
-        if cached.is_some() {
-            return Ok(cached);
+        if let Some(cached) = self.get_cached_embedding(text).await? {
+            return Ok(Some(cached));
         }
 
         // Compute embedding (async I/O)
@@ -675,9 +781,9 @@ impl SqliteMemory {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let conn = conn.lock();
             conn.execute(
-                "INSERT OR REPLACE INTO embedding_cache (user_id, content_hash, embedding, created_at, accessed_at)
-                 VALUES (memory_user(), ?1, ?2, ?3, ?4)",
-                params![hash, bytes, now, now],
+                "INSERT OR REPLACE INTO embedding_cache (user_id, content_hash, embedding, created_at, accessed_at, version)
+                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5)",
+                params![hash, bytes, now, now, version],
             )?;
             conn.execute(
                 "DELETE FROM embedding_cache WHERE user_id = memory_user() AND content_hash IN (
@@ -748,9 +854,11 @@ impl SqliteMemory {
         category: Option<&str>,
         session_id: Option<&str>,
     ) -> anyhow::Result<Vec<(String, f32)>> {
-        let mut sql = "SELECT id, embedding FROM memories WHERE user_id = memory_user() AND embedding IS NOT NULL".to_string();
-        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-        let mut idx = 1;
+        let expected_bytes =
+            i64::try_from(query_embedding.len().saturating_mul(4)).unwrap_or(i64::MAX);
+        let mut sql = "SELECT id, embedding FROM memories WHERE user_id = memory_user() AND embedding IS NOT NULL AND length(embedding) = ?1".to_string();
+        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(expected_bytes)];
+        let mut idx = 2;
 
         if let Some(cat) = category {
             let _ = write!(sql, " AND category = ?{idx}");
@@ -803,13 +911,17 @@ impl SqliteMemory {
         if self.embedder.dimensions() == 0 {
             return Ok(0);
         }
+        let expected_bytes =
+            i64::try_from(self.embedder.dimensions().saturating_mul(4)).unwrap_or(i64::MAX);
+        let version = self.embedding_version.clone();
 
         let conn = self.conn.clone();
+        let version_for_query = version.clone();
         let entries: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
             let conn = conn.lock();
-            let mut stmt =
-                conn.prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND embedding IS NULL")?;
-            let rows = stmt.query_map([], |row| {
+            let mut stmt = conn
+                .prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND (embedding IS NULL OR length(embedding) != ?1 OR embedding_version IS NULL OR embedding_version != ?2)")?;
+            let rows = stmt.query_map(params![expected_bytes, version_for_query], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
             Ok::<_, anyhow::Error>(rows.filter_map(std::result::Result::ok).collect())
@@ -822,11 +934,13 @@ impl SqliteMemory {
                 let bytes = vector::vec_to_bytes(&emb);
                 let conn = self.conn.clone();
                 let id = id.clone();
+                let version = version.clone();
+                let content_hash = Self::content_hash(content);
                 tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                     let conn = conn.lock();
                     conn.execute(
-                        "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2",
-                        params![bytes, id],
+                        "UPDATE memories SET embedding = ?1, embedding_version = ?2, embedding_content_hash = ?3 WHERE user_id = memory_user() AND id = ?4 AND (embedding IS NULL OR length(embedding) != ?5 OR embedding_version IS NULL OR embedding_version != ?2)",
+                        params![bytes, version, content_hash, id, expected_bytes],
                     )?;
                     Ok(())
                 })
@@ -856,7 +970,13 @@ impl SqliteMemory {
     }
 
     pub(crate) fn start_backfill(self: &Arc<Self>) {
-        self.indexing.store(true, Ordering::Release);
+        if self
+            .indexing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         let memory = self.clone();
         tokio::spawn(async move {
             if let Err(error) = memory.backfill_embeddings(100).await {
@@ -876,16 +996,20 @@ impl SqliteMemory {
         if self.embedder.dimensions() == 0 {
             return Ok(0);
         }
+        let expected_bytes =
+            i64::try_from(self.embedder.dimensions().saturating_mul(4)).unwrap_or(i64::MAX);
+        let version = self.embedding_version.clone();
 
         let mut total_count = 0;
 
         loop {
             let conn = self.conn.clone();
+            let version_for_query = version.clone();
             let entries: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
                 let conn = conn.lock();
                 let mut stmt = conn
-                    .prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND embedding IS NULL LIMIT ?1")?;
-                let rows = stmt.query_map(params![batch_size], |row| {
+                    .prepare("SELECT id, content FROM memories WHERE user_id = memory_user() AND (embedding IS NULL OR length(embedding) != ?1 OR embedding_version IS NULL OR embedding_version != ?2) LIMIT ?3")?;
+                let rows = stmt.query_map(params![expected_bytes, version_for_query, batch_size], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?;
                 Ok::<_, anyhow::Error>(rows.filter_map(std::result::Result::ok).collect())
@@ -905,11 +1029,13 @@ impl SqliteMemory {
                     let conn = self.conn.clone();
                     let id = id.clone();
                     let content = content.clone();
+                    let version = version.clone();
+                    let content_hash = Self::content_hash(&content);
                     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                         let conn = conn.lock();
                         conn.execute(
-                            "UPDATE memories SET embedding = ?1 WHERE user_id = memory_user() AND id = ?2 AND content = ?3 AND embedding IS NULL",
-                            params![bytes, id, content],
+                            "UPDATE memories SET embedding = ?1, embedding_version = ?2, embedding_content_hash = ?3 WHERE user_id = memory_user() AND id = ?4 AND content = ?5 AND (embedding IS NULL OR length(embedding) != ?6 OR embedding_version IS NULL OR embedding_version != ?2)",
+                            params![bytes, version, content_hash, id, content, expected_bytes],
                         )?;
                         Ok(())
                     })
@@ -936,6 +1062,178 @@ impl SqliteMemory {
         Ok(total_count)
     }
 
+    fn repair_snapshot(&self, pending: usize) -> EmbeddingRepairStatus {
+        let state = match self.repair.state.load(Ordering::Acquire) {
+            REPAIR_RUNNING => "running",
+            REPAIR_COMPLETED => "completed",
+            REPAIR_FAILED => "failed",
+            REPAIR_IDLE => "idle",
+            _ => "idle",
+        };
+        EmbeddingRepairStatus {
+            state: state.to_string(),
+            processed: self.repair.processed.load(Ordering::Acquire),
+            total: self.repair.total.load(Ordering::Acquire),
+            failed: self.repair.failed.load(Ordering::Acquire),
+            pending,
+            error: self.repair.error.lock().clone(),
+        }
+    }
+
+    async fn pending_embedding_count(&self) -> usize {
+        if self.embedder.dimensions() == 0 {
+            return 0;
+        }
+        let conn = self.conn.clone();
+        let version = self.embedding_version.clone();
+        let expected_bytes =
+            i64::try_from(self.embedder.dimensions().saturating_mul(4)).unwrap_or(i64::MAX);
+        tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+            let conn = conn.lock();
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM memories WHERE user_id = memory_user() AND (
+                    embedding IS NULL OR length(embedding) != ?1
+                    OR embedding_version IS NULL OR embedding_version != ?2
+                 )",
+                params![expected_bytes, version],
+                |row| row.get(0),
+            )?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or(0)
+    }
+
+    /// Snapshot of the current embedding repair progress plus the number of
+    /// rows that still require repair under the active embedding version.
+    pub async fn embedding_repair_status_snapshot(&self) -> EmbeddingRepairStatus {
+        if self.embedder.dimensions() == 0 {
+            return EmbeddingRepairStatus::idle(0);
+        }
+        let pending = self.pending_embedding_count().await;
+        self.repair_snapshot(pending)
+    }
+
+    /// Start (or resume) repairing embeddings that are missing or do not
+    /// match the active embedding version. Runs in the background and returns
+    /// immediately; progress is exposed via `embedding_repair_status_snapshot`.
+    pub async fn start_embedding_repair(&self) -> anyhow::Result<EmbeddingRepairStatus> {
+        if self.embedder.dimensions() == 0 {
+            anyhow::bail!("embedding provider is not configured");
+        }
+        if self.repair.state.load(Ordering::Acquire) == REPAIR_RUNNING {
+            return Ok(self.embedding_repair_status_snapshot().await);
+        }
+        if self
+            .indexing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            if self.repair.state.load(Ordering::Acquire) == REPAIR_RUNNING {
+                return Ok(self.embedding_repair_status_snapshot().await);
+            }
+            anyhow::bail!("memory indexing is already in progress");
+        }
+
+        let expected_bytes =
+            i64::try_from(self.embedder.dimensions().saturating_mul(4)).unwrap_or(i64::MAX);
+        let version = self.embedding_version.clone();
+        let conn = self.conn.clone();
+        let version_for_query = version.clone();
+        let entries_result =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(String, String)>> {
+                let conn = conn.lock();
+                let mut stmt = conn.prepare(
+                    "SELECT id, content FROM memories WHERE user_id = memory_user() AND (
+                    embedding IS NULL OR length(embedding) != ?1
+                    OR embedding_version IS NULL OR embedding_version != ?2
+                 )",
+                )?;
+                let rows = stmt.query_map(params![expected_bytes, version_for_query], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                Ok(rows.filter_map(std::result::Result::ok).collect())
+            })
+            .await;
+        let entries = match entries_result {
+            Ok(Ok(entries)) => entries,
+            Ok(Err(error)) => {
+                self.indexing.store(false, Ordering::Release);
+                return Err(error);
+            }
+            Err(error) => {
+                self.indexing.store(false, Ordering::Release);
+                anyhow::bail!("embedding repair query task failed: {error}");
+            }
+        };
+
+        let total = entries.len();
+        *self.repair.error.lock() = None;
+        self.repair.total.store(total, Ordering::Release);
+        self.repair.processed.store(0, Ordering::Release);
+        self.repair.failed.store(0, Ordering::Release);
+        if entries.is_empty() {
+            self.repair.state.store(REPAIR_COMPLETED, Ordering::Release);
+            self.indexing.store(false, Ordering::Release);
+            return Ok(self.repair_snapshot(0));
+        }
+        self.repair.state.store(REPAIR_RUNNING, Ordering::Release);
+
+        let embedder = self.embedder.clone();
+        let repair = self.repair.clone();
+        let indexing = self.indexing.clone();
+        let memory_conn = self.conn.clone();
+        tokio::spawn(async move {
+            let mut failure = None;
+            for (id, content) in entries {
+                let content_hash = SqliteMemory::content_hash(&content);
+                let result = match embedder.embed_one(&content).await {
+                    Ok(emb) => {
+                        let bytes = vector::vec_to_bytes(&emb);
+                        let conn = memory_conn.clone();
+                        let version = version.clone();
+                        let id = id.clone();
+                        let content = content.clone();
+                        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                            let conn = conn.lock();
+                            conn.execute(
+                                "UPDATE memories SET embedding = ?1, embedding_version = ?2, embedding_content_hash = ?3
+                                 WHERE user_id = memory_user() AND id = ?4 AND content = ?5",
+                                params![bytes, version, content_hash, id, content],
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|error| anyhow::anyhow!("embedding repair write task failed: {error}"))
+                        .and_then(|result| result)
+                    }
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(()) => {
+                        repair.processed.fetch_add(1, Ordering::Release);
+                    }
+                    Err(error) => {
+                        repair.failed.fetch_add(1, Ordering::Release);
+                        failure = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = failure {
+                *repair.error.lock() = Some(error);
+                repair.state.store(REPAIR_FAILED, Ordering::Release);
+            } else {
+                repair.state.store(REPAIR_COMPLETED, Ordering::Release);
+            }
+            indexing.store(false, Ordering::Release);
+        });
+
+        Ok(self.repair_snapshot(total))
+    }
+
     /// Shared write path for every store variant.
     ///
     /// `keywords` is `None` to keep the keywords already stored under the key,
@@ -952,9 +1250,17 @@ impl SqliteMemory {
         keywords: Option<&[String]>,
         event_date: Option<&str>,
     ) -> anyhow::Result<()> {
-        let cached_embedding = self.get_or_compute_embedding(content).await?;
-        let defer =
-            cached_embedding.is_none() && self.defer_embedding && self.embedder.dimensions() > 0;
+        let embedder_enabled = self.embedder.dimensions() > 0;
+        let (cached_embedding, defer) = if embedder_enabled && self.defer_embedding {
+            let cached = self.get_cached_embedding(content).await?;
+            let defer = cached.is_none();
+            (cached, defer)
+        } else {
+            (self.get_or_compute_embedding(content).await?, false)
+        };
+        let embedding_version = cached_embedding
+            .as_ref()
+            .map(|_| self.embedding_version.clone());
         let embedding_bytes = cached_embedding.map(|emb| vector::vec_to_bytes(&emb));
 
         let conn = self.conn.clone();
@@ -983,18 +1289,19 @@ impl SqliteMemory {
             let id = Uuid::new_v4().to_string();
 
             conn.execute(
-                "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash, keywords, event_date)
-                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(?12, '[]'), ?13)
+                "INSERT INTO memories (user_id, id, key, content, category, embedding, created_at, updated_at, session_id, namespace, importance, embedding_content_hash, keywords, event_date, embedding_version)
+                 VALUES (memory_user(), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(?12, '[]'), ?13, ?14)
                  ON CONFLICT(user_id, namespace, key) DO UPDATE SET
                     content = excluded.content,
                     category = excluded.category,
                     embedding = excluded.embedding,
+                    embedding_version = excluded.embedding_version,
                     updated_at = excluded.updated_at,
                     session_id = excluded.session_id,
                     namespace = excluded.namespace,
                     importance = excluded.importance,
                     embedding_content_hash = excluded.embedding_content_hash,
-                    keywords = CASE WHEN ?14 THEN excluded.keywords ELSE memories.keywords END,
+                    keywords = CASE WHEN ?15 THEN excluded.keywords ELSE memories.keywords END,
                     event_date = COALESCE(excluded.event_date, memories.event_date)",
                 params![
                     id,
@@ -1010,6 +1317,7 @@ impl SqliteMemory {
                     content_hash,
                     keywords_json,
                     event_date,
+                    embedding_version,
                     replace_keywords
                 ],
             )?;
@@ -1382,10 +1690,13 @@ impl SqliteMemory {
             let vector_results = if effective_mode == SearchMode::Bm25 {
                 Vec::new()
             } else if let Some(ref query_embedding) = query_embedding {
+                let expected_bytes =
+                    i64::try_from(query_embedding.len().saturating_mul(4)).unwrap_or(i64::MAX);
                 let mut stmt = conn.prepare(
                     "SELECT id, embedding
                      FROM memories
                      WHERE user_id = memory_user() AND embedding IS NOT NULL
+                       AND length(embedding) = ?8
                        AND superseded_by IS NULL
                        AND namespace = ?1
                        AND (?2 IS NULL OR category = ?2)
@@ -1403,7 +1714,8 @@ impl SqliteMemory {
                         since,
                         until,
                         exclude_ids,
-                        exclude_keys
+                        exclude_keys,
+                        expected_bytes
                     ],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
                 )?;
@@ -1810,6 +2122,14 @@ impl Memory for SqliteMemory {
         } else {
             "ready"
         }
+    }
+
+    async fn embedding_repair_status(&self) -> EmbeddingRepairStatus {
+        self.embedding_repair_status_snapshot().await
+    }
+
+    async fn repair_embeddings(&self) -> anyhow::Result<EmbeddingRepairStatus> {
+        self.start_embedding_repair().await
     }
 
     fn name(&self) -> &str {

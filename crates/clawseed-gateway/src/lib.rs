@@ -954,6 +954,10 @@ pub async fn run_gateway(
             post(api::handle_api_memory_organize),
         )
         .route(
+            "/api/memory/embeddings/repair",
+            post(api::handle_api_memory_repair_embeddings),
+        )
+        .route(
             "/api/users/me/profile",
             get(api::handle_api_user_profile_get)
                 .post(api::handle_api_user_profile_upsert)

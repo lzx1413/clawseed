@@ -43,6 +43,7 @@ pub async fn handle_api_status(
         .unwrap_or(state.temperature);
 
     let mem_count = state.mem.count().await.unwrap_or(0);
+    let embedding_repair = state.mem.embedding_repair_status().await;
 
     let memory_info = serde_json::json!({
         "backend": state.mem.name(),
@@ -54,7 +55,7 @@ pub async fn handle_api_status(
                 // Since we can't downcast Arc<dyn Memory> to SqliteMemory, use config dims
                 config.memory.embedding_dims.unwrap_or(
                     match config.memory.embedding_provider.as_deref() {
-                        Some("local") => 768,
+                        Some("local") => 128,
                         Some("openai") | Some("openrouter") => 1536,
                         _ => 0,
                     }
@@ -64,6 +65,7 @@ pub async fn handle_api_status(
         },
         "search_mode": config.memory.effective_search_mode().to_string(),
         "count": mem_count,
+        "embedding_repair": embedding_repair,
     });
 
     let body = serde_json::json!({

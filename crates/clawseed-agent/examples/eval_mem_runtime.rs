@@ -51,6 +51,8 @@ struct Case {
     recency_boost_weight: Option<f32>,
     #[serde(default)]
     legacy_retrieval: bool,
+    #[serde(default)]
+    embedding_dims: Option<usize>,
 }
 
 struct OfflineProvider;
@@ -69,20 +71,25 @@ impl Provider for OfflineProvider {
 }
 
 #[cfg(feature = "local-embedding")]
-fn load_embedder(model_dir: &std::path::Path) -> Result<Arc<dyn EmbeddingProvider>> {
+fn load_embedder(
+    model_dir: &std::path::Path,
+    dims: Option<usize>,
+) -> Result<Arc<dyn EmbeddingProvider>> {
     let name = model_dir
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("gte-multilingual-base")
         .to_string();
+    let dims = dims.unwrap_or(128);
+    anyhow::ensure!(dims > 0, "embedding_dims must be greater than zero");
     // Lazy provider provisions missing model files and ONNX Runtime on first use.
     Ok(Arc::new(
-        clawseed_memory::embeddings::LazyOnnxEmbedding::new(name, model_dir.to_path_buf(), 768),
+        clawseed_memory::embeddings::LazyOnnxEmbedding::new(name, model_dir.to_path_buf(), dims),
     ))
 }
 
 #[cfg(not(feature = "local-embedding"))]
-fn load_embedder(_: &std::path::Path) -> Result<Arc<dyn EmbeddingProvider>> {
+fn load_embedder(_: &std::path::Path, _: Option<usize>) -> Result<Arc<dyn EmbeddingProvider>> {
     anyhow::bail!("enable local-embedding to run hybrid retrieval")
 }
 
@@ -269,7 +276,7 @@ async fn run_one(
     let embedder = match case.model_dir.clone() {
         Some(model_dir) => {
             if !embedders.contains_key(&model_dir) {
-                let loaded = load_embedder(&model_dir)?;
+                let loaded = load_embedder(&model_dir, case.embedding_dims)?;
                 embedders.insert(model_dir.clone(), loaded);
             }
             Some(

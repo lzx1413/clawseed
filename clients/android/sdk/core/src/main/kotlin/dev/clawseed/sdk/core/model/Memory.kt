@@ -28,3 +28,9 @@ data class MemoryOrganizationStats(
 
 @Serializable
 data class MemoryOrganizationResult(val status: String = "", val stats: MemoryOrganizationStats = MemoryOrganizationStats())
+
+@Serializable
+data class MemoryRepairResult(
+    val status: String = "",
+    val repair: MemoryEmbeddingRepairStatus = MemoryEmbeddingRepairStatus(),
+)

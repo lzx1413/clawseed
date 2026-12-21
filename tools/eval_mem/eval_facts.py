@@ -683,6 +683,8 @@ def main():
     parser.add_argument("--judge-model", default=os.environ.get("CLAWSEED_EVAL_JUDGE_MODEL"))
     parser.add_argument("--max-tokens", type=int, default=int(os.environ.get("CLAWSEED_EVAL_MAX_TOKENS", "0")))
     parser.add_argument("--hybrid", action="store_true", help="Use local embedding model for fact retrieval")
+    parser.add_argument("--embedding-dims", type=int, default=None,
+                        help="Elastic dense embedding dimension for local GTE (128-768, default 128)")
     args = parser.parse_args()
 
     if args.suite == "zh":
@@ -786,6 +788,7 @@ def main():
                 "reference_date": case.get("reference_date"),
                 "k": max(args.k, args.qa_k if args.qa else args.k),
                 "legacy_retrieval": args.retrieval_mode == "legacy",
+                "embedding_dims": args.embedding_dims,
                 "facts": [
                     {key: fact.get(key) for key in ("key", "fact", "keywords", "event_date", "importance")}
                     for fact in facts
@@ -877,6 +880,7 @@ def main():
             "retrieval_mode": args.retrieval_mode,
             "fact_cap_ratio": args.fact_cap_ratio,
             "fact_cap_mode": args.fact_cap_mode,
+            "embedding_dims": args.embedding_dims,
             "scores": scores,
         }
         if budget is not None:

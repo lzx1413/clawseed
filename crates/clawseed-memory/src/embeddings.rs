@@ -10,6 +10,13 @@ pub trait EmbeddingProvider: Send + Sync {
     /// Embedding dimensions
     fn dimensions(&self) -> usize;
 
+    /// Stable identifier of the embedding model/configuration that produced a
+    /// vector. Stored alongside cached vectors so version changes can be
+    /// detected even when the dimension count is unchanged.
+    fn version(&self) -> String {
+        format!("{}:{}", self.name(), self.dimensions())
+    }
+
     /// Embed a batch of texts into vectors
     async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>>;
 
@@ -104,6 +111,10 @@ impl EmbeddingProvider for OpenAiEmbedding {
         self.dims
     }
 
+    fn version(&self) -> String {
+        format!("openai:{}:{}", self.model, self.dims)
+    }
+
     async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -157,10 +168,14 @@ impl EmbeddingProvider for OpenAiEmbedding {
 
 // ── Local ONNX embedding provider ────────────────────────────
 
+/// Default elastic dense dimension for local GTE embeddings (supported range 128..=768).
+pub const DEFAULT_LOCAL_EMBEDDING_DIMS: usize = 128;
+
 #[cfg(feature = "local-embedding")]
 pub struct LocalOnnxEmbedding {
     session: std::sync::Mutex<ort::session::Session>,
     tokenizer: tokenizers::Tokenizer,
+    model_name: String,
     dims: usize,
 }
 
@@ -170,7 +185,7 @@ impl LocalOnnxEmbedding {
     ///
     /// `model_dir` should contain `model.onnx` (or `model_int8.onnx`) and
     /// `tokenizer.json`. The `dims` parameter overrides the detected
-    /// dimension size; when None, defaults to 768 (gte-multilingual-base).
+    /// dimension size; when None, defaults to 128 (gte-multilingual-base elastic dense range 128..=768).
     pub fn new(model_dir: &std::path::Path, dims_override: Option<usize>) -> anyhow::Result<Self> {
         // Prefer INT8 quantized model for smaller size and faster inference.
         let onnx_path = model_dir.join("model_int8.onnx");
@@ -202,11 +217,19 @@ impl LocalOnnxEmbedding {
         let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
             .map_err(|e| anyhow::anyhow!("Failed to load tokenizer: {e}"))?;
 
-        let dims = dims_override.unwrap_or(768);
+        let dims = dims_override.unwrap_or(DEFAULT_LOCAL_EMBEDDING_DIMS);
+        anyhow::ensure!(dims > 0, "embedding dimensions must be greater than zero");
+
+        let model_name = model_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("local")
+            .to_string();
 
         Ok(Self {
             session: std::sync::Mutex::new(session),
             tokenizer,
+            model_name,
             dims,
         })
     }
@@ -221,6 +244,10 @@ impl EmbeddingProvider for LocalOnnxEmbedding {
 
     fn dimensions(&self) -> usize {
         self.dims
+    }
+
+    fn version(&self) -> String {
+        format!("local-onnx:{}:{}", self.model_name, self.dims)
     }
 
     async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
@@ -289,24 +316,37 @@ impl EmbeddingProvider for LocalOnnxEmbedding {
             let mut session = self.session.lock().unwrap();
             let outputs = session.run(inputs)?;
 
-            if has_sentence_embedding {
-                // Model provides pre-computed sentence_embedding (already L2-normalized)
+            let mut vector = if has_sentence_embedding {
+                // Model provides pre-computed normalized CLS sentence_embedding.
+                // gte-multilingual-base supports elastic dense output: slice the
+                // first `dims` coordinates (128..=768) and re-normalize.
                 let (_shape, sentence_emb) =
                     outputs["sentence_embedding"].try_extract_tensor::<f32>()?;
-                results.push(sentence_emb.to_vec());
+                anyhow::ensure!(
+                    sentence_emb.len() >= self.dims,
+                    "requested embedding_dims {} exceeds model output dimension {}",
+                    self.dims,
+                    sentence_emb.len()
+                );
+                sentence_emb[..self.dims].to_vec()
             } else {
-                // BERT-style: last_hidden_state → manual mean pooling + L2 normalization
-                let (_shape, last_hidden) =
+                // BERT-style: last_hidden_state → mean pooling + L2 normalization,
+                // then elastic truncation to `dims`.
+                let (shape, last_hidden) =
                     outputs["last_hidden_state"].try_extract_tensor::<f32>()?;
-                let hidden_dim = self.dims;
-                let mut pooled = vec![0.0f32; hidden_dim];
+                let full_dim = shape
+                    .last()
+                    .copied()
+                    .and_then(|dim| usize::try_from(dim).ok())
+                    .unwrap_or(self.dims);
+                let mut pooled = vec![0.0f32; full_dim];
                 let mut mask_sum = 0.0f32;
 
                 for (t, &mask_raw) in attention_mask.iter().enumerate() {
                     let mask_val = mask_raw as f32;
                     if mask_val > 0.0 {
-                        let offset = t * hidden_dim;
-                        for (d, pooled_item) in pooled.iter_mut().enumerate().take(hidden_dim) {
+                        let offset = t * full_dim;
+                        for (d, pooled_item) in pooled.iter_mut().enumerate() {
                             *pooled_item += last_hidden[offset + d] * mask_val;
                         }
                         mask_sum += mask_val;
@@ -318,16 +358,23 @@ impl EmbeddingProvider for LocalOnnxEmbedding {
                         *pooled_item /= mask_sum;
                     }
                 }
-
-                let norm = pooled.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if norm > 0.0 {
-                    for pooled_item in &mut pooled {
-                        *pooled_item /= norm;
-                    }
+                anyhow::ensure!(
+                    pooled.len() >= self.dims,
+                    "requested embedding_dims {} exceeds model output dimension {}",
+                    self.dims,
+                    pooled.len()
+                );
+                pooled.truncate(self.dims);
+                pooled
+            };
+            // Elastic slicing can reduce the norm; always normalize the stored vector.
+            let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                for item in &mut vector {
+                    *item /= norm;
                 }
-
-                results.push(pooled);
             }
+            results.push(vector);
         }
 
         Ok(results)
@@ -405,6 +452,10 @@ impl EmbeddingProvider for LazyOnnxEmbedding {
 
     fn dimensions(&self) -> usize {
         self.dims
+    }
+
+    fn version(&self) -> String {
+        format!("local-onnx:{}:{}", self.model_name, self.dims)
     }
 
     async fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
@@ -486,7 +537,9 @@ pub async fn resolve_embedding_provider(
                     );
                 }
                 let model_dir = workspace_dir.join("models").join(model_name);
-                let dims = config.embedding_dims.unwrap_or(768);
+                let dims = config
+                    .embedding_dims
+                    .unwrap_or(DEFAULT_LOCAL_EMBEDDING_DIMS);
                 let embedder = LazyOnnxEmbedding::new(model_name, model_dir, dims);
                 tracing::info!(
                     "Local embedding provider configured for lazy loading: {} (dims={})",
@@ -790,6 +843,20 @@ mod tests {
             768,
         );
         assert!(!lazy.is_loaded());
+
+        let default_config = clawseed_config::schema::MemoryConfig {
+            embedding_provider: Some("local".into()),
+            embedding_model: Some("gte-multilingual-base".into()),
+            ..Default::default()
+        };
+        let default_provider = resolve_embedding_provider(
+            &default_config,
+            &clawseed_config::schema::ProvidersConfig::default(),
+            dir.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(default_provider.dimensions(), 128);
     }
 
     #[cfg(feature = "local-embedding")]

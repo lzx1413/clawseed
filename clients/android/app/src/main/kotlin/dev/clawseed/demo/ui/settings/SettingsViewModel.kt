@@ -99,6 +99,8 @@ data class SettingsUiState(
     val embeddingApiKeyVisible: Boolean = false,
     val embeddingModelDownloaded: Boolean = false,
     val preparingEmbedding: Boolean = false,
+    val memoryRepairRequesting: Boolean = false,
+    val memoryRepairError: String? = null,
     val downloadProgress: dev.clawseed.sdk.core.model.EmbeddingDownloadProgress? = null,
     val soulContent: String? = null,
     val isRefreshingSkills: Boolean = false,
@@ -453,6 +455,43 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun repairMemoryEmbeddings() {
+        if (_uiState.value.memoryRepairRequesting) return
+        if (!ClawSeedAndroid.isInitialized) {
+            _uiState.value = _uiState.value.copy(
+                memoryRepairError = getApplication<Application>().getString(R.string.memory_repair_failed)
+            )
+            return
+        }
+        _uiState.value = _uiState.value.copy(memoryRepairRequesting = true, memoryRepairError = null)
+        viewModelScope.launch {
+            try {
+                client().repairMemoryEmbeddings()
+                    .onSuccess { result ->
+                        val current = _uiState.value.status
+                        val currentMemory = current?.memory
+                        val updatedStatus = if (current != null && currentMemory != null) {
+                            current.copy(memory = currentMemory.copy(embeddingRepair = result.repair))
+                        } else {
+                            current
+                        }
+                        _uiState.value = _uiState.value.copy(
+                            status = updatedStatus,
+                            memoryRepairError = null,
+                        )
+                        refreshMemoryRuntime()
+                    }
+                    .onFailure {
+                        _uiState.value = _uiState.value.copy(
+                            memoryRepairError = it.localizedMessage ?: it.toString()
+                        )
+                    }
+            } finally {
+                _uiState.value = _uiState.value.copy(memoryRepairRequesting = false)
+            }
+        }
+    }
+
     fun useKeywordSearch() {
         saveSetting(R.string.settings_memory_download_model, change = {
             setValue(it, "[memory]", "search_mode", tomlString("Bm25"))
@@ -479,7 +518,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         }
                     val withProvider = setValue(current, "[memory]", "embedding_provider", tomlString("local"))
                     val withModel = setValue(withProvider, "[memory]", "embedding_model", tomlString("gte-multilingual-base"))
-                    val withDims = setValue(withModel, "[memory]", "embedding_dims", "768")
+                    val withDims = setValue(withModel, "[memory]", "embedding_dims", "128")
                     val hybrid = setValue(withDims, "[memory]", "search_mode", tomlString("Hybrid"))
                     val updated = setValue(hybrid, "[memory]", "backfill_on_startup", "true")
                     if (online) saveThroughGateway(updated).getOrThrow() else saveToLocalConfig(updated)
@@ -487,7 +526,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         configToml = updated,
                         embeddingProvider = "local",
                         embeddingModel = "gte-multilingual-base",
-                        embeddingDims = "768",
+                        embeddingDims = "128",
                         embeddingModelDownloaded = true,
                         successMessage = getApplication<Application>().getString(R.string.settings_memory_model_downloaded),
                     )
@@ -564,7 +603,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun updateEmbeddingProvider(provider: String) {
         val defaults = when (provider) {
-            "local" -> "gte-multilingual-base" to "768"
+            "local" -> "gte-multilingual-base" to "128"
             "openai" -> "text-embedding-3-small" to "1536"
             "openrouter" -> "openai/text-embedding-3-small" to "1536"
             else -> "" to ""

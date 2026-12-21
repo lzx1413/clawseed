@@ -119,7 +119,7 @@ def score(case, ranked):
 def evaluate_chunk(binary, cases, k, model_dir, weights=None):
     payload = []
     for case in cases:
-        item = {key: case[key] for key in ("query", "queries", "history", "facts", "reference_date", "legacy_retrieval") if key in case}
+        item = {key: case[key] for key in ("query", "queries", "history", "facts", "reference_date", "legacy_retrieval", "embedding_dims") if key in case}
         item["k"] = k
         if model_dir:
             item["model_dir"] = str(model_dir)

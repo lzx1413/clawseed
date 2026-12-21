@@ -365,6 +365,26 @@ pub async fn handle_api_memory_organize(
     }
 }
 
+/// POST /api/memory/embeddings/repair — re-embed memories whose vectors are
+/// missing or do not match the active embedding version. Returns immediately
+/// with a progress snapshot; poll GET /api/status for progress updates.
+pub async fn handle_api_memory_repair_embeddings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    match state.mem.repair_embeddings().await {
+        Ok(repair) => Json(serde_json::json!({"status": "ok", "repair": repair})).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("Embedding repair failed: {error}")})),
+        )
+            .into_response(),
+    }
+}
+
 /// DELETE /api/memory/:key — delete a memory entry
 pub async fn handle_api_memory_delete(
     State(state): State<AppState>,

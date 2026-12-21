@@ -51,6 +51,18 @@ impl NamespacedMemory {
 
 #[async_trait]
 impl Memory for NamespacedMemory {
+    fn semantic_search_status(&self) -> &'static str {
+        self.inner.semantic_search_status()
+    }
+
+    async fn embedding_repair_status(&self) -> super::traits::EmbeddingRepairStatus {
+        self.inner.embedding_repair_status().await
+    }
+
+    async fn repair_embeddings(&self) -> anyhow::Result<super::traits::EmbeddingRepairStatus> {
+        self.inner.repair_embeddings().await
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }

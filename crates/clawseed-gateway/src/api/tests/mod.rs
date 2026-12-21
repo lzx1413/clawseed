@@ -7,7 +7,9 @@ use axum::{
     response::{IntoResponse, Json},
 };
 use clawseed_agent::security::pairing::PairingGuard;
-use clawseed_api::memory_traits::{Memory, MemoryCategory, MemoryEntry, SearchMode};
+use clawseed_api::memory_traits::{
+    EmbeddingRepairStatus, Memory, MemoryCategory, MemoryEntry, SearchMode,
+};
 use clawseed_api::provider::Provider;
 use clawseed_api::user_profile::{
     ProfileCategory, ProfileImportStrategy, ProfileItemInput, ProfileSource, ProfileStatus,
@@ -22,6 +24,7 @@ mod config;
 mod cron;
 mod identity;
 mod media;
+mod memory;
 mod plugins;
 mod profile;
 mod providers;
@@ -34,6 +37,21 @@ struct MockMemory;
 impl Memory for MockMemory {
     fn name(&self) -> &str {
         "mock"
+    }
+
+    async fn embedding_repair_status(&self) -> EmbeddingRepairStatus {
+        EmbeddingRepairStatus::idle(2)
+    }
+
+    async fn repair_embeddings(&self) -> anyhow::Result<EmbeddingRepairStatus> {
+        Ok(EmbeddingRepairStatus {
+            state: "completed".into(),
+            processed: 2,
+            total: 2,
+            failed: 0,
+            pending: 0,
+            error: None,
+        })
     }
 
     async fn store(

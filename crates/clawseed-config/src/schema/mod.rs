@@ -395,7 +395,8 @@ pub struct MemoryConfig {
     /// Embedding model name (e.g. "gte-multilingual-base" for local, "text-embedding-3-small" for OpenAI).
     #[serde(default)]
     pub embedding_model: Option<String>,
-    /// Embedding dimensions override. None = auto-detect from model (768 for gte-multilingual).
+    /// Embedding dimensions override. None = default (128 for local gte-multilingual;
+    /// other remote providers use their model default).
     #[serde(default)]
     pub embedding_dims: Option<usize>,
     /// Search mode: "hybrid" (vector+keyword), "embedding" (vector only), or "bm25" (keyword only).

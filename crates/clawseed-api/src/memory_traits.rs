@@ -368,6 +368,43 @@ pub struct MaintenanceStats {
     pub removed_duplicates: usize,
 }
 
+/// Progress and outcome of repairing memory embeddings that do not match the
+/// currently configured embedding provider/model/dimension version.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbeddingRepairStatus {
+    /// `idle`, `running`, `completed`, or `failed`.
+    pub state: String,
+    /// Rows successfully re-embedded in the current run.
+    pub processed: usize,
+    /// Rows selected for re-embedding when the current run started.
+    pub total: usize,
+    /// Rows that failed in the current run.
+    pub failed: usize,
+    /// Rows still needing repair, including rows not yet processed.
+    pub pending: usize,
+    /// Last error message for a failed run.
+    pub error: Option<String>,
+}
+
+impl EmbeddingRepairStatus {
+    pub fn idle(pending: usize) -> Self {
+        Self {
+            state: "idle".into(),
+            processed: 0,
+            total: 0,
+            failed: 0,
+            pending,
+            error: None,
+        }
+    }
+}
+
+impl Default for EmbeddingRepairStatus {
+    fn default() -> Self {
+        Self::idle(0)
+    }
+}
+
 /// Core memory trait — implement for any persistence backend.
 #[async_trait]
 #[allow(clippy::too_many_arguments)]
@@ -375,6 +412,17 @@ pub trait Memory: Send + Sync {
     /// Current semantic search availability, including background index preparation.
     fn semantic_search_status(&self) -> &'static str {
         "keyword"
+    }
+
+    /// Progress/status of memory embedding repair.
+    async fn embedding_repair_status(&self) -> EmbeddingRepairStatus {
+        EmbeddingRepairStatus::default()
+    }
+
+    /// Start (or resume) re-embedding rows that are missing or do not match
+    /// the current embedding version. Returns immediately after scheduling.
+    async fn repair_embeddings(&self) -> anyhow::Result<EmbeddingRepairStatus> {
+        anyhow::bail!("embedding repair is unavailable for {}", self.name())
     }
 
     fn name(&self) -> &str;

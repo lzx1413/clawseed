@@ -431,6 +431,17 @@
     <string name="memory_auto_organize_desc">Organize persisted memories on a schedule.</string>
     <string name="memory_organize_interval">Every %1$d days</string>
     <string name="memory_follow_chat">Follow chat</string>
+    <string name="memory_repair_embeddings_title">Repair memory embeddings</string>
+    <string name="memory_repair_embeddings_desc">Re-embed memories whose vectors are missing or do not match the current embedding model version.</string>
+    <string name="memory_repair_action">Repair memory vectors</string>
+    <string name="memory_repair_running">Repairing…</string>
+    <string name="memory_repair_preparing">Preparing…</string>
+    <string name="memory_repair_progress">%1$d / %2$d memories</string>
+    <string name="memory_repair_completed">Repaired %1$d memory embeddings</string>
+    <string name="memory_repair_pending">%1$d memory embeddings are out of date</string>
+    <string name="memory_repair_up_to_date">All memory embeddings match the current version</string>
+    <string name="memory_repair_failed">Failed to repair memory embeddings</string>
+    <string name="memory_repair_unavailable">Configure an embedding model and enable hybrid or embedding search to repair vectors.</string>
 
     <!-- ========== User Profile ========== -->
     <string name="profile_title">Your Profile</string>
