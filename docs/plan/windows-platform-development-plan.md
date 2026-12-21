@@ -54,10 +54,14 @@ dsh-Go Windows UI
 | 显式环境变量覆盖 | 已实现 | `CLAWSEED_PROVIDER/MODEL/API_KEY/PROVIDER_URL` 更新 active profile，优先级高于 dsh-Go env 与 TOML |
 | ACP 模型 configOptions | 已实现 | `session/new`/`session/resume` 返回模型 select configOptions；支持 `session/set_config_option` 切换模型 |
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
+| Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
+| Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
+| Windows cron 对齐 | 已实现 | `cron_shell_command` 在 Windows 复用 host shell 解析器（Git Bash 优先） |
+| `DEEPSEEK_API_KEY` 环境变量 | 已实现 | 无 dsh-Go/CLAWSEED key 时自动注入 DeepSeek profile |
 
 ### 2.2 已知问题与缺口
 
-- Windows shell 已覆盖基础执行、配置 `cmd`、UTF-8 输出、超时与取消；仍缺复杂引号/空格路径、PowerShell 专项编码、Job Object 等更完整场景；
+- Windows shell 已覆盖基础执行、配置 Git Bash/cmd/PowerShell、UTF-8 中文输出、超时、取消、空格/中文路径、非零退出、输出截断；Job Object 孤儿进程保证仍待评估；
 - 后台任务锁竞争已改为内存回退（多进程可创建任务，但非持有锁进程的结果不跨重启保留）；
 - Windows CI 与构建脚本已加入，但尚未在 GitHub Actions 实际跑过；MSVC 发布流程待验证；
 - Windows 上使用 `--no-default-features --features acp` 规避 `local-embedding`，本地 ONNX embedding 不可用；
@@ -69,6 +73,8 @@ dsh-Go Windows UI
 ## 3. 阶段路线
 
 ### P0：Windows 基础可用性
+
+状态：实现完成（2026-12-21；Windows CI 仍需推送后在 GitHub Actions 首次验证；DPAPI 凭据存储按计划放 P2）。
 
 目标：让 Windows 上能稳定完成真实编码任务，并通过 Windows CI 可重复验证。
 
