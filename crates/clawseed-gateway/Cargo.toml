@@ -59,6 +59,7 @@ rustix = { version = "1", features = ["fs"] }
 default = []
 android = ["clawseed-agent/android", "clawseed-tools/android", "clawseed-memory/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-memory/local-embedding"]
+rag-pdf = ["clawseed-agent/rag-pdf", "clawseed-tools/rag-pdf"]
 channel-nostr = []
 observability-prometheus = []
 tls-tests = ["dep:rcgen"]

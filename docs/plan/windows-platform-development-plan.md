@@ -56,6 +56,8 @@ dsh-Go Windows UI
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
 | Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
+| `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |
+| `content_search` Windows 探测 | 已实现 | 自动发现 Git 安装目录 `usr/bin/grep.exe`，Windows 下默认注册 `content_search` |
 | Windows cron 对齐 | 已实现 | `cron_shell_command` 在 Windows 复用 host shell 解析器（Git Bash 优先） |
 | `DEEPSEEK_API_KEY` 环境变量 | 已实现 | 无 dsh-Go/CLAWSEED key 时自动注入 DeepSeek profile |
 

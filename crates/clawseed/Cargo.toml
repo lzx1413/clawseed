@@ -26,7 +26,8 @@ uuid = { workspace = true }
 clawseed-acp = { workspace = true, optional = true }
 
 [features]
-default = ["local-embedding"]
+default = ["local-embedding", "rag-pdf"]
 acp = ["dep:clawseed-acp"]
 android = ["clawseed-agent/android", "clawseed-gateway/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-gateway/local-embedding"]
+rag-pdf = ["clawseed-agent/rag-pdf", "clawseed-gateway/rag-pdf"]

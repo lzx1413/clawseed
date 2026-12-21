@@ -107,7 +107,6 @@ async fn registry_all_tools_instantiated() {
         "memory_recall",
         "memory_store",
         "memory_update",
-        "pdf_read",
         "shell",
         "runtime_status",
         "web_fetch",
@@ -115,6 +114,10 @@ async fn registry_all_tools_instantiated() {
     ] {
         assert!(names.contains(&expected), "missing tool: {expected}");
     }
+    #[cfg(feature = "rag-pdf")]
+    assert!(names.contains(&"pdf_read"));
+    #[cfg(not(feature = "rag-pdf"))]
+    assert!(!names.contains(&"pdf_read"));
     // Stub tools are intentionally NOT registered so the model never sees
     // capabilities it cannot use (see registry.rs).
     for absent in ["llm_task", "model_routing_config"] {
@@ -1036,34 +1039,35 @@ async fn backup_list_empty() {
 
 // ── 12. PDF read (feature-gated) ─────────────────────────────────────────────
 
+#[cfg(not(feature = "rag-pdf"))]
 #[tokio::test]
-async fn pdf_read_without_feature() {
+async fn pdf_read_is_not_exposed_without_feature() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let tools = all_tools(dir.path().to_path_buf());
+    assert!(
+        !tools.iter().any(|t| t.name() == "pdf_read"),
+        "pdf_read must not be registered without the rag-pdf feature"
+    );
+}
+
+#[cfg(feature = "rag-pdf")]
+#[tokio::test]
+async fn pdf_read_with_feature_rejects_invalid_pdf() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
     let t = tools.iter().find(|t| t.name() == "pdf_read").unwrap();
-
-    // Create a dummy file (not a real PDF)
     std::fs::write(dir.path().join("test.pdf"), "not a pdf").unwrap();
-
-    let _result = t
+    let result = t
         .execute(
             serde_json::json!({"path": "test.pdf"}),
             &ctx(dir.path().to_path_buf()),
         )
         .await
         .unwrap();
-
-    #[cfg(not(feature = "rag-pdf"))]
-    {
-        assert!(!_result.success);
-        assert!(
-            _result.error.as_ref().unwrap().contains("not enabled"),
-            "unexpected error: {:?}",
-            _result.error
-        );
-    }
+    assert!(!result.success);
 }
 
+#[cfg(feature = "rag-pdf")]
 #[tokio::test]
 async fn pdf_read_rejects_path_traversal() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -1440,21 +1444,23 @@ async fn windows_file_tools_handle_spaces_and_chinese_paths() {
         glob.output
     );
 
-    if let Some(cs) = tools.iter().find(|t| t.name() == "content_search") {
-        let search = cs
-            .execute(
-                serde_json::json!({"pattern": "你好", "output_mode": "files_with_matches"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(search.success, "content_search failed: {:?}", search.error);
-        assert!(
-            search.output.contains("笔记 文件.txt"),
-            "content_search output: {}",
-            search.output
-        );
-    }
+    let cs = tools
+        .iter()
+        .find(|t| t.name() == "content_search")
+        .expect("content_search should be available via Git grep on Windows");
+    let search = cs
+        .execute(
+            serde_json::json!({"pattern": "你好", "output_mode": "files_with_matches"}),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(search.success, "content_search failed: {:?}", search.error);
+    assert!(
+        search.output.contains("笔记 文件.txt"),
+        "content_search output: {}",
+        search.output
+    );
 }
 
 #[cfg(windows)]

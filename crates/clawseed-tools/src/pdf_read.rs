@@ -16,8 +16,8 @@ const MAX_OUTPUT_CHARS: usize = 200_000;
 /// PDF extraction requires the `rag-pdf` feature flag:
 ///   cargo build --features rag-pdf
 ///
-/// Without the feature the tool is still registered so the LLM receives a
-/// clear, actionable error rather than a missing-tool confusion.
+/// The registry only registers this tool when the `rag-pdf` feature is
+/// enabled, so model-visible tool lists never advertise an unavailable tool.
 pub struct PdfReadTool;
 
 impl PdfReadTool {
@@ -40,8 +40,7 @@ impl Tool for PdfReadTool {
 
     fn description(&self) -> &str {
         "Extract plain text from a PDF file in the workspace. \
-         Returns all readable text. Image-only or encrypted PDFs return an empty result. \
-         Requires the 'rag-pdf' build feature."
+         Returns all readable text. Image-only or encrypted PDFs return an empty result."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {

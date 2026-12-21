@@ -145,7 +145,7 @@ jobs:
       - name: Test Windows shell executor
         run: cargo test --locked -p clawseed-tools --lib platform::windows
       - name: Build ACP binary
-        run: cargo build --release --locked --no-default-features --features acp
+        run: cargo build --release --locked --no-default-features --features acp,rag-pdf
 
   # ── Required gate ────────────────────────────────────────────────
   gate:

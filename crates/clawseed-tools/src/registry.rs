@@ -134,6 +134,7 @@ use crate::memory_purge::MemoryPurgeTool;
 use crate::memory_recall::MemoryRecallTool;
 use crate::memory_store::MemoryStoreTool;
 use crate::memory_update::MemoryUpdateTool;
+#[cfg(feature = "rag-pdf")]
 use crate::pdf_read::PdfReadTool;
 use crate::plugin_create::{PluginCreateTool, PluginListTool, PluginValidateTool};
 use crate::read_image::ReadImageTool;
@@ -265,6 +266,7 @@ pub fn all_tools_with_runtime(
     tools.push(Box::new(MemoryStoreTool::new(memory.clone())));
     tools.push(Box::new(MemoryUpdateTool::new(memory)));
     tools.push(Box::new(MediaReadTool::new()));
+    #[cfg(feature = "rag-pdf")]
     tools.push(Box::new(PdfReadTool::new()));
     tools.push(Box::new(ReadImageTool::new()));
     if command_runtime.has_backend("host") {
