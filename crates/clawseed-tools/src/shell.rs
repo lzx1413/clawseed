@@ -13,6 +13,30 @@ use crate::command::{
 
 const SHELL_TIMEOUT_SECS: u64 = 30;
 
+/// Build a host shell command for callers outside the tool runtime (cron).
+pub fn host_shell_command(
+    command: &str,
+    workspace: &std::path::Path,
+) -> anyhow::Result<tokio::process::Command> {
+    #[cfg(windows)]
+    {
+        Ok(crate::platform::windows::command_for_script(
+            None, command, workspace,
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(command).current_dir(workspace);
+        Ok(cmd)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (command, workspace);
+        anyhow::bail!("host shell execution is not supported on this platform")
+    }
+}
+
 pub struct ShellTool {
     runtime: Arc<CommandRuntime>,
 }

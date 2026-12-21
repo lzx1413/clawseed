@@ -310,6 +310,16 @@ fn prepare_command(
     cmd
 }
 
+/// Build a prepared Windows shell command without executing it (used by cron).
+pub(crate) fn command_for_script(
+    shell_backend: Option<&str>,
+    command: &str,
+    workspace: &Path,
+) -> tokio::process::Command {
+    let shell = resolve_shell_with_backend(shell_backend);
+    prepare_command(&shell, command, workspace)
+}
+
 /// Run a workspace command via the resolved Windows shell.
 pub(crate) async fn run_shell_command(
     command: &str,
@@ -722,6 +732,130 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(&workspace);
         assert_eq!(result.termination, CommandTermination::Cancelled);
+    }
+
+    #[cfg(windows)]
+    fn shell_write_command(kind: ShellKind, content: &str) -> String {
+        match kind {
+            ShellKind::GitBash => format!("printf '{content}' > \"输出 文件.txt\""),
+            ShellKind::Pwsh | ShellKind::PowerShell => {
+                format!(
+                    "Set-Content -LiteralPath '输出 文件.txt' -Value '{content}' -Encoding UTF8"
+                )
+            }
+            ShellKind::Cmd => format!("echo {content}> \"输出 文件.txt\""),
+        }
+    }
+
+    #[cfg(windows)]
+    fn exit_command(kind: ShellKind, code: i32) -> String {
+        match kind {
+            ShellKind::GitBash | ShellKind::Pwsh | ShellKind::PowerShell => format!("exit {code}"),
+            ShellKind::Cmd => format!("exit /b {code}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn handles_spaces_and_chinese_workspace_paths() {
+        let root =
+            std::env::temp_dir().join(format!("clawseed 中文 空格 测试-{}", std::process::id()));
+        let workspace = root.join("项目 目录");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let shell = resolve_shell();
+        let result = run_shell_command(
+            &shell_write_command(shell.kind, "你好 space"),
+            &workspace,
+            Duration::from_secs(10),
+            4096,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let created = workspace.join("输出 文件.txt");
+        let content = std::fs::read_to_string(&created).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result.termination, CommandTermination::Exited);
+        assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+        assert!(
+            content.contains("你好 space"),
+            "workspace-relative Chinese file was not written: {content:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn reports_non_zero_exit_and_truncates_output() {
+        let workspace =
+            std::env::temp_dir().join(format!("clawseed-windows-exit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let shell = resolve_shell();
+        let exit = run_shell_command(
+            &exit_command(shell.kind, 7),
+            &workspace,
+            Duration::from_secs(10),
+            4096,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(exit.termination, CommandTermination::Exited);
+        assert_eq!(exit.exit_code, Some(7));
+
+        let long_output = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let command = match shell.kind {
+            ShellKind::GitBash => format!("printf '{long_output}'"),
+            ShellKind::Pwsh | ShellKind::PowerShell => format!("Write-Output '{long_output}'"),
+            ShellKind::Cmd => format!("echo {long_output}"),
+        };
+        let truncated = run_shell_command(
+            &command,
+            &workspace,
+            Duration::from_secs(10),
+            16,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(truncated.termination, CommandTermination::Exited);
+        assert!(
+            truncated.stdout.contains("[Output truncated]"),
+            "stdout: {:?}",
+            truncated.stdout
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn configured_powershell_backend_emits_utf8() {
+        if find_windows_powershell().is_none() {
+            return;
+        }
+        let workspace =
+            std::env::temp_dir().join(format!("clawseed-windows-ps-test-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let result = run_shell_command(
+            "Write-Output 'ps-ok 你好'",
+            &workspace,
+            Duration::from_secs(10),
+            4096,
+            None,
+            Some("powershell"),
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert_eq!(result.termination, CommandTermination::Exited);
+        assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+        assert!(
+            result.stdout.contains("ps-ok 你好"),
+            "stdout: {:?}",
+            result.stdout
+        );
     }
 
     #[tokio::test]

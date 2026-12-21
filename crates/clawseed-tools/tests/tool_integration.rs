@@ -1391,3 +1391,103 @@ async fn test_tavily_search_live() {
     );
     println!("Tavily search output:\n{}", tool_result.output);
 }
+
+// ── Windows path and background tests ────────────────────────────────────────
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_file_tools_handle_spaces_and_chinese_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("工作 区");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let tools = all_tools(workspace.clone());
+    let c = ctx(workspace.clone());
+
+    let fw = tools.iter().find(|t| t.name() == "file_write").unwrap();
+    let write = fw
+        .execute(
+            serde_json::json!({"path": "子目录/笔记 文件.txt", "content": "你好 Windows"}),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(write.success, "file_write failed: {:?}", write.error);
+    let file = workspace.join("子目录").join("笔记 文件.txt");
+    assert!(file.exists(), "file not created at {file:?}");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("你好 Windows")
+    );
+
+    let fr = tools.iter().find(|t| t.name() == "file_read").unwrap();
+    let read = fr
+        .execute(serde_json::json!({"path": "子目录/笔记 文件.txt"}), &c)
+        .await
+        .unwrap();
+    assert!(read.success, "file_read failed: {:?}", read.error);
+    assert!(read.output.contains("你好 Windows"));
+
+    let gs = tools.iter().find(|t| t.name() == "glob_search").unwrap();
+    let glob = gs
+        .execute(serde_json::json!({"pattern": "**/*.txt"}), &c)
+        .await
+        .unwrap();
+    assert!(glob.success, "glob_search failed: {:?}", glob.error);
+    assert!(
+        glob.output.contains("笔记 文件.txt"),
+        "glob output: {}",
+        glob.output
+    );
+
+    if let Some(cs) = tools.iter().find(|t| t.name() == "content_search") {
+        let search = cs
+            .execute(
+                serde_json::json!({"pattern": "你好", "output_mode": "files_with_matches"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert!(search.success, "content_search failed: {:?}", search.error);
+        assert!(
+            search.output.contains("笔记 文件.txt"),
+            "content_search output: {}",
+            search.output
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_file_write_rejects_junction_escape() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let link = workspace.join("outside_junction");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            link.to_str().unwrap(),
+            outside.path().to_str().unwrap(),
+        ])
+        .output();
+    let Ok(output) = status else { return };
+    if !output.status.success() {
+        // Junction creation may be unavailable in restricted environments.
+        return;
+    }
+    let tools = all_tools(workspace.clone());
+    let fw = tools.iter().find(|t| t.name() == "file_write").unwrap();
+    let result = fw
+        .execute(
+            serde_json::json!({"path": "outside_junction/new.txt", "content": "outside"}),
+            &ctx(workspace.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(!result.success, "file_write should reject junction escapes");
+    assert!(!outside.path().join("new.txt").exists());
+}

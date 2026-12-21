@@ -77,18 +77,7 @@ pub fn cron_shell_command(
     command: &str,
     workspace_dir: &std::path::Path,
 ) -> anyhow::Result<tokio::process::Command> {
-    let cmd = if which::which("sh").is_ok() {
-        // Prefer a POSIX shell when present (for example Git Bash).
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c").arg(command);
-        cmd
-    } else {
-        let comspec =
-            std::env::var_os("COMSPEC").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
-        let mut cmd = tokio::process::Command::new(comspec);
-        cmd.arg("/C").arg(command);
-        cmd
-    };
+    let cmd = clawseed_tools::shell::host_shell_command(command, workspace_dir)?;
     Ok(finish_cron_command(cmd, workspace_dir))
 }
 
@@ -182,5 +171,26 @@ mod tests {
             Some("~root/.ssh")
         );
         assert_eq!(forbidden_path_argument("echo hello"), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_cron_shell_executes_command() {
+        let dir =
+            std::env::temp_dir().join(format!("clawseed-windows-cron-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cmd = cron_shell_command("echo cron-ok", &dir).unwrap();
+        let output = cmd.output().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "cron stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("cron-ok"),
+            "stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 }
