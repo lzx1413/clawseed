@@ -652,6 +652,39 @@ async fn glob_search_empty_workspace() {
 
 // ── 5. Content search ────────────────────────────────────────────────────────
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_content_search_include_filter() {
+    let dir = setup_workspace();
+    std::fs::write(dir.path().join("notes.txt"), "alpha beta\n").unwrap();
+    std::fs::write(dir.path().join("notes.md"), "alpha beta\n").unwrap();
+    let tools = all_tools(dir.path().to_path_buf());
+    let cs = tools.iter().find(|t| t.name() == "content_search").unwrap();
+    let result = cs
+        .execute(
+            serde_json::json!({
+                "pattern": "beta",
+                "include": "*.txt",
+                "output_mode": "count",
+                "max_results": 10
+            }),
+            &ctx(dir.path().to_path_buf()),
+        )
+        .await
+        .unwrap();
+    assert!(result.success, "content_search failed: {:?}", result.error);
+    assert!(
+        result.output.contains("notes.txt"),
+        "expected notes.txt: {}",
+        result.output
+    );
+    assert!(
+        !result.output.contains("notes.md"),
+        "markdown file should be filtered: {}",
+        result.output
+    );
+}
+
 #[tokio::test]
 async fn content_search_finds_pattern() {
     let dir = setup_workspace();

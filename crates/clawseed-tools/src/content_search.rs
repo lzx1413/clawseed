@@ -278,12 +278,17 @@ impl Tool for ContentSearchTool {
             }
         }
 
+        // Never inherit the ACP/CLI stdin pipe: a search child that probes
+        // stdin could block while the parent is also reading that pipe.
+        cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
+        let mut command = tokio::process::Command::from(cmd);
+        command.kill_on_drop(true);
 
         let output = match tokio::time::timeout(
             std::time::Duration::from_secs(TIMEOUT_SECS),
-            tokio::process::Command::from(cmd).output(),
+            command.output(),
         )
         .await
         {
@@ -399,7 +404,7 @@ fn build_rg_command(
     }
 
     if let Some(glob) = include {
-        cmd.arg("--glob").arg(glob);
+        cmd.arg(format!("--glob={glob}"));
     }
 
     // Separator to prevent pattern from being parsed as flag
@@ -451,7 +456,10 @@ fn build_grep_command(
     }
 
     if let Some(glob) = include {
-        cmd.arg("--include").arg(glob);
+        // Pass a single `--include=GLOB` argument. MSYS2 grep expands a
+        // standalone `*.txt` argv before option parsing, which shifts the
+        // pattern and file operands on Windows.
+        cmd.arg(format!("--include={glob}"));
     }
 
     cmd.arg("--");
@@ -681,6 +689,26 @@ mod tests {
     fn parse_count_line_supports_colons_in_path() {
         let parsed = parse_count_line("dir:with:colon/file.rs:12");
         assert_eq!(parsed, Some(("dir:with:colon/file.rs", 12)));
+    }
+
+    #[test]
+    fn build_grep_command_keeps_include_as_single_argument() {
+        let cmd = build_grep_command(
+            std::path::Path::new("grep"),
+            "beta",
+            std::path::Path::new("."),
+            "count",
+            Some("*.txt"),
+            true,
+            0,
+            0,
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "--include=*.txt"));
+        assert!(!args.iter().any(|arg| arg == "*.txt"));
     }
 
     #[test]
