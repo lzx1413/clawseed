@@ -836,11 +836,10 @@ pub fn default_provider_factory_registry() -> ProviderFactoryRegistry {
             .without_native_tools()
             .aliases(&["llamacpp", "llama.cpp"]),
     );
-    reg.register(OpenAiCompatFactory::new(
-        "deepseek",
-        "DeepSeek",
-        "https://api.deepseek.com/v1",
-    ));
+    reg.register(
+        OpenAiCompatFactory::new("deepseek", "DeepSeek", "https://api.deepseek.com/v1")
+            .with_vision(),
+    );
     reg.register(OpenAiCompatFactory::new(
         "groq",
         "Groq",

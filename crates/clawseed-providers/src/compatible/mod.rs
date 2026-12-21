@@ -2789,12 +2789,20 @@ mod attachment_capability_tests {
     }
 
     #[test]
-    fn android_custom_deepseek_endpoint_supports_only_the_vision_model() {
+    fn deepseek_models_default_to_vision_and_respect_disable_override() {
         for url in ["https://api.deepseek.com", "https://api.deepseek.com/v1"] {
             let provider = make_provider(&format!("custom:{url}"), url, None);
-            assert!(provider.supports_image_attachments("deepseek-v4-flash-vision-exp"));
-            assert!(!provider.supports_image_attachments("deepseek-chat"));
-            assert!(!provider.supports_image_attachments("deepseek-v4-flash"));
+            for model in [
+                "deepseek-chat",
+                "deepseek-flash",
+                "deepseek-v4-pro",
+                "deepseek-v4-flash-vision-exp",
+            ] {
+                assert!(
+                    provider.supports_image_attachments(model),
+                    "{model} should default to vision support"
+                );
+            }
             let runtime = crate::create_resilient_provider_with_options(
                 &format!("custom:{url}"),
                 Some("test-key"),
@@ -2803,18 +2811,27 @@ mod attachment_capability_tests {
                 &crate::ProviderRuntimeOptions::default(),
             )
             .unwrap();
-            assert!(runtime.supports_image_attachments("deepseek-v4-flash-vision-exp"));
-            assert!(!runtime.supports_image_attachments("deepseek-chat"));
+            assert!(runtime.supports_image_attachments("deepseek-flash"));
+            assert!(runtime.supports_image_attachments("deepseek-chat"));
         }
+        let named = make_provider("DeepSeek", "https://proxy.example/v1", None);
+        assert!(named.supports_image_attachments("deepseek-chat"));
+        let disabled = make_provider("DeepSeek", "https://api.deepseek.com/v1", None)
+            .with_image_options(&crate::ProviderRuntimeOptions {
+                vision: clawseed_config::schema::VisionMode::Disabled,
+                vision_model: Some("deepseek-flash".into()),
+                ..Default::default()
+            });
+        assert!(!disabled.supports_image_attachments("deepseek-flash"));
         let impostor = make_provider(
             "custom:https://api.deepseek.com.example.org/v1",
             "https://api.deepseek.com.example.org/v1",
             None,
         );
-        assert!(!impostor.supports_image_attachments("deepseek-v4-flash-vision-exp"));
+        assert!(!impostor.supports_image_attachments("deepseek-chat"));
         let merged = make_provider("custom", "https://api.deepseek.com/v1", None)
             .with_merge_system_into_user();
-        assert!(!merged.supports_image_attachments("deepseek-v4-flash-vision-exp"));
+        assert!(!merged.supports_image_attachments("deepseek-chat"));
     }
 }
 

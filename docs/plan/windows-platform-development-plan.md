@@ -54,6 +54,7 @@ dsh-Go Windows UI
 | 显式环境变量覆盖 | 已实现 | `CLAWSEED_PROVIDER/MODEL/API_KEY/PROVIDER_URL` 更新 active profile，优先级高于 dsh-Go env 与 TOML |
 | ACP 模型 configOptions | 已实现 | `session/new`/`session/resume` 返回模型 select configOptions；支持 `session/set_config_option` 切换模型 |
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
+| ACP 图片输入与媒体准入 | 已实现 | `initialize` 声明 `promptCapabilities.image=true`；解析 ACP `image` block 并准入会话媒体；ACP 绑定本地 `MediaAdmitter`，`read_image`/`media_read` 可用；DeepSeek 默认支持 vision，工具媒体映射到 `tool_call_update` |
 | Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
 | `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |

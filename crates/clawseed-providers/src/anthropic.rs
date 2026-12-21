@@ -27,6 +27,7 @@ pub struct AnthropicProvider {
     extra_headers: HashMap<String, String>,
     provider_extra: Option<serde_json::Value>,
     vision_override: Option<(String, bool)>,
+    default_vision: bool,
     user_agent: Option<String>,
     session_header: Option<String>,
     fallback_session_id: String,
@@ -356,6 +357,7 @@ impl AnthropicProvider {
             extra_headers: HashMap::new(),
             provider_extra: None,
             vision_override: None,
+            default_vision: false,
             user_agent: None,
             session_header: None,
             fallback_session_id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
@@ -383,6 +385,13 @@ impl AnthropicProvider {
                     VisionMode::Enabled => Some((model.clone(), true)),
                     VisionMode::Disabled => Some((model.clone(), false)),
                 });
+        self
+    }
+
+    /// Declare that models on this endpoint support image input by default
+    /// (for example DeepSeek's Anthropic-compatible endpoint).
+    pub fn with_default_vision(mut self, enabled: bool) -> Self {
+        self.default_vision = enabled;
         self
     }
 
@@ -1327,7 +1336,7 @@ impl Provider for AnthropicProvider {
         {
             return Some(*enabled);
         }
-        if model.to_ascii_lowercase().contains("claude") {
+        if self.default_vision || model.to_ascii_lowercase().contains("claude") {
             Some(true)
         } else {
             None

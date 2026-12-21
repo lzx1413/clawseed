@@ -1,6 +1,7 @@
 //! Fake ACP command-line client test: drives the stdio JSON-RPC server with
 //! newline-delimited messages without needing dsh-Go or a real model.
 
+use base64::Engine as _;
 use clawseed_acp::{AcpOptions, run_io};
 use clawseed_config::schema::Config;
 use serde_json::{Value, json};
@@ -165,6 +166,30 @@ fn mock_provider_config(workspace: &std::path::Path, base_url: &str) -> Config {
     config
 }
 
+fn mock_deepseek_vision_config(workspace: &std::path::Path, base_url: &str) -> Config {
+    let mut config = Config {
+        workspace_dir: workspace.to_path_buf(),
+        ..Config::default()
+    };
+    config.providers.fallback = Some("deepseek".into());
+    let model = clawseed_config::schema::ModelProviderConfig {
+        model: Some("deepseek-flash".into()),
+        base_url: Some(base_url.to_string()),
+        api_key: Some("test-key".into()),
+        ..Default::default()
+    };
+    config.providers.models.insert("deepseek".into(), model);
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    config
+}
+
+fn test_png_bytes() -> Vec<u8> {
+    let image = image::RgbaImage::new(2, 2);
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
 #[tokio::test]
 async fn fake_cli_initializes_and_runs_session_lifecycle() {
     let temp = tempfile::tempdir().unwrap();
@@ -186,6 +211,10 @@ async fn fake_cli_initializes_and_runs_session_lifecycle() {
     })).await;
     assert_eq!(init["result"]["protocolVersion"], 1);
     assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["promptCapabilities"]["image"],
+        true
+    );
     assert_eq!(
         init["result"]["agentCapabilities"]["sessionCapabilities"]["close"],
         json!({})
@@ -231,7 +260,7 @@ async fn fake_cli_initializes_and_runs_session_lifecycle() {
     assert_eq!(missing["error"]["code"], -32002);
     assert_eq!(missing["error"]["data"]["sessionId"], "sess_missing");
 
-    // Unsupported content block is rejected before starting a turn.
+    // Invalid image content is rejected before starting a turn.
     let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
     let bad_block = client
         .request(
@@ -1066,4 +1095,127 @@ async fn usage_update_notification_reports_context_tokens() {
     let usage = usage.expect("usage_update notification missing");
     assert_eq!(usage["used"], 42);
     assert_eq!(usage["size"], 1000);
+}
+
+#[tokio::test]
+async fn image_prompt_blocks_are_admitted_and_sent_to_deepseek_vision() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir_all(cwd.join(".dsh-go/uploads")).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base_url = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut client =
+        start_server_with_config(mock_deepseek_vision_config(temp.path(), &base_url)).await;
+    let init = client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    assert_eq!(
+        init["result"]["agentCapabilities"]["promptCapabilities"]["image"],
+        true
+    );
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let png = test_png_bytes();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    let response = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [
+                    { "type": "text", "text": "describe this screenshot" },
+                    { "type": "image", "data": encoded, "mimeType": "image/png" }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap();
+    let body = bodies.join("\n");
+    assert!(body.contains("describe this screenshot"), "{body}");
+    assert!(body.contains("\"type\":\"image_url\""), "{body}");
+    assert!(body.contains("data:image/png;base64,"), "{body}");
+    drop(bodies);
+    let media_index = temp.path().join("acp/media").join(&sid).join("index.json");
+    assert!(
+        media_index.is_file(),
+        "session media index should exist at {media_index:?}"
+    );
+}
+
+#[tokio::test]
+async fn read_image_tool_uses_acp_media_admission_and_maps_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir_all(cwd.join(".dsh-go/uploads")).unwrap();
+    let png = test_png_bytes();
+    std::fs::write(cwd.join(".dsh-go/uploads/shot.png"), &png).unwrap();
+    let args = json!({ "path": ".dsh-go/uploads/shot.png" }).to_string();
+    let base_url = start_mock_openai_script(vec![
+        vec![
+            sse_tool_call("call_img", "read_image", &args),
+            sse_finish("tool_calls"),
+        ],
+        vec![sse_text("done"), sse_finish("stop")],
+    ])
+    .await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let request_id = client.next_id;
+    client.next_id += 1;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0", "id": request_id, "method": "session/prompt",
+                "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "look at shot.png" }] }
+            }))
+            .unwrap(),
+        )
+        .await;
+    let mut updates = Vec::new();
+    let response = loop {
+        let message = client.recv().await;
+        if message.get("method") == Some(&json!("session/update")) {
+            updates.push(message);
+            continue;
+        }
+        if message.get("id") == Some(&json!(request_id)) {
+            break message;
+        }
+    };
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let tool_result = updates
+        .iter()
+        .find(|update| {
+            update["params"]["update"]["sessionUpdate"] == "tool_call_update"
+                && update["params"]["update"]["toolCallId"] == "call_img"
+        })
+        .expect("read_image tool_call_update missing");
+    let update = &tool_result["params"]["update"];
+    assert_eq!(update["status"], "completed");
+    assert!(
+        update["rawOutput"]
+            .as_str()
+            .is_some_and(|output| output.contains("media_id=med_")),
+        "unexpected rawOutput: {}",
+        update["rawOutput"]
+    );
+    let image_data = update["content"][0]["content"]["data"]
+        .as_str()
+        .expect("tool image content missing");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(image_data)
+            .unwrap(),
+        png
+    );
+    assert_eq!(update["content"][0]["content"]["mimeType"], "image/png");
 }

@@ -540,17 +540,13 @@ impl Provider for OpenAiCompatibleProvider {
         {
             return Some(*enabled);
         }
-        // Compatibility for existing configurations. Unknown models require
-        // an explicit setting until provider metadata discovery is available.
+        // DeepSeek models accept OpenAI-compatible image_url content by
+        // default; an explicit vision=disabled override above still wins.
         let is_deepseek = self.name.eq_ignore_ascii_case("deepseek")
             || reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
                 url.scheme() == "https" && url.host_str() == Some("api.deepseek.com")
             });
-        if is_deepseek && model == "deepseek-v4-flash-vision-exp" {
-            Some(true)
-        } else {
-            None
-        }
+        if is_deepseek { Some(true) } else { None }
     }
 
     fn capabilities(&self) -> clawseed_api::provider::ProviderCapabilities {

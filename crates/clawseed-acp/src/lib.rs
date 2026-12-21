@@ -4,7 +4,11 @@
 //! session/new, session/close, session/prompt, session/update, session/cancel,
 //! $/cancel_request and session/request_permission.
 
+mod media;
+
+use base64::Engine as _;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -14,7 +18,8 @@ use clawseed_agent::agent::{Agent, TurnEvent};
 use clawseed_agent::approval::ApprovalManager;
 use clawseed_api::hook::{ApprovalDecision, ToolApprovalGate, ToolCall as HookToolCall};
 use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
-use clawseed_api::provider::ChatMessage;
+use clawseed_api::media::{MediaAdmitter, MediaRef};
+use clawseed_api::provider::{ChatMessage, ImageAttachment};
 use clawseed_api::user_profile::UserContext;
 use clawseed_config::schema::Config;
 use serde::{Deserialize, Serialize};
@@ -23,6 +28,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use crate::media::AcpMediaStore;
 
 const ACP_PROTOCOL_VERSION: i64 = 1;
 const ERR_PARSE: i64 = -32700;
@@ -142,6 +149,7 @@ struct PendingPermission {
 struct Session {
     id: String,
     cwd: PathBuf,
+    media: Arc<AcpMediaStore>,
     agent: Mutex<Agent>,
     active: Mutex<Option<ActiveTurn>>,
     current_model: std::sync::Mutex<String>,
@@ -454,7 +462,7 @@ fn handle_initialize(state: &Arc<ServerState>, params: Value) -> Result<Value, R
         "agentCapabilities": {
             "loadSession": false,
             "promptCapabilities": {
-                "image": false,
+                "image": true,
                 "audio": false,
                 "embeddedContext": false
             },
@@ -608,6 +616,19 @@ async fn build_session(
         persona_id: None,
     }));
     agent.set_tool_workspace_dir(cwd.clone());
+    let media_root = clawseed_config::resolve_workspace_dir(&state.config)
+        .join("acp")
+        .join("media")
+        .join(&session_id);
+    let media = Arc::new(
+        AcpMediaStore::open(cwd.clone(), media_root, state.config.media.clone()).map_err(
+            |error| {
+                tracing::error!(%error, "failed to initialize ACP session media store");
+                RpcError::new(ERR_INTERNAL, "Failed to initialize session media")
+            },
+        )?,
+    );
+    agent.set_media_admitter(media.clone());
     // ACP stdio is not an interactive TTY; the default CLI ask_user handler
     // would always fail, so never advertise ask_user to the model here.
     agent.unregister_tool("ask_user");
@@ -640,6 +661,7 @@ async fn build_session(
     Ok(Arc::new(Session {
         id: session_id,
         cwd,
+        media,
         agent: Mutex::new(agent),
         active: Mutex::new(None),
         current_model: std::sync::Mutex::new(current_model),
@@ -817,6 +839,7 @@ async fn handle_session_prompt(
         .and_then(Value::as_array)
         .ok_or_else(|| RpcError::invalid_params("prompt must be an array"))?;
     let mut parts = Vec::new();
+    let mut raw_images = Vec::new();
     for block in blocks {
         let block_type = block
             .get("type")
@@ -841,6 +864,20 @@ async fn handle_session_prompt(
                     .ok_or_else(|| RpcError::invalid_params("resource_link missing name"))?;
                 parts.push(format!("[resource_link: {name} ({uri})]"));
             }
+            "image" => {
+                let data = block
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("image block missing data"))?;
+                let mime = block
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("image block missing mimeType"))?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|_| RpcError::invalid_params("image block has invalid base64 data"))?;
+                raw_images.push((mime.to_string(), bytes));
+            }
             other => {
                 return Err(RpcError::invalid_params(format!(
                     "Unsupported content block type: {other}"
@@ -848,7 +885,7 @@ async fn handle_session_prompt(
             }
         }
     }
-    if parts.is_empty() {
+    if parts.is_empty() && raw_images.is_empty() {
         return Err(RpcError::invalid_params("prompt must not be empty"));
     }
     let text = parts.join("\n\n");
@@ -864,6 +901,25 @@ async fn handle_session_prompt(
                 .with_data(json!({ "sessionId": session_id }))
         })?;
 
+    let mut attachments = Vec::with_capacity(raw_images.len());
+    let mut media_refs: Vec<MediaRef> = Vec::with_capacity(raw_images.len());
+    for (index, (mime, bytes)) in raw_images.into_iter().enumerate() {
+        let name = format!("image-{}.{}", index + 1, image_extension(&mime));
+        let media = session
+            .media
+            .admit_bytes(Some(&name), Some(&mime), &bytes)
+            .map_err(|error| RpcError::invalid_params(format!("Invalid image content: {error}")))?;
+        attachments.push(ImageAttachment {
+            id: media.media_id.clone(),
+            mime_type: media.mime.clone(),
+            size_bytes: media.bytes,
+            width: media.width.unwrap_or(0),
+            height: media.height.unwrap_or(0),
+            resolved_path: Some(session.media.blob_path(&media)),
+        });
+        media_refs.push(media);
+    }
+
     let cancel = {
         let mut active = session.active.lock().await;
         if active.is_some() {
@@ -877,8 +933,15 @@ async fn handle_session_prompt(
         cancel
     };
 
-    let (result, assistant_text) =
-        run_turn(state, session.clone(), text.clone(), cancel.clone()).await;
+    let (result, assistant_text) = run_turn(
+        state,
+        session.clone(),
+        text.clone(),
+        attachments,
+        media_refs,
+        cancel.clone(),
+    )
+    .await;
     {
         let mut active = session.active.lock().await;
         if active
@@ -934,12 +997,15 @@ async fn run_turn(
     state: &Arc<ServerState>,
     session: Arc<Session>,
     text: String,
+    attachments: Vec<ImageAttachment>,
+    media_refs: Vec<MediaRef>,
     cancel: CancellationToken,
 ) -> (anyhow::Result<()>, String) {
     let (tx, mut rx) = mpsc::channel::<TurnEvent>(256);
     let state = Arc::clone(state);
     let debug = state.debug;
     let session_id = session.id.clone();
+    let media_store = Arc::clone(&session.media);
     let context_window = *session
         .context_window_tokens
         .lock()
@@ -967,7 +1033,7 @@ async fn run_turn(
                 );
                 continue;
             }
-            if let Some(update) = map_turn_event(&event) {
+            if let Some(update) = map_turn_event(&event, &media_store) {
                 state.send_notification(
                     "session/update",
                     json!({ "sessionId": session_id, "update": update }),
@@ -977,7 +1043,9 @@ async fn run_turn(
     });
     let result = {
         let mut agent = session.agent.lock().await;
-        agent.turn_streamed(&text, tx, Some(cancel), debug).await
+        agent
+            .turn_streamed_with_media(&text, attachments, media_refs, tx, Some(cancel), debug)
+            .await
     };
     let _ = forward.await;
     let accumulated = accumulated.lock().unwrap().clone();
@@ -988,7 +1056,52 @@ async fn run_turn(
     (result.map(|_| ()), assistant)
 }
 
-fn map_turn_event(event: &TurnEvent) -> Option<Value> {
+fn image_extension(mime: &str) -> &'static str {
+    match mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+fn tool_media_content(media: &[MediaRef], store: &AcpMediaStore) -> Vec<Value> {
+    const MAX_ACP_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+    let mut content = Vec::new();
+    for item in media {
+        if item.kind != clawseed_api::media::MediaKind::Image
+            || item.offloaded
+            || item.bytes > MAX_ACP_IMAGE_BYTES
+        {
+            continue;
+        }
+        let Ok((mut file, resolved)) = store.resolve(&item.media_id) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        content.push(json!({
+            "type": "content",
+            "content": {
+                "type": "image",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "mimeType": resolved.mime
+            }
+        }));
+    }
+    content
+}
+
+fn map_turn_event(event: &TurnEvent, media_store: &AcpMediaStore) -> Option<Value> {
     match event {
         TurnEvent::Chunk { delta } => Some(json!({
             "sessionUpdate": "agent_message_chunk",
@@ -1011,13 +1124,21 @@ fn map_turn_event(event: &TurnEvent) -> Option<Value> {
             id,
             output,
             success,
+            media,
             ..
-        } => Some(json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": id,
-            "status": if *success == Some(false) { "failed" } else { "completed" },
-            "rawOutput": output
-        })),
+        } => {
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": if *success == Some(false) { "failed" } else { "completed" },
+                "rawOutput": output
+            });
+            let content = tool_media_content(media, media_store);
+            if !content.is_empty() {
+                update["content"] = json!(content);
+            }
+            Some(update)
+        }
         _ => None,
     }
 }
