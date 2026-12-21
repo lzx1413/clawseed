@@ -100,16 +100,31 @@ clients/android/app/src/main/jniLibs/
 
 ### Feature Flags
 
-Android 构建使用 `--no-default-features --features android,local-embedding`（脚本内 `FEATURES="android,local-embedding"`）。
+Android 构建使用 `--no-default-features --features android,local-embedding,a2a`
+（脚本默认 `FEATURES="${CLAWSEED_ANDROID_FEATURES:-android,local-embedding,a2a}"`）。
+Windows 构建脚本与 Windows CI job 使用 `acp,a2a`。A2A 默认不编入普通构建，配置中也默认关闭。
 
 | Crate | Feature | 默认 | 说明 |
 |-------|---------|------|------|
 | `clawseed` | `android` | no | Android 平台适配（构建脚本显式启用） |
 | `clawseed` | `local-embedding` | yes | 本地 embedding（构建脚本显式启用） |
+| `clawseed` | `a2a` | no | 启用 A2A 客户端工具与 `a2a-serve` 子命令 |
+| `clawseed-acp` | — | （可选依赖） | `acp` feature 背后的 ACP stdio 适配器 |
 | `clawseed-agent` | `cron-engine` | yes | 定时任务引擎 |
+| `clawseed-gateway` | `a2a` | no | A2A Server 模块与 `clawseed-a2a` 依赖 |
+| `clawseed-tools` | `a2a` | no | A2A 工具注册（需要 `[a2a].enabled = true`） |
 | `clawseed-gateway` | `channel-nostr` | no | Nostr 通道 |
 | `clawseed-gateway` | `observability-prometheus` | no | Prometheus 指标 |
 | `clawseed-gateway` | `tls-tests` | no | TLS 测试 |
+
+A2A 相关测试命令：
+
+```bash
+cargo test -p clawseed-a2a -p clawseed-config --locked
+cargo test -p clawseed-gateway --features a2a --test a2a_e2e --locked
+cargo test -p clawseed-tools --locked --features a2a \
+  --lib registry::tests::a2a_tools_register_only_when_configured
+```
 
 ### 编译 Android Demo APK
 

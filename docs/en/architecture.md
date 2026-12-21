@@ -78,7 +78,8 @@ clawseed-api (zero deps, trait definitions only)
     ├← clawseed-memory      (storage backends; also depends on config)
     ├← clawseed-tools       (tool implementations; also depends on config, memory)
     ├← clawseed-agent       (agent core + runtime assembly; depends on config/providers/memory/tools)
-    ├← clawseed-gateway     (HTTP/WS server + remote tool bridge; depends on all six crates above)
+    ├← clawseed-gateway     (HTTP/WS server + A2A server + remote tool bridge; depends on all six crates above)
+    ├← clawseed-a2a         (optional A2A v1 client/protocol crate; feature = "a2a")
     └← clawseed             (binary entry point; depends on gateway/agent/config/api)
 ```
 
@@ -97,6 +98,24 @@ All extension points in ClawSeed are traits:
 | `ToolRegistry` | Unified tool registration and lookup | `DefaultToolRegistry` in `clawseed-agent`; supports BuiltIn / MCP / Remote sources. MCP is defined in the enum and registry infrastructure supports it, but the actual MCP protocol client is not yet implemented — see "MCP Status" below |
 | `Hook` | Tool call interceptor | Implement `before_tool_call` / `after_tool_call`, or create declaratively via `HookFactory` from config |
 | `Memory` | Conversation memory backend | Implement in `clawseed-memory` |
+
+## A2A Boundary (optional, `a2a` feature)
+
+The optional A2A layer sits at the Agent ↔ Agent boundary and is compiled out
+of default builds:
+
+- `clawseed-a2a` implements the A2A v1 client, Agent Card handling, JSON-RPC +
+  SSE transport, auth profile references, task state machine, and fixed tool
+  adapters (`a2a_call`, `a2a_task_status`, `a2a_task_cancel`).
+- `clawseed-gateway` provides the optional A2A Server (`a2a-serve`) with
+  `/.well-known/agent-card.json`, `/a2a`, in-memory task tracking, SSE
+  streaming, and `LocalA2aExecutor` over the real Agent loop.
+- Local tools remain on CETP/MCP/built-ins; A2A is only the cross-agent
+  boundary. The client routes remote skills through the normal ToolRegistry,
+  hooks, approval, and SecurityPolicy path.
+
+See [clawseed-a2a](modules/a2a.md) for configuration, routes, and current
+limitations.
 
 ## Static Core, Dynamic Extensions
 

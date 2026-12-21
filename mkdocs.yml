@@ -140,6 +140,7 @@ nav:
       - modules/index.md
       - API: modules/api.md
       - Agent: modules/agent.md
+      - A2A: modules/a2a.md
       - Config: modules/config.md
       - Gateway: modules/gateway.md
       - Media: modules/media.md

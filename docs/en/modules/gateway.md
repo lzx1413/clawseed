@@ -173,6 +173,22 @@ evidence session, and expiration metadata.
 #### Webhook
 - `POST /webhook` — Webhook ingestion (persists messages to session store, returns session_id)
 
+### A2A Server (optional, `--features a2a`)
+
+When the `a2a` feature is enabled, `clawseed-gateway` also exposes an optional
+Agent2Agent server through the separate `clawseed a2a-serve` subcommand:
+
+- `GET /.well-known/agent-card.json` — public Agent Card with the JSON-RPC
+  1.0 interface, `assistant` skill, and streaming capability;
+- `POST /a2a` — A2A JSON-RPC 2.0 endpoint supporting `SendMessage`,
+  `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, and
+  `SubscribeToTask`.
+
+Tasks are tracked in memory, run through `LocalA2aExecutor` (real ClawSeed
+Agent), and may stream SSE updates. Optional bearer auth is configured with
+`--token-env`; non-loopback binds without a token are refused. See
+[A2A Client and Server](a2a.md) for configuration and limitations.
+
 ### remote_tool.rs — Remote Tool Bridge
 
 Wraps client-registered tools as `RemoteTool`, implementing the `Tool` trait. Remote tools follow a three-step registration flow:

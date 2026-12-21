@@ -31,6 +31,7 @@ Android 客户端把 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 都指向应�
 pub struct Config {
     pub providers: ProvidersConfig,
     pub agent: AgentConfig,
+    pub a2a: A2aConfig,
     pub gateway: GatewayConfig,
     pub storage: StorageConfig,
     pub reliability: ReliabilityConfig,
@@ -61,6 +62,66 @@ pub struct Config {
     // ...
 }
 ```
+
+### A2aConfig — A2A 客户端配置
+
+`[a2a]` 默认关闭，用于控制出站 A2A 客户端工具注册和远端 Agent 配置。
+
+```rust
+pub struct A2aConfig {
+    pub enabled: bool,                  // 默认 false
+    pub default_timeout_secs: u64,      // 默认 60
+    pub max_concurrent_tasks: usize,    // 默认 2
+    pub max_delegation_depth: u32,      // 默认 1
+    pub max_artifact_bytes: usize,      // 默认 10 MiB
+    pub max_response_bytes: usize,      // 默认 2 MB
+    pub allowed_domains: Vec<String>,   // 空表示允许任意公网主机
+    pub allow_private_hosts: Vec<String>,
+    pub agents: Vec<A2aAgentConfig>,
+    pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
+}
+
+pub struct A2aAgentConfig {
+    pub id: String,
+    pub name: String,
+    pub agent_card_url: String,
+    pub trust_level: String,           // personal | organization | public
+    pub allowed_skills: Vec<String>,   // 空列表拒绝全部；"*" 允许全部
+    pub auth_profile: Option<String>,
+    pub max_task_secs: u64,            // 默认 900
+}
+
+pub struct A2aAuthProfileConfig {
+    pub kind: String,                  // bearer | api_key
+    pub token_env: Option<String>,     // 仅引用环境变量
+    pub header: Option<String>,        // api_key 的 header 名，默认 X-API-Key
+}
+```
+
+示例：
+
+```toml
+[a2a]
+enabled = true
+allow_private_hosts = ["127.0.0.1"]
+
+[[a2a.agents]]
+id = "windows-clawseed"
+name = "Windows ClawSeed"
+agent_card_url = "http://127.0.0.1:18080"
+trust_level = "personal"
+allowed_skills = ["assistant"]
+auth_profile = "windows-bearer"
+max_task_secs = 900
+
+[a2a.auth_profiles.windows-bearer]
+kind = "bearer"
+token_env = "CLAWSEED_A2A_TOKEN"
+```
+
+A2A Server 子命令通过 CLI 参数配置监听地址、对外 URL 和可选 token 环境变量：
+`clawseed a2a-serve --host --port --public-url --token-env`。详见
+[A2A 客户端与服务端](a2a.md)。
 
 ### ProvidersConfig — 提供商配置
 

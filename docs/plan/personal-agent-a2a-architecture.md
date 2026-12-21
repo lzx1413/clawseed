@@ -1,6 +1,6 @@
 # 个人 Agent 架构设计：个人终端唯一入口与 A2A 跨平台调度
 
-> 状态：草案 v0.3（已纳入评审修订与个人终端抽象，待确认）
+> 状态：草案 v0.3（已纳入评审修订与个人终端抽象；M1 初版实现已落地）
 >
 > 版本：v0.3 · 2026-12-21（v0.2 · 2026-12-19；v0.1 · 2026-12-18）
 >
@@ -745,6 +745,25 @@ token_env = "CLAWSEED_A2A_DESKTOP_TOKEN"
 | M3 | M2 | 中继不可审批；E2EE 设计评审通过；签名 Card/鉴权扩展测试通过 |
 | M4 | M1/M2 | 互操作与兼容矩阵；A2A Server 默认关闭且独立开关 |
 | M5 | 独立排期 | 各自验收，不作为 A2A 前置 |
+
+### 14.9 M1 实现状态（2026-12-21）
+
+已落地（`feat/a2a` 分支）：
+
+- `crates/clawseed-a2a`：Agent Card 解析/校验/缓存、JSON-RPC over HTTP + SSE Client、Bearer/API Key 鉴权档案、错误分类、本地任务状态机、skill 白名单与固定工具 `a2a_call` / `a2a_task_status` / `a2a_task_cancel`；
+- `crates/clawseed-gateway/src/a2a_server.rs`：`GET /.well-known/agent-card.json`、`POST /a2a`、内存任务表、SSE 流式、`CancelTask`/`SubscribeToTask`、`LocalA2aExecutor`；
+- CLI `clawseed a2a-serve`；`[a2a]` 配置 schema；`a2a` feature 在 tools/agent/gateway/binary 间传递（默认关闭）；Android 构建脚本默认启用 `a2a`，Windows 构建脚本/CI 使用 `acp,a2a`；
+- 自动化测试：`a2a_e2e`（4 个端到端测试，含真实 `LocalA2aExecutor` + mock provider、Bearer 鉴权、流式与任务取消）；`./tools/ci-local.sh` 通过（1958 个测试）；
+- 跨端手工验证：Android 模拟器（更新后的 2.4.8 APK）经内嵌 Gateway/A2A Client 调用 Windows `clawseed.exe a2a-serve`，任务完成并返回 artifact；Windows 端配置有效 provider key 时任务成功，无 key 时返回 401 并落为 `TASK_STATE_FAILED`。
+
+与本文档规划的当前差异/待补项：
+
+- 任务表仍为内存态，尚未接入 SQLite TaskStore、持久事件日志和重启恢复；
+- Server 仅暴露固定 `assistant` skill，尚未按配置动态生成多 skill；Agent Card 尚未写入动态 `securitySchemes`；
+- 尚未实现 `input-required`/`auth-required` 交互、push notifications、`request_id` 幂等去重；
+- 仅实现 JSON-RPC 绑定；REST/gRPC、签名 Agent Card、OAuth/mTLS 尚未实现；
+- `a2a_call` 默认阻塞，长任务后台跟踪、流式 UI 更新、App 侧 Agent 管理/任务卡片属于 M1.5/M2；
+- 尚未新增 `a2a_list_agents` 查询工具与 `a2a-delegation` skill（M1.5）。
 
 ## 15. 术语与参考
 

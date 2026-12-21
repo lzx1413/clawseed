@@ -54,13 +54,14 @@ dsh-Go Windows UI
 | 显式环境变量覆盖 | 已实现 | `CLAWSEED_PROVIDER/MODEL/API_KEY/PROVIDER_URL` 更新 active profile，优先级高于 dsh-Go env 与 TOML |
 | ACP 模型 configOptions | 已实现 | `session/new`/`session/resume` 返回模型 select configOptions；支持 `session/set_config_option` 切换模型 |
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
+| A2A Server / Client（M1 初版） | 可用 | 新增 `crates/clawseed-a2a` 与 `clawseed a2a-serve`；Windows 构建启用 `acp,a2a`；已完成 Android 模拟器 ↔ Windows ClawSeed 跨端联调 |
 
 ### 2.2 已知问题与缺口
 
 - Windows shell 已覆盖基础执行、配置 `cmd`、UTF-8 输出、超时与取消；仍缺复杂引号/空格路径、PowerShell 专项编码、Job Object 等更完整场景；
 - 后台任务锁竞争已改为内存回退（多进程可创建任务，但非持有锁进程的结果不跨重启保留）；
 - Windows CI 与构建脚本已加入，但尚未在 GitHub Actions 实际跑过；MSVC 发布流程待验证；
-- Windows 上使用 `--no-default-features --features acp` 规避 `local-embedding`，本地 ONNX embedding 不可用；
+- Windows 上使用 `--no-default-features --features acp,a2a` 规避 `local-embedding`，本地 ONNX embedding 不可用；
 - API key 当前存在明文 `clawseed.toml`；
 - ACP 可选能力未完整：`configOptions`/模型切换、`usage_update`、完整 `stopReason`、`session/load`、MCP；
 - `session/resume` 仅持久化 user/assistant 文本，未保留结构化工具历史，不完全满足 prompt cache resume 字节一致要求；
@@ -76,7 +77,7 @@ dsh-Go Windows UI
 - 新增 `tools/build-windows.ps1` 与 Windows CI job（GitHub Actions `windows-latest`）；
 - 确定正式发布工具链：优先原生 **MSVC**；WSL MinGW 交叉构建保留为开发备用；
 - 产物：
-  - `clawseed.exe`（`--no-default-features --features acp`）
+  - `clawseed.exe`（`--no-default-features --features acp,a2a`）
   - 配置模板/默认配置说明
   - SHA256
 - CI 覆盖：Windows `cargo check/test`、Windows shell 集成测试、ACP mock client 测试。
@@ -228,7 +229,7 @@ dsh-Go Windows UI
 - Windows 发布构建命令（参考）：
 
   ```powershell
-  cargo build --release --target x86_64-pc-windows-msvc --no-default-features --features acp
+  cargo build --release --target x86_64-pc-windows-msvc --no-default-features --features acp,a2a
   ```
 
   或 WSL 交叉：
@@ -236,5 +237,5 @@ dsh-Go Windows UI
   ```bash
   CC_x86_64_pc_windows_gnu=<mingw-gcc> \
   CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=<mingw-gcc> \
-  cargo build --release --target x86_64-pc-windows-gnu --no-default-features --features acp
+  cargo build --release --target x86_64-pc-windows-gnu --no-default-features --features acp,a2a
   ```

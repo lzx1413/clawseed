@@ -144,6 +144,23 @@ Both obtain the session-bound admitter through `ToolContext::media_admitter()`; 
 
 `csv_process` supports `inspect`, `read`, `query`, `write`, and `append` operations. Reads and queries use workspace-relative paths, UTF-8 (optionally with a BOM), quoted fields, embedded newlines, configurable single-character delimiters, and pagination. `query` also supports column selection, multiple filters, and sorting. `write` accepts `headers` and array or object `rows` and replaces the file; `append` reads the existing header and adds array or object `rows` to the end of the file. Both write operations remain inside the workspace and use atomic replacement with process-local serialization. Input files are limited to 20 MiB and 200,000 records; each call returns at most 1,000 rows and 1 MiB of JSON.
 
+### A2A Tools (optional, `--features a2a`)
+
+When compiled with the `a2a` feature and `[a2a].enabled = true` with at least
+one configured remote agent, the registry appends three fixed tools:
+
+| Tool | Name | Description |
+|---|---|---|
+| `A2aCallTool` | `a2a_call` | Delegate a message to a configured remote A2A agent skill |
+| `A2aTaskStatusTool` | `a2a_task_status` | Query a remote task's state, message, and artifacts |
+| `A2aTaskCancelTool` | `a2a_task_cancel` | Request cancellation of a remote task |
+
+`a2a_call` validates `allowed_skills` (empty denies all; `*` allows all),
+discovers/caches the Agent Card, injects `skill` and `request_id` metadata,
+and returns a bounded task summary. Tool schemas and ordering stay fixed and
+independent of remote Card/skill changes so the provider-visible prefix stays
+cache-friendly. See [A2A Client and Server](a2a.md) for details.
+
 ## Registration Mechanism
 
 All tools are registered through the `all_tools()` function:

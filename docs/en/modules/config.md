@@ -31,6 +31,7 @@ The Android client points `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at the a
 pub struct Config {
     pub providers: ProvidersConfig,
     pub agent: AgentConfig,
+    pub a2a: A2aConfig,
     pub gateway: GatewayConfig,
     pub storage: StorageConfig,
     pub reliability: ReliabilityConfig,
@@ -61,6 +62,67 @@ pub struct Config {
     // ...
 }
 ```
+
+### A2aConfig — A2A Client Configuration
+
+`[a2a]` is disabled by default. It controls outbound A2A client tool
+registration and remote agent configuration.
+
+```rust
+pub struct A2aConfig {
+    pub enabled: bool,                  // default false
+    pub default_timeout_secs: u64,      // default 60
+    pub max_concurrent_tasks: usize,    // default 2
+    pub max_delegation_depth: u32,      // default 1
+    pub max_artifact_bytes: usize,      // default 10 MiB
+    pub max_response_bytes: usize,      // default 2 MB
+    pub allowed_domains: Vec<String>,   // empty allows any public host
+    pub allow_private_hosts: Vec<String>,
+    pub agents: Vec<A2aAgentConfig>,
+    pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
+}
+
+pub struct A2aAgentConfig {
+    pub id: String,
+    pub name: String,
+    pub agent_card_url: String,
+    pub trust_level: String,           // personal | organization | public
+    pub allowed_skills: Vec<String>,   // empty denies all; "*" allows all
+    pub auth_profile: Option<String>,
+    pub max_task_secs: u64,            // default 900
+}
+
+pub struct A2aAuthProfileConfig {
+    pub kind: String,                  // bearer | api_key
+    pub token_env: Option<String>,     // environment variable reference only
+    pub header: Option<String>,        // api_key header name (default X-API-Key)
+}
+```
+
+Example:
+
+```toml
+[a2a]
+enabled = true
+allow_private_hosts = ["127.0.0.1"]
+
+[[a2a.agents]]
+id = "windows-clawseed"
+name = "Windows ClawSeed"
+agent_card_url = "http://127.0.0.1:18080"
+trust_level = "personal"
+allowed_skills = ["assistant"]
+auth_profile = "windows-bearer"
+max_task_secs = 900
+
+[a2a.auth_profiles.windows-bearer]
+kind = "bearer"
+token_env = "CLAWSEED_A2A_TOKEN"
+```
+
+The A2A server subcommand takes its bind/public URL and optional token
+environment from CLI options (`clawseed a2a-serve --host --port --public-url
+--token-env`). See [A2A Client and Server](a2a.md).
 
 ### ProvidersConfig — Provider Configuration
 

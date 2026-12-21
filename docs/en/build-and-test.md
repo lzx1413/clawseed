@@ -100,16 +100,32 @@ If the AAR lacks `libonnxruntime.so` for the ABI, the script warns and skips it;
 
 ### Feature Flags
 
-Android builds use `--no-default-features --features android,local-embedding` (`FEATURES="android,local-embedding"` in the script).
+Android builds use `--no-default-features --features android,local-embedding,a2a`
+(the script defaults to `FEATURES="${CLAWSEED_ANDROID_FEATURES:-android,local-embedding,a2a}"`).
+The Windows script and Windows CI job build with `acp,a2a`. A2A support is
+compiled out of default builds and is disabled in configuration by default.
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
 | `clawseed` | `android` | no | Android platform adaptation (explicitly enabled by the build script) |
 | `clawseed` | `local-embedding` | yes | Local embedding (explicitly enabled by the build script) |
+| `clawseed` | `a2a` | no | Enables A2A client tools and the `a2a-serve` subcommand |
+| `clawseed-acp` | — | (optional dep) | ACP stdio adapter behind `acp` feature |
 | `clawseed-agent` | `cron-engine` | yes | Cron scheduling engine |
+| `clawseed-gateway` | `a2a` | no | A2A server module and `clawseed-a2a` dependency |
+| `clawseed-tools` | `a2a` | no | A2A tool registration (requires `[a2a].enabled = true`) |
 | `clawseed-gateway` | `channel-nostr` | no | Nostr channel |
 | `clawseed-gateway` | `observability-prometheus` | no | Prometheus metrics |
 | `clawseed-gateway` | `tls-tests` | no | TLS tests |
+
+A2A test commands:
+
+```bash
+cargo test -p clawseed-a2a -p clawseed-config --locked
+cargo test -p clawseed-gateway --features a2a --test a2a_e2e --locked
+cargo test -p clawseed-tools --locked --features a2a \
+  --lib registry::tests::a2a_tools_register_only_when_configured
+```
 
 ### Building the Android Demo APK
 

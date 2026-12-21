@@ -168,6 +168,21 @@
 #### Webhook
 - `POST /webhook` — Webhook 接收（消息持久化到会话存储，返回 session_id）
 
+### A2A Server（可选，`--features a2a`）
+
+启用 `a2a` feature 后，`clawseed-gateway` 还通过独立的 `clawseed a2a-serve`
+子命令提供可选的 Agent2Agent 服务端：
+
+- `GET /.well-known/agent-card.json` — 公开 Agent Card，声明 JSON-RPC 1.0 接口、
+  `assistant` skill 与 streaming 能力；
+- `POST /a2a` — A2A JSON-RPC 2.0 端点，支持 `SendMessage`、
+  `SendStreamingMessage`、`GetTask`、`ListTasks`、`CancelTask`、
+  `SubscribeToTask`。
+
+任务表保存于内存，经 `LocalA2aExecutor`（真实 ClawSeed Agent）执行，并可通过
+SSE 流式返回更新。可选 Bearer 鉴权通过 `--token-env` 配置；非回环地址无 token
+时拒绝启动。配置与限制见 [A2A 客户端与服务端](a2a.md)。
+
 ### remote_tool.rs — 远程工具桥接
 
 将客户端注册的工具包装为 `RemoteTool`，实现 `Tool` trait。远程工具注册是三步流程：

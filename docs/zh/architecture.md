@@ -78,7 +78,8 @@ clawseed-api（零依赖，仅 trait 定义）
     ├← clawseed-memory      （存储后端；另依赖 config）
     ├← clawseed-tools       （工具实现；另依赖 config、memory）
     ├← clawseed-agent       （Agent 核心 + 运行时装配；依赖 config/providers/memory/tools）
-    ├← clawseed-gateway     （HTTP/WS 服务器 + 远程工具桥接；依赖上述全部六个 crate）
+    ├← clawseed-gateway     （HTTP/WS 服务器 + A2A 服务端 + 远程工具桥接；依赖上述全部六个 crate）
+    ├← clawseed-a2a         （可选的 A2A v1 客户端/协议 crate；feature = "a2a"）
     └← clawseed             （二进制入口；依赖 gateway/agent/config/api）
 ```
 
@@ -97,6 +98,21 @@ ClawSeed 的所有扩展点都是 trait：
 | `ToolRegistry` | 统一工具注册与查找 | 在 `clawseed-agent` 中提供 `DefaultToolRegistry`，支持 BuiltIn / MCP / Remote 三种来源。MCP 在枚举和注册表基础设施中已有定义，但实际的 MCP 协议客户端尚未实现——见下方"MCP 状态" |
 | `Hook` | 工具调用拦截器 | 实现 `before_tool_call` / `after_tool_call`，或通过 `HookFactory` 从配置声明式创建 |
 | `Memory` | 对话记忆后端 | 在 `clawseed-memory` 中实现 |
+
+## A2A 边界（可选，`a2a` feature）
+
+可选的 A2A 层位于 Agent ↔ Agent 边界，默认构建不会编译：
+
+- `clawseed-a2a` 实现 A2A v1 客户端、Agent Card 处理、JSON-RPC + SSE 传输、
+  鉴权档案引用、任务状态机和固定工具适配器（`a2a_call`、`a2a_task_status`、
+  `a2a_task_cancel`）；
+- `clawseed-gateway` 提供可选的 A2A 服务端（`a2a-serve`），包含
+  `/.well-known/agent-card.json`、`/a2a`、内存任务跟踪、SSE 流式以及基于真实
+  Agent loop 的 `LocalA2aExecutor`；
+- 本地工具仍由 CETP/MCP/内置工具承担；A2A 只是跨 Agent 边界。客户端将远端 skill
+  作为普通工具接入 ToolRegistry、hooks、审批与 SecurityPolicy。
+
+配置、路由和当前限制见 [clawseed-a2a](a2a.md)。
 
 ## 动静结合的运行模型
 
