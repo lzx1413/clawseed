@@ -50,7 +50,7 @@
 | `session/new` | request | 请求：`cwd: absolute path`、`mcpServers: array`、可选 `additionalDirectories`/`systemPrompt`/`configOptions`；响应：`{ sessionId }` | 必须 | `cwd` 校验为绝对存在的目录并规范化；提供 `mcpServers` 数组（含非空时接受并忽略，记录警告；MCP 暂不支持）；未声明能力的 `additionalDirectories`/`systemPrompt`/`configOptions` 若出现返回 `-32602`；创建独立会话 Agent，持久化空会话记录；响应不含 `modes`/`configOptions` |
 | `session/close` | request | 请求：`sessionId`；响应：`{}` | 必须 | 声明 `sessionCapabilities.close: {}`；取消活跃 turn、清理会话；幂等：未知/已关闭会话也返回 `{}` |
 | `session/load` | request | `sessionId`、`cwd`、`mcpServers` | 否 | `loadSession: false`；收到返回 `-32601` |
-| `session/resume` | request | 请求：`sessionId`、`cwd`、`mcpServers`；响应：`{}` | 必须 | 声明 `sessionCapabilities.resume: {}`；从 `workspace/acp/sessions/<sessionId>.json` 恢复持久化对话（user/assistant 文本）并 seed 到新 Agent；未知会话返回 `-32002`；`loadSession` 仍为 `false` |
+| `session/resume` | request | 请求：`sessionId`、`cwd`、`mcpServers`；响应：`{}` | 必须 | 声明 `sessionCapabilities.resume: {}`；从 `workspace/acp/sessions/<sessionId>.json` 恢复完整 provider-visible 历史（含系统提示、enriched user 内容、结构化工具调用/结果与媒体引用），并兼容旧版纯文本 transcript；未知会话返回 `-32002`；`loadSession` 仍为 `false` |
 | `session/prompt` | request | 请求：`sessionId`、`prompt: ContentBlock[]`；响应：`{ stopReason }` | 必须 | 仅接受基线内容块 `text`、`resource_link`；未声明能力的内容块（`image`/`audio`/`resource`）返回 `-32602`；同一会话单活跃 prompt，第二个返回 `-33000`（实现自定义）；驱动 Agent turn |
 | `session/cancel` | notification | `{ sessionId }` | 必须 | 无响应；取消当前活跃 turn；原 `session/prompt` 必须返回 `{ stopReason: "cancelled" }`（即使底层异常也必须捕获并返回该语义结果）；无活跃 turn 时忽略 |
 | `$/cancel_request` | notification | `{ requestId }` | 必须（最小实现） | 无响应；若 `requestId` 匹配进行中的 `session/prompt`，走同一取消路径并返回 `stopReason: "cancelled"`；未知 id 忽略 |
@@ -209,7 +209,7 @@
 | 用户上下文 | `UserContext { user_id: LOCAL_OWNER_USER_ID, session_id: Some(acp_session_id), persona_id: None }` | 与 CLI 本地 owner 一致 |
 | 并发 | `[acp].max_concurrent_sessions`；同会话仅一个活跃 prompt | 超限 `-33001`；并发 prompt `-33000` |
 | 关闭 | `session/close`：取消活跃 turn、清空映射、释放 Agent | 幂等；已声明 `sessionCapabilities.close: {}` |
-| 持久化/恢复 | 持久化 user/assistant 文本到 `<workspace>/acp/sessions/<sessionId>.json`；支持 `session/resume`；`loadSession: false`，不支持 `session/load` | 会话内容仅保存文本历史用于恢复上下文，不重放历史通知 |
+| 持久化/恢复 | 持久化 provider-visible 完整结构化历史到 `<workspace>/acp/sessions/<sessionId>.json`；支持 `session/resume`；`loadSession: false`，不支持 `session/load` | 恢复后与 live session 保持相同 provider 前缀字节，不重放历史通知 |
 
 ### 3.2 事件映射
 

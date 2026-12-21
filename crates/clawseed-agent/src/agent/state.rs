@@ -928,6 +928,50 @@ impl Agent {
         }
     }
 
+    /// Restore a persisted provider-visible conversation history.
+    ///
+    /// A persisted system message is restored verbatim (preserving the exact
+    /// cached prefix bytes across resume); if none exists, the static system
+    /// prompt is rebuilt. All non-system messages keep their structured form:
+    /// enriched user content, dynamic context markers, assistant tool calls,
+    /// tool results, and media/attachment metadata are reproduced verbatim.
+    pub fn restore_conversation_history(
+        &mut self,
+        messages: &[ConversationMessage],
+        compaction: Option<&ContextCompaction>,
+    ) {
+        self.clear_prompt_calibration();
+        self.current_turn_user_index = None;
+        self.last_injected_turn_context = Default::default();
+        self.context_compaction = compaction.cloned();
+        self.history.clear();
+        if let Some(system) = messages.iter().find_map(|message| match message {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.clone()),
+            _ => None,
+        }) {
+            self.stable_system_content = system
+                .stable_prefix
+                .clone()
+                .unwrap_or_else(|| system.content.clone());
+            self.history.push(ConversationMessage::Chat(system));
+        } else if let Ok(partitioned) = self.build_system_prompt_partitioned() {
+            self.stable_system_content = partitioned.stable.clone();
+            self.history
+                .push(ConversationMessage::Chat(ChatMessage::system_partitioned(
+                    partitioned.stable,
+                    partitioned.full,
+                )));
+        } else if let Ok(sys) = self.build_system_prompt() {
+            self.history
+                .push(ConversationMessage::Chat(ChatMessage::system(sys)));
+        }
+        self.history
+            .extend(messages.iter().filter_map(|message| match message {
+                ConversationMessage::Chat(chat) if chat.role == "system" => None,
+                other => Some(other.clone()),
+            }));
+    }
+
     pub(super) fn trim_history(&mut self) {
         // Token-aware compaction owns history sizing when it has a usable
         // trigger. The legacy message-count trim would otherwise move the

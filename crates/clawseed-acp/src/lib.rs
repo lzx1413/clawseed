@@ -16,10 +16,11 @@ use std::time::Duration;
 
 use clawseed_agent::agent::{Agent, TurnEvent};
 use clawseed_agent::approval::ApprovalManager;
+use clawseed_agent::history::ContextCompaction;
 use clawseed_api::hook::{ApprovalDecision, ToolApprovalGate, ToolCall as HookToolCall};
 use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
 use clawseed_api::media::{MediaAdmitter, MediaRef};
-use clawseed_api::provider::{ChatMessage, ImageAttachment};
+use clawseed_api::provider::{ChatMessage, ConversationMessage, ImageAttachment};
 use clawseed_api::user_profile::UserContext;
 use clawseed_config::schema::Config;
 use serde::{Deserialize, Serialize};
@@ -167,8 +168,16 @@ struct PersistedSession {
     session_id: String,
     #[serde(default)]
     cwd: String,
+    /// Legacy text-only transcript kept for backward compatibility.
     #[serde(default)]
     messages: Vec<PersistedMessage>,
+    /// Complete provider-visible conversation history (including the system
+    /// message and structured tool calls/results) persisted verbatim for
+    /// prompt-cache-consistent session/resume.
+    #[serde(default)]
+    history: Vec<ConversationMessage>,
+    #[serde(default)]
+    compaction: Option<ContextCompaction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -600,11 +609,37 @@ fn find_model_profile(config: &Config, model: &str) -> Option<String> {
         .find_map(|(id, profile)| contains(profile).then(|| id.clone()))
 }
 
+/// Rebind persisted image attachments to their session media blobs. Missing
+/// blobs are dropped with a warning so a resumed session stays usable instead
+/// of failing every subsequent provider request.
+fn resolve_history_attachments(history: &mut [ConversationMessage], media: &AcpMediaStore) {
+    for message in history {
+        let ConversationMessage::Chat(chat) = message else {
+            continue;
+        };
+        chat.attachments
+            .retain_mut(|attachment| match media.resolve(&attachment.id) {
+                Ok((_, resolved)) => {
+                    attachment.resolved_path = Some(media.blob_path(&resolved));
+                    true
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        media_id = %attachment.id,
+                        %error,
+                        "dropping unavailable image attachment during ACP resume"
+                    );
+                    false
+                }
+            });
+    }
+}
+
 async fn build_session(
     state: &Arc<ServerState>,
     session_id: String,
     cwd: PathBuf,
-    history: &[PersistedMessage],
+    persisted: Option<&PersistedSession>,
 ) -> Result<Arc<Session>, RpcError> {
     let mut agent = Agent::from_config(&state.config).await.map_err(|error| {
         tracing::error!(%error, "failed to create ACP session agent");
@@ -632,17 +667,24 @@ async fn build_session(
     // ACP stdio is not an interactive TTY; the default CLI ask_user handler
     // would always fail, so never advertise ask_user to the model here.
     agent.unregister_tool("ask_user");
-    if !history.is_empty() {
-        let messages: Vec<ChatMessage> = history
-            .iter()
-            .filter(|message| !message.content.is_empty())
-            .map(|message| match message.role.as_str() {
-                "assistant" => ChatMessage::assistant(message.content.clone()),
-                "system" => ChatMessage::system(message.content.clone()),
-                _ => ChatMessage::user(message.content.clone()),
-            })
-            .collect();
-        agent.seed_history(&messages);
+    if let Some(persisted) = persisted {
+        if !persisted.history.is_empty() {
+            let mut history = persisted.history.clone();
+            resolve_history_attachments(&mut history, &media);
+            agent.restore_conversation_history(&history, persisted.compaction.as_ref());
+        } else if !persisted.messages.is_empty() {
+            let messages: Vec<ChatMessage> = persisted
+                .messages
+                .iter()
+                .filter(|message| !message.content.is_empty())
+                .map(|message| match message.role.as_str() {
+                    "assistant" => ChatMessage::assistant(message.content.clone()),
+                    "system" => ChatMessage::system(message.content.clone()),
+                    _ => ChatMessage::user(message.content.clone()),
+                })
+                .collect();
+            agent.seed_history(&messages);
+        }
     }
     let approvals = ApprovalManager::new(
         state.config.autonomy.auto_approve.clone(),
@@ -682,13 +724,15 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
         return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
     }
     let session_id = format!("sess_{}", Uuid::new_v4().simple());
-    let session = build_session(state, session_id.clone(), cwd.clone(), &[]).await?;
+    let session = build_session(state, session_id.clone(), cwd.clone(), None).await?;
     save_persisted_session(
         state,
         &PersistedSession {
             session_id: session_id.clone(),
             cwd: cwd.to_string_lossy().into_owned(),
             messages: Vec::new(),
+            history: Vec::new(),
+            compaction: None,
         },
     );
     let current_model = session
@@ -729,8 +773,7 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
     if sessions.len() >= state.config.acp.max_concurrent_sessions {
         return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
     }
-    let session =
-        build_session(state, session_id.clone(), cwd.clone(), &persisted.messages).await?;
+    let session = build_session(state, session_id.clone(), cwd.clone(), Some(&persisted)).await?;
     let mut updated = persisted;
     updated.cwd = cwd.to_string_lossy().into_owned();
     save_persisted_session(state, &updated);
@@ -933,7 +976,7 @@ async fn handle_session_prompt(
         cancel
     };
 
-    let (result, assistant_text) = run_turn(
+    let (result, assistant_text, history, compaction) = run_turn(
         state,
         session.clone(),
         text.clone(),
@@ -977,6 +1020,8 @@ async fn handle_session_prompt(
                 session_id: session.id.clone(),
                 cwd: session.cwd.to_string_lossy().into_owned(),
                 messages: Vec::new(),
+                history: Vec::new(),
+                compaction: None,
             });
         persisted.messages.push(PersistedMessage {
             role: "user".to_string(),
@@ -988,6 +1033,8 @@ async fn handle_session_prompt(
                 content: assistant_text,
             });
         }
+        persisted.history = history;
+        persisted.compaction = compaction;
         save_persisted_session(state, &persisted);
     }
     outcome
@@ -1000,7 +1047,12 @@ async fn run_turn(
     attachments: Vec<ImageAttachment>,
     media_refs: Vec<MediaRef>,
     cancel: CancellationToken,
-) -> (anyhow::Result<()>, String) {
+) -> (
+    anyhow::Result<()>,
+    String,
+    Vec<ConversationMessage>,
+    Option<ContextCompaction>,
+) {
     let (tx, mut rx) = mpsc::channel::<TurnEvent>(256);
     let state = Arc::clone(state);
     let debug = state.debug;
@@ -1041,11 +1093,14 @@ async fn run_turn(
             }
         }
     });
-    let result = {
+    let (result, history, compaction) = {
         let mut agent = session.agent.lock().await;
-        agent
+        let result = agent
             .turn_streamed_with_media(&text, attachments, media_refs, tx, Some(cancel), debug)
-            .await
+            .await;
+        let history = agent.history().to_vec();
+        let compaction = agent.context_compaction().cloned();
+        (result, history, compaction)
     };
     let _ = forward.await;
     let accumulated = accumulated.lock().unwrap().clone();
@@ -1053,7 +1108,7 @@ async fn run_turn(
         Ok(text) if !text.is_empty() => text.clone(),
         _ => accumulated,
     };
-    (result.map(|_| ()), assistant)
+    (result.map(|_| ()), assistant, history, compaction)
 }
 
 fn image_extension(mime: &str) -> &'static str {

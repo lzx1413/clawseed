@@ -2428,4 +2428,43 @@ fn dynamic_context_uses_section_deltas_and_resume_marker_dedup() {
     assert!(delta.contains("[Context update]"), "{delta}");
     assert!(delta.contains("## Memory References"), "{delta}");
     assert!(!delta.contains("## User Profile"), "{delta}");
+
+    // Structured resume restores the exact system prompt and enriched history
+    // without re-emitting unchanged dynamic context sections.
+    let live_history = agent.history().to_vec();
+    let live_system = live_history
+        .iter()
+        .find_map(|message| match message {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.clone()),
+            _ => None,
+        })
+        .expect("live system prompt");
+    let mut structured = build_agent();
+    structured.restore_conversation_history(&live_history, agent.context_compaction());
+    assert_eq!(
+        serde_json::to_vec(structured.history()).unwrap(),
+        serde_json::to_vec(&live_history).unwrap()
+    );
+    structured.user_profile_items = vec![profile_item("preference.language", "en")];
+    structured.stable_core_memories = vec![memory_entry("project_decision", "Use SQLite")];
+    structured.prepare_turn("structured resume").unwrap();
+    structured.inject_turn_context().unwrap();
+    let structured_user = structured.last_user_message_content().unwrap();
+    assert!(
+        !structured_user.contains("[Context"),
+        "structured resume must not re-inject unchanged context: {structured_user}"
+    );
+    let restored_system = structured
+        .history()
+        .iter()
+        .find_map(|message| match message {
+            ConversationMessage::Chat(chat) if chat.role == "system" => Some(chat.clone()),
+            _ => None,
+        })
+        .expect("restored system prompt");
+    assert_eq!(
+        serde_json::to_vec(&restored_system).unwrap(),
+        serde_json::to_vec(&live_system).unwrap(),
+        "restored system prompt must be byte-identical"
+    );
 }

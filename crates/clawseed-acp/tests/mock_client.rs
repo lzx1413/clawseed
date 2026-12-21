@@ -656,6 +656,44 @@ async fn start_capturing_mock_openai(captured: Arc<Mutex<Vec<String>>>) -> Strin
     format!("http://{addr}")
 }
 
+async fn start_capturing_mock_openai_script(
+    responses: Vec<Vec<String>>,
+    captured: Arc<Mutex<Vec<String>>>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let chunks = queue.lock().unwrap().pop_front().unwrap_or_default();
+            let captured = Arc::clone(&captured);
+            tokio::spawn(async move {
+                let request = read_http_request(&mut socket).await;
+                captured.lock().unwrap().push(request);
+                let mut body = String::new();
+                for chunk in chunks {
+                    body.push_str(&chunk);
+                    body.push_str("\n\n");
+                }
+                body.push_str("data: [DONE]\n\n");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn captured_request_json(raw: &str) -> Value {
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or(raw);
+    serde_json::from_str(body).unwrap()
+}
+
 #[tokio::test]
 async fn resource_link_prompt_blocks_are_mapped_without_fetching() {
     let temp = tempfile::tempdir().unwrap();
@@ -1218,4 +1256,198 @@ async fn read_image_tool_uses_acp_media_admission_and_maps_content() {
         png
     );
     assert_eq!(update["content"][0]["content"]["mimeType"], "image/png");
+}
+
+#[tokio::test]
+async fn structured_resume_preserves_tool_history_and_prompt_prefix() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let args = json!({"function": "add", "values": [1, 2]}).to_string();
+    let base = start_capturing_mock_openai_script(
+        vec![
+            vec![
+                sse_tool_call("call_calc", "calculator", &args),
+                sse_finish("tool_calls"),
+            ],
+            vec![sse_text("first done"), sse_finish("stop")],
+            vec![sse_text("second done"), sse_finish("stop")],
+        ],
+        Arc::clone(&captured),
+    )
+    .await;
+    let mut client1 = start_server_with_config(mock_provider_config(temp.path(), &base)).await;
+    client1
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client1
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let response = client1
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "use the calculator" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let live_count = captured.lock().unwrap().len();
+    assert_eq!(live_count, 2, "expected tool call + final model requests");
+    let live_messages = {
+        let requests = captured.lock().unwrap();
+        let live = captured_request_json(&requests[1]);
+        live["messages"].as_array().unwrap().clone()
+    };
+    assert!(
+        live_messages.iter().any(|m| m.get("tool_calls").is_some()),
+        "live request should carry structured assistant tool_calls: {live_messages:?}"
+    );
+    assert!(
+        live_messages.iter().any(|m| m["role"] == "tool"),
+        "live request should carry structured tool result: {live_messages:?}"
+    );
+    let persisted: Value = serde_json::from_slice(
+        &std::fs::read(temp.path().join("acp/sessions").join(format!("{sid}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        persisted["history"]
+            .as_array()
+            .is_some_and(|h| !h.is_empty()),
+        "structured history should be persisted: {persisted}"
+    );
+    client1
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+
+    let mut client2 = start_server_with_config(mock_provider_config(temp.path(), &base)).await;
+    client2
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let resumed = client2
+        .request(
+            "session/resume",
+            json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert!(resumed["result"].is_object());
+    let response = client2
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "second question" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+
+    let resumed_messages = {
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), live_count + 1);
+        captured_request_json(&requests[live_count])["messages"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        &resumed_messages[..live_messages.len()],
+        live_messages.as_slice(),
+        "resumed request must keep the live provider-visible prefix byte-for-byte"
+    );
+    assert_eq!(
+        resumed_messages[0], live_messages[0],
+        "system prompt changed"
+    );
+    assert!(
+        resumed_messages
+            .iter()
+            .any(|m| m.get("tool_calls").is_some()),
+        "resumed request lost assistant tool_calls"
+    );
+    assert!(
+        resumed_messages.iter().any(|m| m["role"] == "tool"),
+        "resumed request lost tool results"
+    );
+    let last_user = resumed_messages.last().unwrap().to_string();
+    assert!(last_user.contains("second question"), "{last_user}");
+}
+
+#[tokio::test]
+async fn resume_preserves_image_attachments_and_sends_them_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base = start_capturing_mock_openai_script(
+        vec![
+            vec![sse_text("saw image"), sse_finish("stop")],
+            vec![sse_text("followed up"), sse_finish("stop")],
+        ],
+        Arc::clone(&captured),
+    )
+    .await;
+    let config = mock_deepseek_vision_config(temp.path(), &base);
+    let mut client1 = start_server_with_config(config.clone()).await;
+    client1
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client1
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(test_png_bytes());
+    let response = client1
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [
+                    { "type": "text", "text": "describe this screenshot" },
+                    { "type": "image", "data": encoded, "mimeType": "image/png" }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    client1
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+
+    let mut client2 = start_server_with_config(config).await;
+    client2
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    client2
+        .request(
+            "session/resume",
+            json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    let response = client2
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "follow up question" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let live = requests[0].clone();
+    let resumed = requests[1].clone();
+    assert!(live.contains("data:image/png;base64,"));
+    assert!(
+        resumed.contains("data:image/png;base64,"),
+        "resumed request lost historical image bytes: {resumed}"
+    );
+    assert!(resumed.contains("describe this screenshot"));
+    assert!(resumed.contains("follow up question"));
 }
