@@ -7,7 +7,7 @@
 mod media;
 
 use base64::Engine as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -180,6 +180,9 @@ struct PersistedSession {
     history: Vec<ConversationMessage>,
     #[serde(default)]
     compaction: Option<ContextCompaction>,
+    /// RFC3339 timestamp of the last persisted update, used by session/list.
+    #[serde(default)]
+    updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,7 +227,9 @@ fn save_persisted_session(state: &ServerState, persisted: &PersistedSession) {
         return;
     }
     let path = dir.join(format!("{}.json", persisted.session_id));
-    match serde_json::to_string_pretty(persisted) {
+    let mut persisted = persisted.clone();
+    persisted.updated_at = chrono::Utc::now().to_rfc3339();
+    match serde_json::to_string_pretty(&persisted) {
         Ok(json) => {
             if let Err(error) = std::fs::write(&path, json) {
                 tracing::warn!(%error, "failed to write ACP session store");
@@ -237,7 +242,9 @@ fn save_persisted_session(state: &ServerState, persisted: &PersistedSession) {
 #[derive(Debug)]
 enum PermissionOutcome {
     AllowOnce,
+    AllowAlways,
     Reject(String),
+    RejectAlways,
     Cancelled,
 }
 
@@ -450,7 +457,9 @@ impl ServerState {
                 "toolCall": tool_call,
                 "options": [
                     { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
-                    { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                    { "optionId": "allow_always", "name": "Always allow this tool in this session", "kind": "allow_always" },
+                    { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" },
+                    { "optionId": "reject_always", "name": "Always reject this tool in this session", "kind": "reject_always" }
                 ]
             }
         }));
@@ -572,6 +581,9 @@ async fn handle_request(
         "initialize" => handle_initialize(state, params),
         "session/new" => handle_session_new(state, params).await,
         "session/resume" => handle_session_resume(state, params).await,
+        "session/load" => handle_session_load(state, params).await,
+        "session/list" => handle_session_list(state, params).await,
+        "session/delete" => handle_session_delete(state, params).await,
         "session/close" => handle_session_close(state, params).await,
         "session/set_config_option" => handle_session_set_config_option(state, params).await,
         "session/prompt" => handle_session_prompt(state, params, request_id).await,
@@ -594,14 +606,19 @@ fn handle_initialize(state: &Arc<ServerState>, params: Value) -> Result<Value, R
     Ok(json!({
         "protocolVersion": negotiated,
         "agentCapabilities": {
-            "loadSession": false,
+            "loadSession": true,
             "promptCapabilities": {
                 "image": true,
                 "audio": false,
-                "embeddedContext": false
+                "embeddedContext": true
             },
             "mcpCapabilities": { "http": false, "sse": false },
-            "sessionCapabilities": { "close": {}, "resume": {} },
+            "sessionCapabilities": {
+                "close": {},
+                "resume": {},
+                "list": {},
+                "delete": {}
+            },
             "auth": {}
         },
         "authMethods": [],
@@ -611,6 +628,16 @@ fn handle_initialize(state: &Arc<ServerState>, params: Value) -> Result<Value, R
             "version": env!("CARGO_PKG_VERSION")
         }
     }))
+}
+
+fn normalize_path_display(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
 }
 
 fn parse_cwd(params: &serde_json::Map<String, Value>) -> Result<PathBuf, RpcError> {
@@ -628,7 +655,9 @@ fn parse_cwd(params: &serde_json::Map<String, Value>) -> Result<PathBuf, RpcErro
     if !cwd.is_dir() {
         return Err(RpcError::invalid_params("cwd is not a directory"));
     }
-    Ok(cwd)
+    Ok(PathBuf::from(normalize_path_display(
+        &cwd.to_string_lossy(),
+    )))
 }
 
 fn parse_mcp_servers(
@@ -818,8 +847,10 @@ async fn build_session(
     );
     let gate = Arc::new(AcpApprovalGate {
         session_id: session_id.clone(),
+        workspace: cwd.clone(),
         server: Arc::downgrade(state),
         approvals,
+        denied: std::sync::Mutex::new(HashSet::new()),
         timeout: Duration::from_secs(state.config.acp.permission_timeout_secs),
     });
     agent.set_approval_gate(gate);
@@ -858,6 +889,7 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
             messages: Vec::new(),
             history: Vec::new(),
             compaction: None,
+            updated_at: String::new(),
         },
     );
     let current_model = session
@@ -910,6 +942,300 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
     let config_options = config_options_for(&state.config, &current_model);
     sessions.insert(session_id, session);
     Ok(json!({ "configOptions": config_options }))
+}
+
+async fn handle_session_load(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let Some(params) = params.as_object() else {
+        return Err(RpcError::invalid_params("Invalid session/load params"));
+    };
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing sessionId"))?
+        .to_string();
+    if !valid_session_id(&session_id) {
+        return Err(RpcError::invalid_params("Invalid sessionId"));
+    }
+    let cwd = parse_cwd(params)?;
+    parse_mcp_servers(params, "session/load")?;
+    reject_unsupported_session_fields(params, "session/load")?;
+
+    let persisted = load_persisted_session(state, &session_id).ok_or_else(|| {
+        RpcError::new(ERR_RESOURCE_NOT_FOUND, "Resource not found")
+            .with_data(json!({ "sessionId": session_id }))
+    })?;
+    let mut sessions = state.sessions.lock().await;
+    if sessions.contains_key(&session_id) {
+        return Err(RpcError::new(ERR_INTERNAL, "Session is already active"));
+    }
+    if sessions.len() >= state.config.acp.max_concurrent_sessions {
+        return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
+    }
+    let session = build_session(state, session_id.clone(), cwd.clone(), Some(&persisted)).await?;
+    let mut updated = persisted;
+    updated.cwd = cwd.to_string_lossy().into_owned();
+    save_persisted_session(state, &updated);
+    let current_model = session
+        .current_model
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options = config_options_for(&state.config, &current_model);
+    replay_session_history(state, &session_id, &updated, &cwd);
+    sessions.insert(session_id, session);
+    Ok(json!({ "configOptions": config_options }))
+}
+
+fn strip_enrichment_prefixes(mut content: &str) -> String {
+    content = content.trim();
+    'outer: loop {
+        for (open, close) in [
+            ("[Context]", "[/Context]"),
+            ("[Context update]", "[/Context update]"),
+            ("[Memory context]", "[/Memory context]"),
+        ] {
+            if let Some(rest) = content.strip_prefix(open)
+                && let Some(end) = rest.find(close)
+            {
+                content = rest[end + close.len()..].trim_start();
+                continue 'outer;
+            }
+        }
+        break;
+    }
+    if content.starts_with('[')
+        && let Some(end) = content.find("] ")
+    {
+        let prefix = &content[1..end];
+        if prefix.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            content = &content[end + 2..];
+        }
+    }
+    content.trim().to_string()
+}
+
+fn replay_session_history(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    persisted: &PersistedSession,
+    workspace: &std::path::Path,
+) {
+    let send = |update: Value| {
+        state.send_notification(
+            "session/update",
+            json!({ "sessionId": session_id, "update": update }),
+        );
+    };
+    if persisted.history.is_empty() {
+        for message in &persisted.messages {
+            match message.role.as_str() {
+                "assistant" => send(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": message.content }
+                })),
+                "user" => send(json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": message.content }
+                })),
+                _ => {}
+            }
+        }
+        return;
+    }
+    for message in &persisted.history {
+        match message {
+            ConversationMessage::Chat(chat) => match chat.role.as_str() {
+                "user" => {
+                    if clawseed_agent::history::is_context_summary_message(chat) {
+                        continue;
+                    }
+                    let text = strip_enrichment_prefixes(&chat.content);
+                    if !text.is_empty() {
+                        send(json!({
+                            "sessionUpdate": "user_message_chunk",
+                            "content": { "type": "text", "text": text }
+                        }));
+                    }
+                }
+                "assistant" if !chat.content.is_empty() => {
+                    send(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": chat.content }
+                    }));
+                }
+                _ => {}
+            },
+            ConversationMessage::AssistantToolCalls {
+                text, tool_calls, ..
+            } => {
+                if let Some(text) = text
+                    && !text.is_empty()
+                {
+                    send(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": text }
+                    }));
+                }
+                for call in tool_calls {
+                    let args: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+                    let mut update = json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call.id,
+                        "title": call.name,
+                        "name": call.name,
+                        "kind": tool_kind(&call.name),
+                        "status": "pending",
+                        "rawInput": args
+                    });
+                    if let Some(locations) = tool_locations(&call.name, &args, workspace) {
+                        update["locations"] = json!(locations);
+                    }
+                    if let Some(diff) = tool_diff_content(&call.name, &args) {
+                        update["content"] = json!([diff]);
+                    }
+                    send(update);
+                }
+            }
+            ConversationMessage::ToolResults(results) => {
+                for result in results {
+                    let mut update = json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": result.tool_call_id,
+                        "status": "completed",
+                        "rawOutput": result.content
+                    });
+                    if let Some(text) = tool_text_content(&result.content) {
+                        update["content"] = json!([text]);
+                    }
+                    send(update);
+                }
+            }
+        }
+    }
+}
+
+async fn handle_session_list(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let params = params.as_object();
+    let cwd_filter = params
+        .and_then(|p| p.get("cwd"))
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+    let cursor = params
+        .and_then(|p| p.get("cursor"))
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let dir = acp_sessions_dir(state);
+    let mut rows = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(session_id) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if !valid_session_id(session_id) {
+                continue;
+            }
+            let Some(persisted) = load_persisted_session(state, session_id) else {
+                continue;
+            };
+            if persisted.messages.is_empty() && persisted.history.is_empty() {
+                continue;
+            }
+            let cwd_path = std::path::PathBuf::from(&persisted.cwd);
+            if let Some(filter) = &cwd_filter {
+                let stored = std::fs::canonicalize(&cwd_path).unwrap_or(cwd_path.clone());
+                if &stored != filter {
+                    continue;
+                }
+            }
+            let updated_at = if persisted.updated_at.is_empty() {
+                std::fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .map(chrono::DateTime::<chrono::Utc>::from)
+                    .map(|time| time.to_rfc3339())
+                    .unwrap_or_default()
+            } else {
+                persisted.updated_at.clone()
+            };
+            let title = persisted
+                .messages
+                .iter()
+                .find(|message| message.role == "user")
+                .map(|message| {
+                    let trimmed = message.content.trim();
+                    let chars: String = trimmed.chars().take(80).collect();
+                    chars
+                })
+                .filter(|title| !title.is_empty());
+            rows.push((
+                updated_at.clone(),
+                json!({
+                    "sessionId": session_id,
+                    "cwd": normalize_path_display(&persisted.cwd),
+                    "title": title,
+                    "updatedAt": updated_at,
+                }),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let total = rows.len();
+    let page: Vec<Value> = rows
+        .into_iter()
+        .skip(cursor)
+        .take(100)
+        .map(|(_, row)| row)
+        .collect();
+    let consumed = cursor + page.len();
+    let mut result = json!({ "sessions": page });
+    if consumed < total {
+        result["nextCursor"] = json!(consumed.to_string());
+    }
+    Ok(result)
+}
+
+async fn handle_session_delete(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
+    let Some(session_id) = params
+        .as_object()
+        .and_then(|p| p.get("sessionId"))
+        .and_then(Value::as_str)
+    else {
+        return Err(RpcError::invalid_params("Missing sessionId"));
+    };
+    if !valid_session_id(session_id) {
+        return Err(RpcError::invalid_params("Invalid sessionId"));
+    }
+    let session = state.sessions.lock().await.remove(session_id);
+    if let Some(session) = session {
+        if let Some(active) = session.active.lock().await.as_ref() {
+            active.cancel.cancel();
+        }
+        state.cancel_permissions_for(session_id).await;
+    }
+    if let Some(path) = session_file(state, session_id) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, "failed to delete ACP session file");
+                return Err(RpcError::new(ERR_INTERNAL, "Failed to delete session"));
+            }
+        }
+    }
+    let media_dir = clawseed_config::resolve_workspace_dir(&state.config)
+        .join("acp")
+        .join("media")
+        .join(session_id);
+    if media_dir.exists() {
+        let _ = std::fs::remove_dir_all(&media_dir);
+    }
+    Ok(json!({}))
 }
 
 async fn handle_session_close(state: &Arc<ServerState>, params: Value) -> Result<Value, RpcError> {
@@ -986,6 +1312,16 @@ async fn handle_session_set_config_option(
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = value.to_string();
     let config_options = config_options_for(&state.config, value);
+    state.send_notification(
+        "session/update",
+        json!({
+            "sessionId": session_id,
+            "update": {
+                "sessionUpdate": "config_option_update",
+                "configOptions": config_options
+            }
+        }),
+    );
     Ok(json!({ "configOptions": config_options }))
 }
 
@@ -1045,6 +1381,44 @@ async fn handle_session_prompt(
                     .decode(data.trim())
                     .map_err(|_| RpcError::invalid_params("image block has invalid base64 data"))?;
                 raw_images.push((mime.to_string(), bytes));
+            }
+            "resource" => {
+                let resource = block
+                    .get("resource")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| RpcError::invalid_params("resource block missing resource"))?;
+                let uri = resource
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("embedded");
+                if let Some(text) = resource.get("text").and_then(Value::as_str) {
+                    parts.push(format!(
+                        "[resource: {uri}]
+{text}"
+                    ));
+                } else if let Some(blob) = resource.get("blob").and_then(Value::as_str) {
+                    let mime = resource
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            RpcError::invalid_params("resource blob missing mimeType")
+                        })?;
+                    if !mime.starts_with("image/") {
+                        return Err(RpcError::invalid_params(
+                            "Only image resource blobs are supported",
+                        ));
+                    }
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(blob.trim())
+                        .map_err(|_| {
+                            RpcError::invalid_params("resource blob has invalid base64 data")
+                        })?;
+                    raw_images.push((mime.to_string(), bytes));
+                } else {
+                    return Err(RpcError::invalid_params(
+                        "resource block missing text or blob",
+                    ));
+                }
             }
             other => {
                 return Err(RpcError::invalid_params(format!(
@@ -1154,6 +1528,7 @@ async fn handle_session_prompt(
                 messages: Vec::new(),
                 history: Vec::new(),
                 compaction: None,
+                updated_at: String::new(),
             });
         persisted.messages.push(PersistedMessage {
             role: "user".to_string(),
@@ -1189,6 +1564,7 @@ async fn run_turn(
     let state = Arc::clone(state);
     let debug = state.debug;
     let session_id = session.id.clone();
+    let session_cwd = session.cwd.clone();
     let media_store = Arc::clone(&session.media);
     let context_window = *session
         .context_window_tokens
@@ -1197,9 +1573,13 @@ async fn run_turn(
     let accumulated = Arc::new(std::sync::Mutex::new(String::new()));
     let accumulated_forward = Arc::clone(&accumulated);
     let forward = tokio::spawn(async move {
+        let mut tool_contexts: HashMap<String, (String, Value)> = HashMap::new();
         while let Some(event) = rx.recv().await {
             if let TurnEvent::Chunk { delta } = &event {
                 accumulated_forward.lock().unwrap().push_str(delta);
+            }
+            if let TurnEvent::ToolCall { id, name, args } = &event {
+                tool_contexts.insert(id.clone(), (name.clone(), args.clone()));
             }
             if let TurnEvent::Metrics(metrics) = &event
                 && let Some(used) = metrics.input_tokens
@@ -1217,7 +1597,14 @@ async fn run_turn(
                 );
                 continue;
             }
-            if let Some(update) = map_turn_event(&event, &media_store) {
+            let call_context = match &event {
+                TurnEvent::ToolResult { id, .. } => tool_contexts.remove(id),
+                _ => None,
+            };
+            let call_ref = call_context
+                .as_ref()
+                .map(|(name, args)| (name.as_str(), args));
+            if let Some(update) = map_turn_event(&event, &media_store, &session_cwd, call_ref) {
                 state.send_notification(
                     "session/update",
                     json!({ "sessionId": session_id, "update": update }),
@@ -1295,7 +1682,85 @@ fn tool_media_content(media: &[MediaRef], store: &AcpMediaStore) -> Vec<Value> {
     content
 }
 
-fn map_turn_event(event: &TurnEvent, media_store: &AcpMediaStore) -> Option<Value> {
+fn tool_locations(name: &str, args: &Value, workspace: &std::path::Path) -> Option<Vec<Value>> {
+    if matches!(
+        name,
+        "shell" | "linux_exec" | "background_run" | "bash" | "exec"
+    ) {
+        return None;
+    }
+    let path = args
+        .get("path")
+        .or_else(|| args.get("file_path"))
+        .and_then(Value::as_str)?;
+    let resolved = if std::path::Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        workspace.join(path)
+    };
+    Some(vec![json!({
+        "path": normalize_path_display(&resolved.to_string_lossy())
+    })])
+}
+
+fn tool_diff_content(name: &str, args: &Value) -> Option<Value> {
+    let path = args
+        .get("path")
+        .or_else(|| args.get("file_path"))
+        .and_then(Value::as_str)?;
+    match name {
+        "file_edit" => {
+            let old_text = args
+                .get("old_string")
+                .or_else(|| args.get("old_text"))
+                .and_then(Value::as_str)?;
+            let new_text = args
+                .get("new_string")
+                .or_else(|| args.get("new_text"))
+                .and_then(Value::as_str)?;
+            Some(json!({
+                "type": "diff",
+                "path": path,
+                "oldText": old_text,
+                "newText": new_text,
+            }))
+        }
+        "file_write" => {
+            let new_text = args.get("content").and_then(Value::as_str)?;
+            Some(json!({
+                "type": "diff",
+                "path": path,
+                "oldText": Value::Null,
+                "newText": new_text,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn tool_text_content(output: &str) -> Option<Value> {
+    if output.is_empty() {
+        return None;
+    }
+    const MAX_UI_TEXT_CHARS: usize = 128 * 1024;
+    let text: String = output.chars().take(MAX_UI_TEXT_CHARS).collect();
+    let text = if output.chars().count() > MAX_UI_TEXT_CHARS {
+        format!("{text}\n\n[Output truncated]")
+    } else {
+        text
+    };
+    Some(json!({
+        "type": "content",
+        "content": { "type": "text", "text": text }
+    }))
+}
+
+fn map_turn_event(
+    event: &TurnEvent,
+    media_store: &AcpMediaStore,
+    workspace: &std::path::Path,
+    call_context: Option<(&str, &Value)>,
+) -> Option<Value> {
     match event {
         TurnEvent::Chunk { delta } => Some(json!({
             "sessionUpdate": "agent_message_chunk",
@@ -1305,15 +1770,24 @@ fn map_turn_event(event: &TurnEvent, media_store: &AcpMediaStore) -> Option<Valu
             "sessionUpdate": "agent_thought_chunk",
             "content": { "type": "text", "text": delta }
         })),
-        TurnEvent::ToolCall { id, name, args } => Some(json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": id,
-            "title": name,
-            "name": name,
-            "kind": tool_kind(name),
-            "status": "pending",
-            "rawInput": args
-        })),
+        TurnEvent::ToolCall { id, name, args } => {
+            let mut call = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": name,
+                "name": name,
+                "kind": tool_kind(name),
+                "status": "pending",
+                "rawInput": args
+            });
+            if let Some(locations) = tool_locations(name, args, workspace) {
+                call["locations"] = json!(locations);
+            }
+            if let Some(diff) = tool_diff_content(name, args) {
+                call["content"] = json!([diff]);
+            }
+            Some(call)
+        }
         TurnEvent::ToolResult {
             id,
             output,
@@ -1327,7 +1801,19 @@ fn map_turn_event(event: &TurnEvent, media_store: &AcpMediaStore) -> Option<Valu
                 "status": if *success == Some(false) { "failed" } else { "completed" },
                 "rawOutput": output
             });
-            let content = tool_media_content(media, media_store);
+            let mut content = Vec::new();
+            if let Some(text) = tool_text_content(output) {
+                content.push(text);
+            }
+            if let Some((name, args)) = call_context {
+                if let Some(diff) = tool_diff_content(name, args) {
+                    content.push(diff);
+                }
+                if let Some(locations) = tool_locations(name, args, workspace) {
+                    update["locations"] = json!(locations);
+                }
+            }
+            content.extend(tool_media_content(media, media_store));
             if !content.is_empty() {
                 update["content"] = json!(content);
             }
@@ -1354,34 +1840,126 @@ fn tool_kind(name: &str) -> &'static str {
 
 struct AcpApprovalGate {
     session_id: String,
+    workspace: PathBuf,
     server: Weak<ServerState>,
     approvals: ApprovalManager,
+    denied: std::sync::Mutex<HashSet<String>>,
     timeout: Duration,
 }
 
-#[async_trait::async_trait]
-impl ToolApprovalGate for AcpApprovalGate {
-    async fn request_approval(&self, call: &HookToolCall) -> ApprovalDecision {
-        if !self.approvals.needs_approval(&call.name) {
-            return ApprovalDecision::Allow;
-        }
-        let Some(server) = self.server.upgrade() else {
-            return ApprovalDecision::Deny("server unavailable".into());
+impl AcpApprovalGate {
+    fn tool_call_json(&self, call: &HookToolCall) -> Value {
+        let tool_call_id = if call.id.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            call.id.clone()
         };
-        let tool_call = json!({
-            "toolCallId": if call.id.is_empty() { Uuid::new_v4().to_string() } else { call.id.clone() },
+        let mut tool_call = json!({
+            "toolCallId": tool_call_id,
             "title": call.name,
             "name": call.name,
             "kind": tool_kind(&call.name),
             "status": "pending",
             "rawInput": call.arguments
         });
+        if let Some(locations) = tool_locations(&call.name, &call.arguments, &self.workspace) {
+            tool_call["locations"] = json!(locations);
+        }
+        if let Some(diff) = tool_diff_content(&call.name, &call.arguments) {
+            tool_call["content"] = json!([diff]);
+        }
+        tool_call
+    }
+
+    fn send_in_progress(&self, call: &HookToolCall) {
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let tool_call = self.tool_call_json(call);
+        let id = tool_call["toolCallId"].clone();
+        let mut update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": "in_progress",
+        });
+        if let Some(locations) = tool_call.get("locations") {
+            update["locations"] = locations.clone();
+        }
+        if let Some(content) = tool_call.get("content") {
+            update["content"] = content.clone();
+        }
+        server.send_notification(
+            "session/update",
+            json!({ "sessionId": self.session_id, "update": update }),
+        );
+    }
+}
+
+#[async_trait::async_trait]
+impl ToolApprovalGate for AcpApprovalGate {
+    async fn request_approval(&self, call: &HookToolCall) -> ApprovalDecision {
+        if self
+            .denied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&call.name)
+        {
+            return ApprovalDecision::Deny("rejected for this session".into());
+        }
+        if !self.approvals.needs_approval(&call.name) {
+            self.send_in_progress(call);
+            return ApprovalDecision::Allow;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return ApprovalDecision::Deny("server unavailable".into());
+        };
+        let tool_call = self.tool_call_json(call);
         match server
             .request_permission(&self.session_id, tool_call, self.timeout)
             .await
         {
-            PermissionOutcome::AllowOnce => ApprovalDecision::Allow,
-            PermissionOutcome::Reject(reason) => ApprovalDecision::Deny(reason),
+            PermissionOutcome::AllowOnce => {
+                self.approvals.record_decision(
+                    &call.name,
+                    &call.arguments,
+                    clawseed_agent::approval::ApprovalResponse::Yes,
+                    "acp",
+                );
+                self.send_in_progress(call);
+                ApprovalDecision::Allow
+            }
+            PermissionOutcome::AllowAlways => {
+                self.approvals.record_decision(
+                    &call.name,
+                    &call.arguments,
+                    clawseed_agent::approval::ApprovalResponse::Always,
+                    "acp",
+                );
+                self.send_in_progress(call);
+                ApprovalDecision::Allow
+            }
+            PermissionOutcome::Reject(reason) => {
+                self.approvals.record_decision(
+                    &call.name,
+                    &call.arguments,
+                    clawseed_agent::approval::ApprovalResponse::No,
+                    "acp",
+                );
+                ApprovalDecision::Deny(reason)
+            }
+            PermissionOutcome::RejectAlways => {
+                self.denied
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(call.name.clone());
+                self.approvals.record_decision(
+                    &call.name,
+                    &call.arguments,
+                    clawseed_agent::approval::ApprovalResponse::No,
+                    "acp",
+                );
+                ApprovalDecision::Deny("rejected for this session".into())
+            }
             PermissionOutcome::Cancelled => ApprovalDecision::Deny("cancelled".into()),
         }
     }
@@ -1396,13 +1974,13 @@ fn parse_permission_outcome(result: Option<&Value>, error: Option<&Value>) -> Pe
     };
     let outcome = &result["outcome"];
     match outcome.get("outcome").and_then(Value::as_str) {
-        Some("selected") => {
-            if outcome.get("optionId").and_then(Value::as_str) == Some("allow_once") {
-                PermissionOutcome::AllowOnce
-            } else {
-                PermissionOutcome::Reject("rejected by user".into())
-            }
-        }
+        Some("selected") => match outcome.get("optionId").and_then(Value::as_str) {
+            Some("allow_once") => PermissionOutcome::AllowOnce,
+            Some("allow_always") => PermissionOutcome::AllowAlways,
+            Some("reject_always") => PermissionOutcome::RejectAlways,
+            Some("reject_once") => PermissionOutcome::Reject("rejected by user".into()),
+            _ => PermissionOutcome::Reject("rejected by user".into()),
+        },
         Some("cancelled") => PermissionOutcome::Cancelled,
         _ => PermissionOutcome::Reject("unrecognized permission outcome".into()),
     }

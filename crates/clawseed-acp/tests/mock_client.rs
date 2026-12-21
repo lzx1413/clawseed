@@ -210,25 +210,38 @@ async fn fake_cli_initializes_and_runs_session_lifecycle() {
         "clientInfo": { "name": "fake-cli", "version": "0.1" }
     })).await;
     assert_eq!(init["result"]["protocolVersion"], 1);
-    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
     assert_eq!(
         init["result"]["agentCapabilities"]["promptCapabilities"]["image"],
+        true
+    );
+    assert_eq!(
+        init["result"]["agentCapabilities"]["promptCapabilities"]["embeddedContext"],
         true
     );
     assert_eq!(
         init["result"]["agentCapabilities"]["sessionCapabilities"]["close"],
         json!({})
     );
+    assert!(init["result"]["agentCapabilities"]["sessionCapabilities"]["list"].is_object());
+    assert!(init["result"]["agentCapabilities"]["sessionCapabilities"]["delete"].is_object());
     assert_eq!(init["result"]["authMethods"], json!([]));
 
     // Unsupported methods map to -32601.
     let unknown = client
         .request(
-            "session/load",
+            "session/fork",
             json!({ "sessionId": "x", "cwd": cwd, "mcpServers": [] }),
         )
         .await;
     assert_eq!(unknown["error"]["code"], -32601);
+    let missing_load = client
+        .request(
+            "session/load",
+            json!({ "sessionId": "x", "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(missing_load["error"]["code"], -32002);
 
     // Relative cwd is rejected; valid cwd with non-empty mcpServers is accepted (ignored).
     let bad = client
@@ -1080,6 +1093,15 @@ async fn config_options_allow_switching_model() {
         switched["result"]["configOptions"][0]["currentValue"],
         "model-b"
     );
+    assert!(
+        client.messages.iter().any(|message| {
+            message["method"] == "session/update"
+                && message["params"]["update"]["sessionUpdate"] == "config_option_update"
+                && message["params"]["update"]["configOptions"][0]["currentValue"] == "model-b"
+        }),
+        "missing config_option_update notification: {:?}",
+        client.messages
+    );
 
     let response = client
         .request(
@@ -1249,13 +1271,22 @@ async fn read_image_tool_uses_acp_media_admission_and_maps_content() {
         }
     };
     assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert!(
+        updates.iter().any(|update| {
+            update["params"]["update"]["sessionUpdate"] == "tool_call_update"
+                && update["params"]["update"]["toolCallId"] == "call_img"
+                && update["params"]["update"]["status"] == "in_progress"
+        }),
+        "expected in_progress tool update: {updates:?}"
+    );
     let tool_result = updates
         .iter()
         .find(|update| {
             update["params"]["update"]["sessionUpdate"] == "tool_call_update"
                 && update["params"]["update"]["toolCallId"] == "call_img"
+                && update["params"]["update"]["status"] == "completed"
         })
-        .expect("read_image tool_call_update missing");
+        .expect("completed read_image tool_call_update missing");
     let update = &tool_result["params"]["update"];
     assert_eq!(update["status"], "completed");
     assert!(
@@ -1265,16 +1296,24 @@ async fn read_image_tool_uses_acp_media_admission_and_maps_content() {
         "unexpected rawOutput: {}",
         update["rawOutput"]
     );
-    let image_data = update["content"][0]["content"]["data"]
-        .as_str()
+    let image_item = update["content"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["type"] == "content" && item["content"]["type"] == "image")
+        })
         .expect("tool image content missing");
+    let image_data = image_item["content"]["data"]
+        .as_str()
+        .expect("tool image data missing");
     assert_eq!(
         base64::engine::general_purpose::STANDARD
             .decode(image_data)
             .unwrap(),
         png
     );
-    assert_eq!(update["content"][0]["content"]["mimeType"], "image/png");
+    assert_eq!(image_item["content"]["mimeType"], "image/png");
 }
 
 #[tokio::test]
@@ -1574,4 +1613,289 @@ async fn context_overflow_error_is_classified() {
             .unwrap()
             .starts_with("Context window exceeded")
     );
+}
+
+fn tool_server_responses_with_args(
+    name: &str,
+    arguments: &Value,
+    tool_call_id: &str,
+) -> Vec<Vec<String>> {
+    vec![
+        vec![
+            sse_tool_call(tool_call_id, name, &arguments.to_string()),
+            sse_finish("tool_calls"),
+        ],
+        vec![sse_text("done"), sse_finish("stop")],
+    ]
+}
+
+#[tokio::test]
+async fn allow_always_and_reject_always_are_remembered_for_session() {
+    // allow_always: second call of the same tool skips request_permission.
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut script = tool_server_responses_with_args(
+        "shell",
+        &json!({"command": "touch always1.txt"}),
+        "call_a1",
+    );
+    script.extend(tool_server_responses_with_args(
+        "shell",
+        &json!({"command": "touch always2.txt"}),
+        "call_a2",
+    ));
+    let base_url = start_mock_openai_script(script).await;
+    let mut client =
+        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, _updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("allow_always")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(requests.len(), 1);
+    let kinds: Vec<&str> = requests[0]["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|option| option["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"allow_always"), "{kinds:?}");
+    assert!(kinds.contains(&"reject_always"), "{kinds:?}");
+    assert!(cwd.join("always1.txt").exists());
+    let (response, _updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("allow_always")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert!(requests.is_empty(), "second allow_always should not prompt");
+    assert!(cwd.join("always2.txt").exists());
+
+    // reject_always: second call is denied without prompting.
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut script = tool_server_responses_with_args(
+        "shell",
+        &json!({"command": "touch reject1.txt"}),
+        "call_r1",
+    );
+    script.extend(tool_server_responses_with_args(
+        "shell",
+        &json!({"command": "touch reject2.txt"}),
+        "call_r2",
+    ));
+    let base_url = start_mock_openai_script(script).await;
+    let mut client =
+        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, _updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("reject_always")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(requests.len(), 1);
+    assert!(!cwd.join("reject1.txt").exists());
+    let (response, updates, requests) =
+        run_prompt_with_permissions(&mut client, &sid, Some("reject_always")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert!(requests.is_empty(), "reject_always should not prompt again");
+    assert!(!cwd.join("reject2.txt").exists());
+    assert!(updates.iter().any(|update| {
+        update["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && update["params"]["update"]["status"] == "failed"
+    }));
+}
+
+#[tokio::test]
+async fn tool_events_include_locations_diff_content_and_in_progress() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "note.txt", "content": "hello world\n"});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_write",
+        &args,
+        "call_w1",
+    ))
+    .await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, updates, _) =
+        run_prompt_with_permissions(&mut client, &sid, Some("allow_once")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let call = updates
+        .iter()
+        .find(|update| update["params"]["update"]["sessionUpdate"] == "tool_call")
+        .expect("tool_call update missing");
+    let call_update = &call["params"]["update"];
+    assert_eq!(
+        call_update["locations"][0]["path"],
+        cwd.join("note.txt").to_string_lossy().as_ref()
+    );
+    assert_eq!(call_update["content"][0]["type"], "diff");
+    assert_eq!(call_update["content"][0]["path"], "note.txt");
+    assert_eq!(call_update["content"][0]["newText"], "hello world\n");
+    assert!(updates.iter().any(|update| {
+        let value = &update["params"]["update"];
+        value["sessionUpdate"] == "tool_call_update"
+            && value["status"] == "in_progress"
+            && value["locations"][0]["path"].as_str().is_some()
+    }));
+    let completed = updates
+        .iter()
+        .find(|update| {
+            let value = &update["params"]["update"];
+            value["sessionUpdate"] == "tool_call_update" && value["status"] == "completed"
+        })
+        .expect("completed update missing");
+    let content = completed["params"]["update"]["content"].as_array().unwrap();
+    assert!(
+        content
+            .iter()
+            .any(|item| item["type"] == "content" && item["content"]["type"] == "text")
+    );
+    assert!(content.iter().any(|item| item["type"] == "diff"));
+}
+
+#[tokio::test]
+async fn resource_prompt_block_is_mapped_into_model_context() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base_url = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let response = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [
+                    { "type": "resource", "resource": {
+                        "uri": "file:///notes.txt",
+                        "mimeType": "text/plain",
+                        "text": "embedded resource body"
+                    }}
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap().join("\n");
+    assert!(bodies.contains("[resource: file:///notes.txt]"), "{bodies}");
+    assert!(bodies.contains("embedded resource body"), "{bodies}");
+}
+
+#[tokio::test]
+async fn session_list_load_replays_history_and_delete_removes_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url =
+        start_mock_openai_script(vec![vec![sse_text("answer one"), sse_finish("stop")]]).await;
+    let config = mock_provider_config(temp.path(), &base_url);
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let response = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "first question" }]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+
+    let listed = client.request("session/list", json!({ "cwd": cwd })).await;
+    let sessions = listed["result"]["sessions"].as_array().unwrap();
+    let row = sessions
+        .iter()
+        .find(|row| row["sessionId"] == sid)
+        .expect("session missing from list");
+    assert_eq!(row["cwd"], cwd.to_string_lossy().as_ref());
+    assert!(
+        row["title"]
+            .as_str()
+            .unwrap_or("")
+            .contains("first question")
+    );
+    assert!(chrono::DateTime::parse_from_rfc3339(row["updatedAt"].as_str().unwrap()).is_ok());
+
+    client.messages.clear();
+    let loaded = client
+        .request(
+            "session/load",
+            json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert!(loaded["result"]["configOptions"].is_array(), "{loaded}");
+    assert!(
+        client.messages.iter().any(|message| {
+            message["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+                && message["params"]["update"]["content"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("first question"))
+        }),
+        "replay missing user message: {:?}",
+        client.messages
+    );
+    assert!(
+        client.messages.iter().any(|message| {
+            message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+                && message["params"]["update"]["content"]["text"] == "answer one"
+        }),
+        "replay missing assistant message: {:?}",
+        client.messages
+    );
+
+    let deleted = client
+        .request("session/delete", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(deleted["result"], json!({}));
+    let listed = client.request("session/list", json!({ "cwd": cwd })).await;
+    assert!(
+        !listed["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["sessionId"] == sid)
+    );
+    let resumed = client
+        .request(
+            "session/resume",
+            json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(resumed["error"]["code"], -32002);
 }
