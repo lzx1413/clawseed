@@ -1360,6 +1360,13 @@ encrypt = true
         let Some((provider, model, api_key, base_url)) = selected else {
             return;
         };
+        let (model, context_suffix) = match model {
+            Some(raw) => {
+                let (normalized, context) = parse_dsh_model_variant(&raw);
+                (Some(normalized), context)
+            }
+            None => (None, None),
+        };
         let (model, api_key, base_url) = {
             let profile = self
                 .providers
@@ -1374,6 +1381,12 @@ encrypt = true
             }
             if let Some(base_url) = base_url {
                 profile.base_url = Some(base_url);
+            }
+            if let Some(context) = context_suffix {
+                profile.context_window_tokens = Some(context);
+                if let Some(model) = profile.model.clone() {
+                    profile.model_context_windows.insert(model, context);
+                }
             }
             (
                 profile.model.clone(),
@@ -1397,6 +1410,36 @@ encrypt = true
     pub fn resolve_model(&self) -> Option<&str> {
         self.providers.default_model.as_deref()
     }
+}
+
+/// Strip a trailing dsh-Go context variant such as `deepseek-flash[1m]` and
+/// return the API model id plus the implied context window in tokens.
+fn parse_dsh_model_variant(raw: &str) -> (String, Option<usize>) {
+    let trimmed = raw.trim();
+    let Some(open) = trimmed.rfind('[') else {
+        return (trimmed.to_string(), None);
+    };
+    if !trimmed.ends_with(']') || open + 1 >= trimmed.len() - 1 {
+        return (trimmed.to_string(), None);
+    }
+    let model = trimmed[..open].trim();
+    let spec = trimmed[open + 1..trimmed.len() - 1]
+        .trim()
+        .to_ascii_lowercase();
+    let (digits, multiplier) = if let Some(digits) = spec.strip_suffix('m') {
+        (digits, 1024usize * 1024)
+    } else if let Some(digits) = spec.strip_suffix('k') {
+        (digits, 1024usize)
+    } else {
+        return (trimmed.to_string(), None);
+    };
+    let Ok(value) = digits.parse::<usize>() else {
+        return (trimmed.to_string(), None);
+    };
+    if model.is_empty() || value == 0 {
+        return (trimmed.to_string(), None);
+    }
+    (model.to_string(), value.checked_mul(multiplier))
 }
 
 /// Parse a `:`-separated list of paths from an environment variable.
@@ -1573,6 +1616,40 @@ port = 8080
 
         config.apply_explicit_provider_overrides(Some("openai"), None, None, None);
         assert_eq!(config.providers.fallback.as_deref(), Some("openai"));
+    }
+
+    #[test]
+    fn dsh_go_context_suffix_model_is_normalized() {
+        let mut config = Config::default();
+        let lookup = dsh_env(&[
+            ("OPENAI_BASE_URL", "http://127.0.0.1:47115/v1"),
+            ("OPENAI_API_KEY", "gateway-token"),
+            ("OPENAI_MODEL", "deepseek-flash[1m]"),
+        ]);
+        config.apply_dsh_go_env_overrides(&lookup, None, None, None, None);
+        let profile = &config.providers.models["openai"];
+        assert_eq!(profile.model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(profile.context_window_tokens, Some(1024 * 1024));
+        assert_eq!(
+            profile.context_window_for("deepseek-flash"),
+            Some(1024 * 1024)
+        );
+    }
+
+    #[test]
+    fn parse_dsh_model_variant_keeps_plain_models() {
+        assert_eq!(
+            parse_dsh_model_variant("deepseek-v4-pro"),
+            ("deepseek-v4-pro".to_string(), None)
+        );
+        assert_eq!(
+            parse_dsh_model_variant("deepseek-flash[1m]"),
+            ("deepseek-flash".to_string(), Some(1024 * 1024))
+        );
+        assert_eq!(
+            parse_dsh_model_variant("model[128k]"),
+            ("model".to_string(), Some(128 * 1024))
+        );
     }
 
     #[test]
