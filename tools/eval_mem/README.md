@@ -117,17 +117,17 @@ python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --seed 42
 - `--retrieval-mode legacy`：检索时关闭新信号（实体/时间/recency）、词形归一、扩展停用词、IDF/BM25 融合，并恢复旧注入排序
 - `--consolidate`：抽取后做 LLM 事实合并/去重（缓存为 `<id>.consolidated.json`）
 
-`summary.json` 会记录 `legacy_prompt`、`retrieval_mode`、`consolidated`、`qa_k`、`signal_weights`，以及 `sample`、`seed`、`sampled_ids`、`embedding_dims`、`extract_chunk_chars`、`extract_min_importance`、`total_facts`，便于复现和区分实验组。旧 prompt 的抽取缓存应与新 prompt 分目录存放（例如 `--facts-dir results/real-facts-legacy`）；更换抽取参数时也应使用独立的 `--facts-dir`。
+`summary.json` 会记录 `legacy_prompt`、`retrieval_mode`、`consolidated`、`qa_k`、`signal_weights`，以及 `sample`、`seed`、`sampled_ids`、`embedding_dims`、`extraction_chunking`、`extract_min_importance`、`total_facts`，便于复现和区分实验组。旧 prompt 的抽取缓存应与新 prompt 分目录存放（例如 `--facts-dir results/real-facts-legacy`）；更换抽取参数时也应使用独立的 `--facts-dir`。
 
 ### 事实数量上限（默认 2× 旧方案）
 
-`eval_facts.py` 的事后事实上限默认关闭（`--fact-cap-ratio` 默认 `0`）；抽取数量由抽取参数控制：默认粗粒度 consolidated prompt、`--extract-chunk-chars 50000`、`--extract-min-importance 0.0`。需要额外硬上限时可显式设置 `--fact-cap-ratio 2.0`（每题上限 `round(ratio × legacy_count)`）。`legacy_count` 来自 `fixtures/legacy_fact_counts.json`（旧 Android prompt 在 10 题 pilot 上抽出的事实数，合计 496，因此 10 题总上限 992）；未收录的题号按 `1.1 × session 数` 估算基线，同样受上限约束。
+`eval_facts.py` 的事后事实上限默认关闭（`--fact-cap-ratio` 默认 `0`）；抽取数量由抽取参数控制：默认粗粒度 consolidated prompt、每个 session 只发送一次完整的总结请求、`--extract-min-importance 0.0`。需要额外硬上限时可显式设置 `--fact-cap-ratio 2.0`（每题上限 `round(ratio × legacy_count)`）。`legacy_count` 来自 `fixtures/legacy_fact_counts.json`（旧 Android prompt 在 10 题 pilot 上抽出的事实数，合计 496，因此 10 题总上限 992）；未收录的题号按 `1.1 × session 数` 估算基线，同样受上限约束。
 
 默认使用 **`--fact-cap-mode merge`**：按来源顺序把相邻事实合并成更长的事实条目（保留全部原文、来源与关键词），合并结果缓存为 `<id>.capped-merge.json`（有 `--consolidate` 则为 `<id>.consolidated.capped-merge.json`）。也支持 `--fact-cap-mode select`：调用 `eval_fact_runtime` 的 `select` op 让 LLM 选出高价值事实（结果缓存为 `<id>.capped-select.json`），但会丢弃部分事实，质量风险更高。`summary.json` 会记录 `fact_cap_ratio` 与 `fact_cap_mode`。
 
 ### 最新基准结果（10 题分层样本，seed 42）
 
-口径：`--suite longmemeval-s --sample 10 --seed 42`，粗粒度 consolidated prompt，`--extract-chunk-chars 50000`，`--extract-min-importance 0.0`，`--fact-cap-ratio 0`，Hybrid K=5、QA top-10。抽取阶段事实总数 **970**，对比旧 Android prompt 基线 **496**（1.96×，≤2× 上限）。
+口径：`--suite longmemeval-s --sample 10 --seed 42`，粗粒度 consolidated prompt，每个 session 只总结一次，`--extract-min-importance 0.0`，`--fact-cap-ratio 0`，Hybrid K=5、QA top-10。抽取阶段事实总数 **970**，对比旧 Android prompt 基线 **496**（1.96×，≤2× 上限）。已核对这 10 题的 463 个 session 最大序列化体量约 28.6k，均小于旧实现 50,000 的切块阈值，因此历史 970 条结果也是每 session 一次总结。
 
 | 检索维度 | recall.turn | recall.session | injection.turn | injection.session | QA |
 |---|---:|---:|---:|---:|---:|
@@ -140,7 +140,7 @@ python3 tools/eval_mem/eval_facts.py --suite longmemeval-s --sample 10 --seed 42
 
 新 prompt 默认按“粗粒度”抽取：同一 session/话题优先合并为 1 条事实，仅在不同高价值话题时拆成 2 条。评测默认参数：
 
-- `--extract-chunk-chars 50000`：按 session 级输入，减少 6,000 字符切分导致的碎片事实
+- 每个 session 一次性把全部 exchanges 放入一次总结请求，不再按字符/字节拆分，也不截断单条 exchange（与生产 `KnowledgeCoordinator` 对齐）
 - `--extract-min-importance 0.0`：默认保留全部重要性级别；需要过滤低价值事实时可设为 `0.5`
 - `--extract-jobs 2`：默认抽取并发为 2，避免兼容端点限流（429）
 - `--embedding-dims 128`：Hybrid 事实检索默认 128 维，可用 `128–768` 覆盖

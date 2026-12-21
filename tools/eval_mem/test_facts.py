@@ -1,6 +1,6 @@
 import unittest
 
-from eval_facts import EXCHANGE_BUDGET, aggregate_rows, extraction_chunks, fact_budget, merge_consolidated_facts, merge_facts_to_budget, observation_date, parse_history_line, score_fact_ranking, select_facts_by_ids
+from eval_facts import aggregate_rows, extraction_chunks, fact_budget, merge_consolidated_facts, merge_facts_to_budget, observation_date, parse_history_line, score_fact_ranking, select_facts_by_ids
 
 
 class FactsTest(unittest.TestCase):
@@ -28,27 +28,19 @@ class FactsTest(unittest.TestCase):
         self.assertEqual(exchanges[0]["assistant"], "Congratulations!")
         self.assertEqual(turns, ["0/0", "0/1", "0/2", "0/3"])
 
-    def test_extraction_chunk_default_is_session_scale(self):
-        self.assertEqual(EXCHANGE_BUDGET, 50000)
-        lines = [
-            "2023/03/01 (Wed) 02:43 user: " + ("long note " * 20),
-            "2023/03/01 (Wed) 02:43 assistant: acknowledged",
-        ]
-        chunks = extraction_chunks([lines])
-        self.assertEqual(len(chunks), 1)
-        self.assertEqual(len(chunks[0][0]), 1)
-
-    def test_extraction_chunks_respect_custom_budget(self):
+    def test_extraction_chunks_one_per_session_without_splitting(self):
         lines = []
-        for index in range(6):
-            lines.append(f"2023/03/01 (Wed) 02:4{index} user: " + ("x " * 40))
-            lines.append(f"2023/03/01 (Wed) 02:4{index} assistant: ok")
-        chunks = extraction_chunks([lines], budget=200)
-        self.assertGreater(len(chunks), 1)
-        self.assertEqual(
-            sum(len(exchanges) for exchanges, _, _ in chunks),
-            6,
-        )
+        for index in range(8):
+            lines.append(f"2023/03/01 (Wed) 02:4{index} user: " + ("long note " * 80))
+            lines.append(f"2023/03/01 (Wed) 02:4{index} assistant: acknowledged")
+        history = [lines, lines[:2]]
+        chunks = extraction_chunks(history)
+        self.assertEqual(len(chunks), 2)
+        first_exchanges, first_turns, first_date = chunks[0]
+        self.assertEqual(len(first_exchanges), 8)
+        self.assertEqual(len(first_turns), 16)
+        self.assertEqual(first_date, "2023-03-01")
+        self.assertEqual(len(chunks[1][0]), 1)
 
     def test_score_fact_ranking_maps_sources_to_sessions_and_turns(self):
         case = {"gold": ["35/0"], "gold_sessions": ["35", "9"]}

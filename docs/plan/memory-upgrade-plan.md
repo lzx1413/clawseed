@@ -436,3 +436,11 @@ LongMemEval-S 全量 500 题的数据规模：平均每题 47.7 个 session、49
 - Gateway 新增 `POST /api/memory/embeddings/repair`（鉴权同记忆管理接口），`GET /api/status` 的 `memory.embedding_repair` 返回进度与待修复数量；SQLite 表新增可空 `embedding_version` 字段与缓存 `version` 字段，兼容旧库。
 - Android 记忆设置新增常驻“修复记忆向量”区域：显示待修复数量/已完成结果/失败原因，按钮触发后每秒轮询 `/api/status` 显示确定进度条与 `processed/total`。
 - 测试：新增版本变化清理、修复进度/重复启动保护/失败保持待修复等回归测试；新增 Gateway status 与修复接口测试。
+
+
+### 迭代十六：一次性总结与评测对齐（2026-12-21）
+
+- 生产 `KnowledgeCoordinator`：移除按 6000/50000 字节累计切分 pending exchanges 的逻辑及单条 exchange 截断；180 秒空闲触发后把当前全部 pending exchanges 组成一次总结请求，成功后一次清空全部 pending。`BackgroundLimits.request_bytes` 仅作为本地序列化安全保护，按本次实际 payload 动态放宽，不作为内容预算；对话前缀复用与 prompt cache 行为不变。
+- 评测 `eval_facts.py`：`extraction_chunks()` 改为每个 session 固定输出一个 chunk，完整保留该 session 的所有 exchanges 与 source turns，不再按预算拆分或截断；移除 `--extract-chunk-chars` 参数，`summary.json` 记录 `extraction_chunking = "one_per_session"`。
+- 已核对既有 10 题分层样本的 463 个 session 最大序列化体量约 28.6k，小于旧 50,000 阈值，历史 970 条 / 1.96× 结果同样是每 session 一次总结口径。
+- 测试：生产新增“多个大 exchange 同一次请求发送”“超长 exchange 原样不截断”回归测试；评测更新为“每 session 一个 chunk”单元测试；agent/config/eval 测试通过。

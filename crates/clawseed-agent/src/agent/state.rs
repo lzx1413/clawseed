@@ -628,7 +628,6 @@ impl Agent {
                     min_importance: self.memory_auto_save_min_importance,
                     max_items: self.memory_auto_save_max_items,
                     fact_max_chars: self.memory_auto_save_fact_max_chars,
-                    summary_max_bytes: self.memory_auto_save_summary_max_bytes,
                     observation_date: None,
                 },
             )

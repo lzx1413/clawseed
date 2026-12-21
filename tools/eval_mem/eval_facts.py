@@ -27,7 +27,6 @@ from eval import (
 
 FACTS_ROOT = HERE / "fixtures" / "facts"
 DATE_RE = re.compile(r"(\d{4})[/-](\d{2})[/-](\d{2})")
-EXCHANGE_BUDGET = 50000
 
 
 def build_fact_runtime():
@@ -113,8 +112,8 @@ def observation_date(date_text):
     return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
 
 
-def extraction_chunks(history, budget=EXCHANGE_BUDGET):
-    """Yield (exchanges, source_turns, observation_date) per session chunk."""
+def extraction_chunks(history):
+    """Yield exactly one (exchanges, source_turns, observation_date) per session."""
     chunks = []
     for session_index, lines in enumerate(history):
         exchanges = []
@@ -143,21 +142,15 @@ def extraction_chunks(history, budget=EXCHANGE_BUDGET):
         if pending is not None:
             exchanges.append(pending)
 
-        current = []
-        current_turns = []
-        current_size = 0
-        current_date = None
-        for exchange in exchanges:
-            size = len(exchange["user"]) + len(exchange["assistant"]) + 64
-            if current and current_size + size > budget:
-                chunks.append((current, current_turns, current_date))
-                current, current_turns, current_size = [], [], 0
-            current.append({"user": exchange["user"], "assistant": exchange["assistant"]})
-            current_turns.extend(exchange["turns"])
-            current_size += size
-            current_date = current_date or exchange["date"]
-        if current:
-            chunks.append((current, current_turns, current_date))
+        if not exchanges:
+            continue
+        chunk = [
+            {"user": exchange["user"], "assistant": exchange["assistant"]}
+            for exchange in exchanges
+        ]
+        source_turns = [turn for exchange in exchanges for turn in exchange["turns"]]
+        observation = exchanges[0]["date"]
+        chunks.append((chunk, source_turns, observation))
     return chunks
 
 
@@ -208,9 +201,9 @@ def _extract_one(binary, request, budget, registry, registry_lock):
 
 def extract_facts(case, binary, model=None, max_items=8, budget=None, workers=1,
                   registry=None, registry_lock=None, legacy_prompt=False,
-                  chunk_chars=EXCHANGE_BUDGET, min_importance=0.0):
+                  min_importance=0.0):
     requests = []
-    for exchanges, source_turns, obs in extraction_chunks(case["history"], chunk_chars):
+    for exchanges, source_turns, obs in extraction_chunks(case["history"]):
         request = {
             "op": "extract",
             "exchanges": exchanges,
@@ -294,7 +287,7 @@ def extract_facts(case, binary, model=None, max_items=8, budget=None, workers=1,
             "kind": "llm",
             "model": model,
             "legacy_prompt": legacy_prompt,
-            "chunk_chars": chunk_chars,
+            "chunking": "one_per_session",
             "min_importance": min_importance,
             "max_items": max_items,
         },
@@ -672,8 +665,6 @@ def main():
                         help="Extract missing facts with the LLM helper (requires provider config)")
     parser.add_argument("--extract-jobs", type=int, default=2,
                         help="Parallel extraction requests per question (default 2)")
-    parser.add_argument("--extract-chunk-chars", type=int, default=50000,
-                        help="Soft chunk budget in characters for extraction (default 50000)")
     parser.add_argument("--extract-min-importance", type=float, default=0.0,
                         help="Drop extracted facts below this importance (default 0.0; keep all levels)")
     parser.add_argument("--qa", action="store_true", help="Answer questions from retrieved facts and judge them")
@@ -757,7 +748,6 @@ def main():
                     case, fact_runtime_binary, model=args.model, budget=budget,
                     workers=args.extract_jobs, registry=extract_helpers,
                     registry_lock=extract_lock, legacy_prompt=args.legacy_prompt,
-                    chunk_chars=args.extract_chunk_chars,
                     min_importance=args.extract_min_importance,
                 )
                 save_fact_file(path, payload)
@@ -915,7 +905,7 @@ def main():
             "sample": args.sample,
             "seed": args.seed,
             "sampled_ids": sampled_ids,
-            "extract_chunk_chars": args.extract_chunk_chars,
+            "extraction_chunking": "one_per_session",
             "extract_min_importance": args.extract_min_importance,
             "extract_jobs": args.extract_jobs,
             "embedding_model": str(model_dir) if args.hybrid else None,

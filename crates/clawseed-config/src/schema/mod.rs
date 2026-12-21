@@ -326,10 +326,6 @@ pub struct MemoryConfig {
     /// Maximum character length of one consolidated extracted fact.
     #[serde(default = "default_auto_save_fact_max_chars")]
     pub auto_save_fact_max_chars: usize,
-    /// Maximum serialized JSON bytes of pending exchanges summarized in one
-    /// idle summary request (default 50,000; range 6,000-200,000).
-    #[serde(default = "default_auto_save_summary_max_bytes")]
-    pub auto_save_summary_max_bytes: usize,
     /// Additive ranking weight for exact entity matches (0.0 disables).
     #[serde(default = "default_entity_boost_weight")]
     pub entity_boost_weight: f32,
@@ -566,10 +562,6 @@ fn default_auto_save_max_items() -> usize {
 fn default_auto_save_fact_max_chars() -> usize {
     260
 }
-pub const DEFAULT_AUTO_SAVE_SUMMARY_MAX_BYTES: usize = 50_000;
-fn default_auto_save_summary_max_bytes() -> usize {
-    DEFAULT_AUTO_SAVE_SUMMARY_MAX_BYTES
-}
 fn default_entity_boost_weight() -> f32 {
     0.15
 }
@@ -590,7 +582,6 @@ impl Default for MemoryConfig {
             auto_save_min_importance: default_auto_save_min_importance(),
             auto_save_max_items: default_auto_save_max_items(),
             auto_save_fact_max_chars: default_auto_save_fact_max_chars(),
-            auto_save_summary_max_bytes: default_auto_save_summary_max_bytes(),
             entity_boost_weight: default_entity_boost_weight(),
             temporal_boost_weight: default_temporal_boost_weight(),
             recency_boost_weight: default_recency_boost_weight(),
@@ -643,11 +634,6 @@ impl MemoryConfig {
     /// Resolve the effective maximum length of one consolidated fact.
     pub fn effective_auto_save_fact_max_chars(&self) -> usize {
         self.auto_save_fact_max_chars.clamp(120, 1000)
-    }
-
-    /// Resolve the effective per-run idle summary delta byte budget.
-    pub fn effective_auto_save_summary_max_bytes(&self) -> usize {
-        self.auto_save_summary_max_bytes.clamp(6_000, 200_000)
     }
 
     /// Resolve clamping for ranking signal weights.
@@ -2567,23 +2553,6 @@ mod validate_and_proxy_tests {
     #[test]
     fn default_config_validates() {
         assert!(Config::default().validate().is_ok());
-    }
-
-    #[test]
-    fn auto_save_summary_budget_defaults_and_clamps() {
-        let config = MemoryConfig::default();
-        assert_eq!(config.auto_save_summary_max_bytes, 50_000);
-        assert_eq!(config.effective_auto_save_summary_max_bytes(), 50_000);
-        let low = MemoryConfig {
-            auto_save_summary_max_bytes: 1_000,
-            ..Default::default()
-        };
-        assert_eq!(low.effective_auto_save_summary_max_bytes(), 6_000);
-        let high = MemoryConfig {
-            auto_save_summary_max_bytes: 999_999,
-            ..Default::default()
-        };
-        assert_eq!(high.effective_auto_save_summary_max_bytes(), 200_000);
     }
 
     #[test]
