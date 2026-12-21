@@ -79,6 +79,25 @@ pub struct A2aConfig {
     pub allow_private_hosts: Vec<String>,
     pub agents: Vec<A2aAgentConfig>,
     pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
+    pub server: A2aServerConfig,
+}
+
+pub struct A2aServerConfig {
+    pub name: String,                   // 默认 "ClawSeed Agent"
+    pub description: String,
+    pub public_url: Option<String>,     // CLI --public-url 优先
+    pub token_env: Option<String>,      // CLI --token-env 优先
+    pub skills: Vec<A2aServerSkillConfig>, // 空列表使用默认 assistant
+}
+
+pub struct A2aServerSkillConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub examples: Vec<String>,
+    pub input_modes: Vec<String>,
+    pub output_modes: Vec<String>,
 }
 
 pub struct A2aAgentConfig {
@@ -117,11 +136,22 @@ max_task_secs = 900
 [a2a.auth_profiles.windows-bearer]
 kind = "bearer"
 token_env = "CLAWSEED_A2A_TOKEN"
+
+[a2a.server]
+name = "Windows ClawSeed"
+description = "Windows workstation agent"
+# public_url = "https://win.example/a2a"
+# token_env = "CLAWSEED_A2A_TOKEN"
+
+[[a2a.server.skills]]
+id = "assistant"
+name = "ClawSeed Agent"
+description = "Run tasks on the Windows workstation"
 ```
 
-A2A Server 子命令通过 CLI 参数配置监听地址、对外 URL 和可选 token 环境变量：
-`clawseed a2a-serve --host --port --public-url --token-env`。详见
-[A2A 客户端与服务端](a2a.md)。
+A2A Server 子命令通过 CLI 参数配置监听地址，并可用 CLI 覆盖
+`--public-url`/`--token-env`：`clawseed a2a-serve --host --port --public-url --token-env`。
+详见 [A2A 客户端与服务端](a2a.md)。
 
 ### ProvidersConfig — 提供商配置
 

@@ -25,7 +25,7 @@ use clawseed_a2a::{
 use clawseed_agent::agent::{Agent, TurnEvent};
 use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
 use clawseed_api::user_profile::UserContext;
-use clawseed_config::schema::Config;
+use clawseed_config::schema::{A2aServerConfig, Config};
 use futures_util::stream;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
@@ -321,9 +321,19 @@ pub fn build_router(
     public_url: String,
     token: Option<String>,
 ) -> Router {
+    build_router_with_config(executor, public_url, token, &A2aServerConfig::default())
+}
+
+/// Build the router using server-side Agent Card settings from `[a2a.server]`.
+pub fn build_router_with_config(
+    executor: Arc<dyn A2aExecutor>,
+    public_url: String,
+    token: Option<String>,
+    server: &A2aServerConfig,
+) -> Router {
     let state = Arc::new(A2aServerState {
         executor,
-        card: build_card(public_url),
+        card: build_card(public_url, server, token.is_some()),
         tasks: RwLock::new(HashMap::new()),
         token,
     });
@@ -333,10 +343,98 @@ pub fn build_router(
         .with_state(state)
 }
 
-fn build_card(public_url: String) -> AgentCard {
+fn validate_server_config(server: &A2aServerConfig) -> anyhow::Result<()> {
+    let mut ids = std::collections::HashSet::new();
+    for skill in &server.skills {
+        if skill.id.trim().is_empty() {
+            anyhow::bail!("[a2a.server] skill id must not be empty");
+        }
+        if !ids.insert(skill.id.trim()) {
+            anyhow::bail!("[a2a.server] duplicate skill id: {}", skill.id);
+        }
+    }
+    Ok(())
+}
+
+fn build_card(public_url: String, server: &A2aServerConfig, token_enabled: bool) -> AgentCard {
+    let input_modes = vec!["text/plain".to_string(), "application/json".to_string()];
+    let output_modes = vec!["text/plain".to_string(), "application/json".to_string()];
+    let name = if server.name.trim().is_empty() {
+        "ClawSeed Agent".to_string()
+    } else {
+        server.name.trim().to_string()
+    };
+    let description = if server.description.trim().is_empty() {
+        "Local ClawSeed agent runtime exposed over A2A".to_string()
+    } else {
+        server.description.trim().to_string()
+    };
+    let skills = if server.skills.is_empty() {
+        vec![AgentSkill {
+            id: CLAWSEED_A2A_SKILL_ID.into(),
+            name: "ClawSeed Agent".into(),
+            description:
+                "Run a task with the local ClawSeed agent using its configured tools and workspace."
+                    .into(),
+            tags: vec!["clawseed".into(), "local".into()],
+            examples: Vec::new(),
+            input_modes: input_modes.clone(),
+            output_modes: output_modes.clone(),
+            security_requirements: Vec::new(),
+        }]
+    } else {
+        server
+            .skills
+            .iter()
+            .map(|skill| AgentSkill {
+                id: skill.id.trim().to_string(),
+                name: if skill.name.trim().is_empty() {
+                    skill.id.trim().to_string()
+                } else {
+                    skill.name.trim().to_string()
+                },
+                description: if skill.description.trim().is_empty() {
+                    skill.name.trim().to_string()
+                } else {
+                    skill.description.trim().to_string()
+                },
+                tags: skill.tags.clone(),
+                examples: skill.examples.clone(),
+                input_modes: if skill.input_modes.is_empty() {
+                    input_modes.clone()
+                } else {
+                    skill.input_modes.clone()
+                },
+                output_modes: if skill.output_modes.is_empty() {
+                    output_modes.clone()
+                } else {
+                    skill.output_modes.clone()
+                },
+                security_requirements: Vec::new(),
+            })
+            .collect()
+    };
+    let mut security_schemes = HashMap::new();
+    let mut security_requirements = Vec::new();
+    if token_enabled {
+        security_schemes.insert(
+            "bearerAuth".to_string(),
+            json!({
+                "httpAuthSecurityScheme": {
+                    "scheme": "Bearer",
+                    "description": "Bearer token configured via token environment variable"
+                }
+            }),
+        );
+        security_requirements.push(json!({
+            "schemes": {
+                "bearerAuth": { "list": [] }
+            }
+        }));
+    }
     AgentCard {
-        name: "ClawSeed Agent".into(),
-        description: "Local ClawSeed agent runtime exposed over A2A".into(),
+        name,
+        description,
         supported_interfaces: vec![AgentInterface {
             url: public_url,
             protocol_binding: "JSONRPC".into(),
@@ -352,22 +450,11 @@ fn build_card(public_url: String) -> AgentCard {
             extensions: Vec::new(),
             extended_agent_card: false,
         },
-        security_schemes: HashMap::new(),
-        security_requirements: Vec::new(),
-        default_input_modes: vec!["text/plain".into(), "application/json".into()],
-        default_output_modes: vec!["text/plain".into(), "application/json".into()],
-        skills: vec![AgentSkill {
-            id: CLAWSEED_A2A_SKILL_ID.into(),
-            name: "ClawSeed Agent".into(),
-            description:
-                "Run a task with the local ClawSeed agent using its configured tools and workspace."
-                    .into(),
-            tags: vec!["clawseed".into(), "local".into()],
-            examples: Vec::new(),
-            input_modes: vec!["text/plain".into(), "application/json".into()],
-            output_modes: vec!["text/plain".into(), "application/json".into()],
-            security_requirements: Vec::new(),
-        }],
+        security_schemes,
+        security_requirements,
+        default_input_modes: input_modes,
+        default_output_modes: output_modes,
+        skills,
         signatures: Vec::new(),
         icon_url: None,
     }
@@ -506,6 +593,35 @@ fn parse_send_request(params: Value) -> Result<SendMessageRequest, RpcError> {
     Ok(request)
 }
 
+fn validate_requested_skill(
+    state: &A2aServerState,
+    request: &SendMessageRequest,
+) -> Result<(), RpcError> {
+    let skill = request
+        .message
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("skill"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("skill"))
+                .and_then(Value::as_str)
+        });
+    if let Some(skill) = skill
+        && !state
+            .card
+            .skills
+            .iter()
+            .any(|declared| declared.id == skill)
+    {
+        return Err(RpcError::invalid_params(format!("unknown skill: {skill}")));
+    }
+    Ok(())
+}
+
 fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> (Arc<TaskRecord>, Message) {
     let task_id = Uuid::new_v4().to_string();
     let message = request.message.clone();
@@ -577,6 +693,7 @@ async fn handle_send_message(
     params: Value,
 ) -> Result<RpcReply, RpcError> {
     let request = parse_send_request(params)?;
+    validate_requested_skill(state, &request)?;
     let return_immediately = request
         .configuration
         .as_ref()
@@ -601,6 +718,7 @@ async fn handle_streaming_message(
     params: Value,
 ) -> Result<RpcReply, RpcError> {
     let request = parse_send_request(params)?;
+    validate_requested_skill(state, &request)?;
     let (record, message) = create_task(state, &request);
     let receiver = record.subscribe();
     let initial = StreamResponse {
@@ -824,13 +942,24 @@ fn resolve_public_url(public_url: Option<&str>, host: &str, port: u16) -> String
 
 /// Run the A2A HTTP server until the process is stopped.
 pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Result<()> {
+    let server_config = config.a2a.server.clone();
+    validate_server_config(&server_config)?;
+    let token_env = options
+        .token_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            server_config
+                .token_env
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        });
     let token =
-        match options
-            .token_env
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
+        match token_env.as_deref() {
             Some(name) => Some(std::env::var(name).with_context(|| {
                 format!("A2A bearer token environment variable {name} is not set")
             })?),
@@ -855,9 +984,16 @@ pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Re
         .await
         .with_context(|| format!("failed to bind A2A server on {addr}"))?;
     let actual_port = listener.local_addr()?.port();
-    let public_url = resolve_public_url(options.public_url.as_deref(), &options.host, actual_port);
+    let public_url = resolve_public_url(
+        options
+            .public_url
+            .as_deref()
+            .or(server_config.public_url.as_deref()),
+        &options.host,
+        actual_port,
+    );
     let executor = Arc::new(LocalA2aExecutor::new(config));
-    let router = build_router(executor, public_url.clone(), token);
+    let router = build_router_with_config(executor, public_url.clone(), token, &server_config);
     tracing::info!(
         address = %listener.local_addr()?,
         interface = %public_url,
@@ -984,5 +1120,79 @@ mod tests {
             .await
             .unwrap();
         assert!(listed.tasks.iter().any(|task| task.id == task_id));
+    }
+
+    #[test]
+    fn server_config_builds_custom_card_and_bearer_scheme() {
+        use clawseed_config::schema::A2aServerSkillConfig;
+
+        let config = A2aServerConfig {
+            name: "Windows Agent".into(),
+            description: "Windows host".into(),
+            public_url: None,
+            token_env: None,
+            skills: vec![A2aServerSkillConfig {
+                id: "shell".into(),
+                name: "Shell".into(),
+                description: "Run commands".into(),
+                tags: vec!["windows".into()],
+                examples: Vec::new(),
+                input_modes: Vec::new(),
+                output_modes: Vec::new(),
+            }],
+        };
+        validate_server_config(&config).unwrap();
+        let card = build_card("http://127.0.0.1:18080/a2a".into(), &config, true);
+        assert_eq!(card.name, "Windows Agent");
+        assert_eq!(card.description, "Windows host");
+        assert_eq!(card.skills[0].id, "shell");
+        assert_eq!(card.skills[0].name, "Shell");
+        assert!(card.security_schemes.contains_key("bearerAuth"));
+        assert_eq!(card.security_requirements.len(), 1);
+        assert_eq!(
+            card.supported_interfaces[0].url,
+            "http://127.0.0.1:18080/a2a"
+        );
+    }
+
+    #[test]
+    fn server_config_rejects_empty_or_duplicate_skills() {
+        use clawseed_config::schema::A2aServerSkillConfig;
+
+        let skill = |id: &str| A2aServerSkillConfig {
+            id: id.into(),
+            name: String::new(),
+            description: String::new(),
+            tags: Vec::new(),
+            examples: Vec::new(),
+            input_modes: Vec::new(),
+            output_modes: Vec::new(),
+        };
+        let mut config = A2aServerConfig::default();
+        config.skills.push(skill(" "));
+        assert!(validate_server_config(&config).is_err());
+
+        config.skills = vec![skill("dup"), skill("dup")];
+        assert!(validate_server_config(&config).is_err());
+    }
+
+    #[test]
+    fn requested_skill_must_be_declared_in_card() {
+        let card = build_card(
+            "http://127.0.0.1:18080/a2a".into(),
+            &A2aServerConfig::default(),
+            false,
+        );
+        let state = A2aServerState {
+            executor: Arc::new(EchoExecutor),
+            card,
+            tasks: RwLock::new(HashMap::new()),
+            token: None,
+        };
+        let valid = SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "hi", "req");
+        validate_requested_skill(&state, &valid).unwrap();
+        let invalid = SendMessageRequest::for_skill("missing", "hi", "req");
+        let error = validate_requested_skill(&state, &invalid).unwrap_err();
+        assert_eq!(error.code, -32602);
     }
 }

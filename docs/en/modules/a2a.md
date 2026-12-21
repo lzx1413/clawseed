@@ -71,6 +71,17 @@ max_task_secs = 900
 kind = "bearer"                       # bearer | api_key
 token_env = "CLAWSEED_A2A_TOKEN"      # secret reference only, never inline
 # header = "X-API-Key"                # optional for kind = "api_key"
+
+[a2a.server]
+name = "ClawSeed Agent"
+description = "Local ClawSeed agent runtime exposed over A2A"
+# public_url = "https://win.example/a2a"  # optional; CLI --public-url overrides
+# token_env = "CLAWSEED_A2A_TOKEN"        # optional; CLI --token-env overrides
+
+[[a2a.server.skills]]
+id = "assistant"
+name = "ClawSeed Agent"
+description = "Run a task with the local ClawSeed agent."
 ```
 
 - `agent_card_url` may be a full Agent Card URL ending in `.json`, or a base
@@ -79,6 +90,10 @@ token_env = "CLAWSEED_A2A_TOKEN"      # secret reference only, never inline
   are never logged or placed in request bodies.
 - `allowed_skills` is a strict allowlist. An empty list denies every remote
   skill; `"*"` allows all skills declared by the Agent Card.
+- `[a2a.server]` configures the Agent Card published by `a2a-serve`: `name`,
+  `description`, optional `public_url`/`token_env`, and an optional
+  `[[a2a.server.skills]]` list. An empty skills list publishes the default
+  `assistant` skill; duplicate or empty skill ids are rejected at startup.
 
 ## Agent Card
 
@@ -88,15 +103,22 @@ The server publishes its Agent Card at:
 GET /.well-known/agent-card.json
 ```
 
-The Card is generated at runtime from server state and currently contains:
+The Card is generated at runtime from `[a2a.server]` and server state:
 
 - `supportedInterfaces`: one JSON-RPC `1.0` interface at the configured public
-  interface URL (`--public-url` or `http://<host>:<port>/a2a`);
+  interface URL (`--public-url` > `[a2a.server].public_url` > default
+  `http://<host>:<port>/a2a`);
 - `capabilities`: `streaming = true`, `pushNotifications = false`;
-- `skills`: one skill with id `assistant`.
+- `skills`: configured `[[a2a.server.skills]]`, or the default `assistant`
+  skill when the list is empty;
+- when a bearer token is configured, `securitySchemes` declares
+  `bearerAuth` (`httpAuthSecurityScheme`) and `securityRequirements` carries
+  the corresponding requirement.
 
 The Agent Card endpoint is public; the `/a2a` RPC endpoint can require a
-bearer token via `--token-env`.
+bearer token via `--token-env` or `[a2a.server].token_env`. If a message's
+metadata carries a `skill` field, the server rejects unknown skill ids with
+`-32602 Invalid params`.
 
 Client-side discovery:
 
@@ -193,26 +215,37 @@ Every target URL (Card URL and RPC interface URL) is validated:
 ## Tools Registered by the Client
 
 When the `a2a` feature is compiled and `[a2a].enabled = true` with at least one
-configured agent, `clawseed-tools` appends three fixed tools:
+configured agent, `clawseed-tools` appends four fixed tools in this order:
 
 | Tool | Description |
 |---|---|
+| `a2a_list_agents` | List configured remote agents with availability, trust, allowed skills and Card summary; optional `agent` for detail and `refresh` to bypass cached Card |
 | `a2a_call` | Delegate a task to `agent`/`skill` with `message`; optional `context_id`, `task_id`, `return_immediately` |
 | `a2a_task_status` | Fetch remote task state, message, and artifacts by `agent` + `task_id` |
 | `a2a_task_cancel` | Request cancellation of a remote task |
 
+The built-in `a2a-delegation` skill is seeded with the other built-in skills
+and teaches the persona when to delegate, how to inspect agents/skills, how to
+write self-contained briefs, and how to summarize results safely.
+
 Tool behavior:
 
+- `a2a_list_agents` summarizes configured agents and discovered Agent Cards
+  without dumping raw Card JSON; unreachable agents report their error
+  category in the list.
 - `a2a_call` discovers/validates the Agent Card, enforces `allowed_skills`,
-  injects `skill` and `request_id` metadata, and returns a bounded JSON summary
-  (`task_id`, `context_id`, `state`, `terminal`, `message`, `artifacts`).
+  injects `skill` and `request_id` metadata, and returns a concise LLM-facing
+  task summary (state, source agent, skill, task/context ids, untrusted remote
+  result, artifacts) plus a `presentation` v2 Markdown block for UI rendering.
 - Remote output is treated as untrusted data; tokens and full provider errors
-  are never returned in tool errors.
+  are never returned in tool errors. Failed tasks still return their safe
+  summary in `output` alongside the structured error payload.
 - Tool definitions and ordering are fixed and independent of remote Card or
   skill changes so the provider-visible tool prefix stays stable for prompt
   cache. Enabling A2A adds only these fixed tool definitions to the cached
   prefix; per-turn and resume context cost is zero because no system prompt or
-  history is rewritten.
+  history is rewritten. Tool outputs and presentations are bounded by fixed
+  character limits.
 
 ## Testing
 
@@ -245,14 +278,18 @@ Without valid credentials the A2A task returns `TASK_STATE_FAILED`.
 
 The current milestone is a minimal A2A foundation:
 
-- Task state is in-memory on the server; restart loses tasks.
-- One server skill (`assistant`) with text input/output; no multi-skill routing.
+- Task state is in-memory on the server; restart loses tasks. Card snapshots
+  are cached in `A2aClient` memory and can be refreshed with `refresh: true`.
+- Multiple server skills can be declared in `[a2a.server].skills`, but they
+  all route to the same local agent executor; there is no per-skill handler
+  routing yet.
 - No `input-required`/`auth-required` interactive flow, push notifications,
   or durable idempotency deduplication yet.
 - Auth supports Bearer/API-Key only; no OAuth/mTLS/token exchange yet.
-- Agent Card signing and runtime `securitySchemes` emission are not yet
-  implemented.
+- Agent Card signing is not yet implemented.
 - Only the JSON-RPC binding is implemented (REST/gRPC are future work).
 - `a2a_call` is blocking unless `return_immediately = true`; long-running
   background task UI and SSE-driven chat updates are planned for a later
   milestone.
+- Card snapshots are not persisted across process restarts yet; durable
+  storage is planned with the M2 task store.

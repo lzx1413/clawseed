@@ -40,6 +40,69 @@ pub struct A2aConfig {
     /// inline credentials.
     #[serde(default)]
     pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
+    /// Server-side Agent Card and exposure defaults (`[a2a.server]`).
+    #[serde(default)]
+    pub server: A2aServerConfig,
+}
+
+/// Server-side Agent Card configuration (`[a2a.server]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct A2aServerConfig {
+    /// Human-readable agent name published in the Agent Card.
+    #[serde(default = "default_server_name")]
+    pub name: String,
+    /// Agent description published in the Agent Card.
+    #[serde(default = "default_server_description")]
+    pub description: String,
+    /// Preferred public JSON-RPC interface URL. CLI `--public-url` overrides.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// Environment variable holding an optional bearer token. CLI
+    /// `--token-env` overrides.
+    #[serde(default)]
+    pub token_env: Option<String>,
+    /// Skills published in the Agent Card. Empty uses the default `assistant`
+    /// skill.
+    #[serde(default)]
+    pub skills: Vec<A2aServerSkillConfig>,
+}
+
+fn default_server_name() -> String {
+    "ClawSeed Agent".to_string()
+}
+
+fn default_server_description() -> String {
+    "Local ClawSeed agent runtime exposed over A2A".to_string()
+}
+
+impl Default for A2aServerConfig {
+    fn default() -> Self {
+        Self {
+            name: default_server_name(),
+            description: default_server_description(),
+            public_url: None,
+            token_env: None,
+            skills: Vec::new(),
+        }
+    }
+}
+
+/// One skill published by the A2A server (`[[a2a.server.skills]]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct A2aServerSkillConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub examples: Vec<String>,
+    #[serde(default)]
+    pub input_modes: Vec<String>,
+    #[serde(default)]
+    pub output_modes: Vec<String>,
 }
 
 fn default_timeout_secs() -> u64 {
@@ -75,6 +138,7 @@ impl Default for A2aConfig {
             allow_private_hosts: Vec::new(),
             agents: Vec::new(),
             auth_profiles: HashMap::new(),
+            server: A2aServerConfig::default(),
         }
     }
 }
@@ -165,6 +229,36 @@ mod tests {
         assert_eq!(config.max_delegation_depth, 1);
         assert!(config.agents.is_empty());
         assert!(config.auth_profiles.is_empty());
+        assert_eq!(config.server.name, "ClawSeed Agent");
+        assert!(config.server.skills.is_empty());
+    }
+
+    #[test]
+    fn parses_server_card_configuration() {
+        let parsed: A2aConfig = toml::from_str(
+            r#"
+[server]
+name = "Workstation Agent"
+description = "Runs tasks on Windows"
+public_url = "https://win.example/a2a"
+token_env = "CLAWSEED_A2A_TOKEN"
+
+[[server.skills]]
+id = "shell"
+name = "Shell"
+description = "Run commands"
+tags = ["windows"]
+
+[[server.skills]]
+id = "files"
+description = "Read and write files"
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.server.name, "Workstation Agent");
+        assert_eq!(parsed.server.skills.len(), 2);
+        assert_eq!(parsed.server.skills[0].id, "shell");
+        assert!(parsed.server.skills[1].name.is_empty());
     }
 
     #[test]

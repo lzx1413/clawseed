@@ -70,6 +70,17 @@ max_task_secs = 900
 kind = "bearer"                       # bearer | api_key
 token_env = "CLAWSEED_A2A_TOKEN"      # 仅引用密钥，不写明文
 # header = "X-API-Key"                # kind = "api_key" 时可选
+
+[a2a.server]
+name = "ClawSeed Agent"
+description = "Local ClawSeed agent runtime exposed over A2A"
+# public_url = "https://win.example/a2a"  # 可选；CLI --public-url 优先
+# token_env = "CLAWSEED_A2A_TOKEN"        # 可选；CLI --token-env 优先
+
+[[a2a.server.skills]]
+id = "assistant"
+name = "ClawSeed Agent"
+description = "Run a task with the local ClawSeed agent."
 ```
 
 - `agent_card_url` 可以是完整的 `.json` Agent Card 地址，也可以填写基础 URL，
@@ -77,6 +88,9 @@ token_env = "CLAWSEED_A2A_TOKEN"      # 仅引用密钥，不写明文
 - 密钥从 `token_env` 指定的环境变量读取，不写入日志或请求体。
 - `allowed_skills` 是严格白名单：空列表拒绝全部远端 skill；`"*"` 允许 Agent Card
   中声明的全部 skill。
+- `[a2a.server]` 配置 `a2a-serve` 发布的 Agent Card：`name`、`description`、可选
+  `public_url`/`token_env`，以及可选的 `[[a2a.server.skills]]` 列表。skills 为空时
+  发布默认 `assistant` skill；启动时会拒绝空 id 或重复 id。
 
 ## Agent Card
 
@@ -86,14 +100,20 @@ token_env = "CLAWSEED_A2A_TOKEN"      # 仅引用密钥，不写明文
 GET /.well-known/agent-card.json
 ```
 
-Card 在运行时根据服务端状态生成，目前包含：
+Card 在运行时根据 `[a2a.server]` 和服务端状态生成：
 
 - `supportedInterfaces`：指向配置的对外接口地址
-  （`--public-url` 或 `http://<host>:<port>/a2a`）的 JSON-RPC `1.0` 接口；
+  （`--public-url` > `[a2a.server].public_url` > 默认
+  `http://<host>:<port>/a2a`）的 JSON-RPC `1.0` 接口；
 - `capabilities`：`streaming = true`、`pushNotifications = false`；
-- `skills`：一个 id 为 `assistant` 的 skill。
+- `skills`：配置的 `[[a2a.server.skills]]`，列表为空时使用默认 `assistant`
+  skill；
+- 配置了 Bearer token 时，`securitySchemes` 声明 `bearerAuth`
+  （`httpAuthSecurityScheme`），`securityRequirements` 包含对应要求。
 
-Agent Card 端点公开可读；`/a2a` RPC 端点可以通过 `--token-env` 要求 Bearer 鉴权。
+Agent Card 端点公开可读；`/a2a` RPC 端点可以通过 `--token-env` 或
+`[a2a.server].token_env` 要求 Bearer 鉴权。如果消息 metadata 带 `skill` 字段，
+服务端会用 `-32602 Invalid params` 拒绝未声明的 skill id。
 
 客户端发现流程：
 
@@ -185,23 +205,32 @@ clawseed a2a-serve --config ~/.clawseed/clawseed.toml \
 ## 客户端注册的工具
 
 当编译了 `a2a` feature、`[a2a].enabled = true` 且至少配置了一个 agent 时，
-`clawseed-tools` 会追加三个固定工具：
+`clawseed-tools` 会按此顺序追加四个固定工具：
 
 | 工具 | 说明 |
 |---|---|
+| `a2a_list_agents` | 列出已配置远端 Agent 的可用性、信任级别、允许的 skill 与 Card 摘要；可选 `agent` 查看详情、`refresh` 绕过 Card 缓存 |
 | `a2a_call` | 按 `agent`/`skill`/`message` 委派任务；可选 `context_id`、`task_id`、`return_immediately` |
 | `a2a_task_status` | 按 `agent` + `task_id` 查询远端任务状态、消息与 artifacts |
 | `a2a_task_cancel` | 请求取消远端任务 |
 
+内置 `a2a-delegation` skill 会随其他内置 skill 一起播种，指导 Persona 何时委派、
+如何查看 Agent/skill、如何写自包含的任务描述以及如何安全总结结果。
+
 工具行为：
 
+- `a2a_list_agents` 返回紧凑摘要而不是原始 Card JSON；不可达 Agent 会在列表中报告
+  错误类别。
 - `a2a_call` 发现/校验 Agent Card，执行 `allowed_skills` 白名单，注入 `skill` 和
-  `request_id` metadata，并返回有界的 JSON 摘要（`task_id`、`context_id`、`state`、
-  `terminal`、`message`、`artifacts`）。
-- 远端输出视为不可信数据；token 与完整 provider 错误不会出现在工具错误中。
+  `request_id` metadata，并返回面向 LLM 的简洁任务摘要（状态、来源 Agent、skill、
+  task/context id、不可信远端结果、artifacts）以及供 UI 渲染的 `presentation` v2
+  Markdown block。
+- 远端输出视为不可信数据；token 与完整 provider 错误不会出现在工具错误中。失败
+  任务仍会在 `output` 中返回安全摘要，同时附带结构化错误载荷。
 - 工具定义和顺序固定，不随远端 Agent Card 或 skill 变化，从而保持 provider 可见的
   工具前缀稳定，利于 prompt cache。启用 A2A 只增加这些固定工具定义到缓存前缀；
-  每轮变更成本与 resume 成本均为 0，因为不会重写 system prompt 或历史消息。
+  每轮变更成本与 resume 成本均为 0，因为不会重写 system prompt 或历史消息。工具
+  输出和 presentation 均受固定字符数上限约束。
 
 ## 测试
 
@@ -233,12 +262,15 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 
 当前版本是最小 A2A 基础实现：
 
-- 服务端任务表保存在内存中，重启会丢失任务；
-- 服务端只暴露一个 `assistant` skill，输入输出以文本为主；
+- 服务端任务表保存在内存中，重启会丢失任务；Card 快照缓存在 `A2aClient`
+  内存中，可通过 `refresh: true` 刷新；
+- 可在 `[a2a.server].skills` 配置多个 skill，但都路由到同一个本地 Agent 执行器，
+  尚无按 skill 分派不同 handler 的能力；
 - 尚未支持 `input-required`/`auth-required` 交互流程、push notifications 以及
   持久化幂等去重；
 - 鉴权仅支持 Bearer/API Key，尚未支持 OAuth/mTLS/token exchange；
-- Agent Card 签名及运行时 `securitySchemes` 生成尚未实现；
+- Agent Card 签名尚未实现；
 - 仅实现 JSON-RPC 绑定（REST/gRPC 为后续工作）；
 - `a2a_call` 默认阻塞，除非设置 `return_immediately = true`；长任务的后台 UI
-  和 SSE 驱动的聊天更新在后续里程碑实现。
+  和 SSE 驱动的聊天更新在后续里程碑实现；
+- Card 快照尚未跨进程持久化，计划随 M2 任务存储一起实现。

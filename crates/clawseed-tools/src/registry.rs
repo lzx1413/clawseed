@@ -375,6 +375,7 @@ mod tests {
 
         let tools = all_tools(dir.path().to_path_buf(), &config, memory.clone());
         let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert!(names.contains(&"a2a_list_agents"));
         assert!(names.contains(&"a2a_call"));
         assert!(names.contains(&"a2a_task_status"));
         assert!(names.contains(&"a2a_task_cancel"));

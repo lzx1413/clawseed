@@ -80,6 +80,25 @@ pub struct A2aConfig {
     pub allow_private_hosts: Vec<String>,
     pub agents: Vec<A2aAgentConfig>,
     pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
+    pub server: A2aServerConfig,
+}
+
+pub struct A2aServerConfig {
+    pub name: String,                   // default "ClawSeed Agent"
+    pub description: String,
+    pub public_url: Option<String>,     // CLI --public-url overrides
+    pub token_env: Option<String>,      // CLI --token-env overrides
+    pub skills: Vec<A2aServerSkillConfig>, // empty uses default assistant
+}
+
+pub struct A2aServerSkillConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub examples: Vec<String>,
+    pub input_modes: Vec<String>,
+    pub output_modes: Vec<String>,
 }
 
 pub struct A2aAgentConfig {
@@ -118,11 +137,23 @@ max_task_secs = 900
 [a2a.auth_profiles.windows-bearer]
 kind = "bearer"
 token_env = "CLAWSEED_A2A_TOKEN"
+
+[a2a.server]
+name = "Windows ClawSeed"
+description = "Windows workstation agent"
+# public_url = "https://win.example/a2a"
+# token_env = "CLAWSEED_A2A_TOKEN"
+
+[[a2a.server.skills]]
+id = "assistant"
+name = "ClawSeed Agent"
+description = "Run tasks on the Windows workstation"
 ```
 
-The A2A server subcommand takes its bind/public URL and optional token
-environment from CLI options (`clawseed a2a-serve --host --port --public-url
---token-env`). See [A2A Client and Server](a2a.md).
+The A2A server subcommand takes its bind address and optional overrides from
+CLI options (`clawseed a2a-serve --host --port --public-url --token-env`);
+`--public-url`/`--token-env` override `[a2a.server]` values. See
+[A2A Client and Server](a2a.md).
 
 ### ProvidersConfig — Provider Configuration
 

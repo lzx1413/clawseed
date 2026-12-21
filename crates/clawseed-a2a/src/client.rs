@@ -66,6 +66,22 @@ impl A2aClient {
         self.cards.write().clear();
     }
 
+    pub fn configured_agents(&self) -> &[A2aAgentConfig] {
+        &self.config.agents
+    }
+
+    pub fn cached_card(&self, agent_id: &str) -> Option<AgentCard> {
+        self.cards.read().get(agent_id).cloned()
+    }
+
+    pub fn invalidate_card(&self, agent_id: &str) {
+        self.cards.write().remove(agent_id);
+    }
+
+    pub fn invalidate_all_cards(&self) {
+        self.cards.write().clear();
+    }
+
     /// Fetch, validate, and cache the Agent Card for a configured agent.
     pub async fn discover(&self, agent: &A2aAgentConfig) -> Result<AgentCard, A2aError> {
         if let Some(card) = self.cards.read().get(&agent.id).cloned() {

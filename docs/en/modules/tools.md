@@ -147,19 +147,24 @@ Both obtain the session-bound admitter through `ToolContext::media_admitter()`; 
 ### A2A Tools (optional, `--features a2a`)
 
 When compiled with the `a2a` feature and `[a2a].enabled = true` with at least
-one configured remote agent, the registry appends three fixed tools:
+one configured remote agent, the registry appends four fixed tools in this
+order:
 
 | Tool | Name | Description |
 |---|---|---|
+| `A2aListAgentsTool` | `a2a_list_agents` | List remote agents with availability, allowed skills and Card summary; optional `agent`/`refresh` |
 | `A2aCallTool` | `a2a_call` | Delegate a message to a configured remote A2A agent skill |
 | `A2aTaskStatusTool` | `a2a_task_status` | Query a remote task's state, message, and artifacts |
 | `A2aTaskCancelTool` | `a2a_task_cancel` | Request cancellation of a remote task |
 
 `a2a_call` validates `allowed_skills` (empty denies all; `*` allows all),
 discovers/caches the Agent Card, injects `skill` and `request_id` metadata,
-and returns a bounded task summary. Tool schemas and ordering stay fixed and
-independent of remote Card/skill changes so the provider-visible prefix stays
-cache-friendly. See [A2A Client and Server](a2a.md) for details.
+and returns a bounded LLM summary plus a v2 Markdown `presentation` for UI
+rendering. The built-in `a2a-delegation` skill guides the persona through
+discovery, delegation, safety, and result summarization. Tool schemas and
+ordering stay fixed and independent of remote Card/skill changes so the
+provider-visible prefix stays cache-friendly. See
+[A2A Client and Server](a2a.md) for details.
 
 ## Registration Mechanism
 

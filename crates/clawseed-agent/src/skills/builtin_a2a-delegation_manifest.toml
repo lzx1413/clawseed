@@ -1,0 +1,7 @@
+[skill]
+name = "a2a-delegation"
+version = "0.1.0"
+description = "Discover and delegate tasks to configured remote A2A agents, then summarize their results."
+category = "integration"
+permissions = []
+triggers = ["a2a", "remote agent", "delegate task", "远端 agent", "远程 agent", "远程 Agent", "委派", "调度 agent", "调度 Agent"]

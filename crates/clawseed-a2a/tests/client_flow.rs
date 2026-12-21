@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use clawseed_a2a::{
-    A2A_CALL_TOOL, A2aClient, A2aError, ListTasksRequest, SendMessageConfiguration,
-    SendMessageRequest, a2a_tools, types::TaskState,
+    A2A_CALL_TOOL, A2A_LIST_AGENTS_TOOL, A2aClient, A2aError, ListTasksRequest,
+    SendMessageConfiguration, SendMessageRequest, a2a_tools, types::TaskState,
 };
 use clawseed_api::tool_context::ToolContext;
 use clawseed_config::schema::{A2aAgentConfig, A2aAuthProfileConfig, A2aConfig};
@@ -470,10 +470,24 @@ async fn a2a_call_tool_delegates_and_enforces_skill_allowlist() {
         .await
         .unwrap();
     assert!(result.success, "{:?}", result.error);
-    let output: Value = serde_json::from_str(&result.output).unwrap();
-    assert_eq!(output["task_id"], "task-1");
-    assert_eq!(output["state"], "TASK_STATE_COMPLETED");
-    assert_eq!(output["artifacts"][0]["text"], "done");
+    assert!(result.output.contains("A2A task TASK_STATE_COMPLETED"));
+    assert!(result.output.contains("agent: desktop-1 (Desktop)"));
+    assert!(result.output.contains("skill: code_edit"));
+    assert!(result.output.contains("task_id: task-1"));
+    assert!(result.output.contains("result (untrusted remote output)"));
+    assert!(result.output.contains("done"));
+    let presentation = result
+        .presentation
+        .expect("A2A tool should expose UI presentation");
+    assert!(
+        matches!(
+            &presentation.blocks[0],
+            clawseed_api::tool::ContentBlock::Markdown { text }
+                if text.contains("Desktop") && text.contains("done")
+        ),
+        "unexpected presentation: {presentation:?}"
+    );
+    presentation.validate().unwrap();
 
     let denied = tool
         .execute(
@@ -524,4 +538,48 @@ async fn auth_errors_do_not_leak_secret_values() {
         .unwrap_err();
     assert!(matches!(err, A2aError::InvalidConfig(_)));
     assert_eq!(err.category(), "invalid_config");
+}
+
+#[tokio::test]
+async fn list_agents_tool_reports_card_and_allowlist() {
+    let server = MockServer::start().await;
+    mount_card(&server, card_value(&server, true, "1.0")).await;
+    let (config, _) = config_for(&server, None);
+    let tools = a2a_tools(&config);
+    let list_tool = tools
+        .iter()
+        .find(|tool| tool.name() == A2A_LIST_AGENTS_TOOL)
+        .unwrap();
+
+    let report = list_tool.execute(json!({}), &DummyCtx).await.unwrap();
+    assert!(report.success, "{:?}", report.error);
+    assert!(report.output.contains("desktop-1 (Desktop)"));
+    assert!(report.output.contains("code_edit*"));
+    assert!(report.output.contains("shell"));
+    assert!(report.output.contains("streaming"));
+    let presentation = report
+        .presentation
+        .expect("list tool should expose UI presentation");
+    assert!(matches!(
+        &presentation.blocks[0],
+        clawseed_api::tool::ContentBlock::Markdown { text }
+            if text.contains("Desktop Agent") && text.contains("code_edit")
+    ));
+    presentation.validate().unwrap();
+
+    let detail = list_tool
+        .execute(json!({"agent": "desktop-1"}), &DummyCtx)
+        .await
+        .unwrap();
+    assert!(detail.success);
+    assert!(detail.output.contains("card: Desktop Agent"));
+    assert!(detail.output.contains("interfaces:"));
+
+    let missing = list_tool
+        .execute(json!({"agent": "missing"}), &DummyCtx)
+        .await
+        .unwrap();
+    assert!(!missing.success);
+    let error: Value = serde_json::from_str(missing.error.as_deref().unwrap()).unwrap();
+    assert_eq!(error["category"], "invalid_arguments");
 }

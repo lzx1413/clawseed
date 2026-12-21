@@ -47,6 +47,13 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
             "1197c2627e33396ae7a51a4610d3e932b12c31b34af913c25508ca4c3612cf59",
         ],
     },
+    BuiltinSkill {
+        name: "a2a-delegation",
+        version: "0.1.0",
+        manifest: include_str!("builtin_a2a-delegation_manifest.toml"),
+        skill_md: include_str!("builtin_a2a-delegation_SKILL.md"),
+        legacy_hashes: &[],
+    },
 ];
 
 /// True when `name` is a gateway-managed built-in skill. Built-in skills are
@@ -135,6 +142,14 @@ mod tests {
         let plugin_skill_dir = dir.path().join(".clawseed/skills/plugin-authoring");
         assert!(plugin_skill_dir.join("manifest.toml").exists());
         assert!(plugin_skill_dir.join("SKILL.md").exists());
+        let a2a_skill_dir = dir.path().join(".clawseed/skills/a2a-delegation");
+        assert!(a2a_skill_dir.join("manifest.toml").exists());
+        assert!(a2a_skill_dir.join("SKILL.md").exists());
+        assert!(
+            std::fs::read_to_string(a2a_skill_dir.join("SKILL.md"))
+                .unwrap()
+                .contains("a2a_list_agents")
+        );
     }
 
     #[test]

@@ -139,18 +139,21 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 ### A2A 工具（可选，`--features a2a`）
 
 当编译了 `a2a` feature、`[a2a].enabled = true` 且至少配置了一个远端 Agent 时，
-注册表会追加三个固定工具：
+注册表会按此顺序追加四个固定工具：
 
 | 工具 | 名称 | 描述 |
 |---|---|---|
+| `A2aListAgentsTool` | `a2a_list_agents` | 列出远端 Agent 的可用性、允许的 skill 与 Card 摘要；可选 `agent`/`refresh` |
 | `A2aCallTool` | `a2a_call` | 向已配置的远端 A2A Agent skill 委派消息/任务 |
 | `A2aTaskStatusTool` | `a2a_task_status` | 查询远端任务状态、消息与 artifacts |
 | `A2aTaskCancelTool` | `a2a_task_cancel` | 请求取消远端任务 |
 
 `a2a_call` 会校验 `allowed_skills`（空列表默认拒绝；`*` 允许全部）、发现并缓存
-Agent Card、注入 `skill` 和 `request_id` metadata，并返回有界的任务摘要。工具
-schema 和顺序固定，不随远端 Card/skill 变化，从而保持 provider 可见前缀对
-prompt cache 友好。详情见 [A2A 客户端与服务端](a2a.md)。
+Agent Card、注入 `skill` 和 `request_id` metadata，并返回有界的 LLM 摘要以及供
+UI 渲染的 v2 Markdown `presentation`。内置 `a2a-delegation` skill 指导 Persona
+完成发现、委派、安全约束和结果总结。工具 schema 和顺序固定，不随远端 Card/skill
+变化，从而保持 provider 可见前缀对 prompt cache 友好。详情见
+[A2A 客户端与服务端](a2a.md)。
 
 ## 注册机制
 
