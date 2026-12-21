@@ -170,6 +170,7 @@ pub struct Agent {
     memory_auto_save_min_importance: f64,
     memory_auto_save_max_items: usize,
     memory_auto_save_fact_max_chars: usize,
+    memory_auto_save_summary_max_bytes: usize,
     memory_reference_date: Option<String>,
     legacy_memory_injection_order: bool,
     stable_memory_in_system_prompt: bool,
@@ -327,6 +328,7 @@ pub struct AgentBuilder {
     memory_auto_save_min_importance: Option<f64>,
     memory_auto_save_max_items: Option<usize>,
     memory_auto_save_fact_max_chars: Option<usize>,
+    memory_auto_save_summary_max_bytes: Option<usize>,
     memory_reference_date: Option<String>,
     legacy_memory_injection_order: Option<bool>,
     stable_memory_in_system_prompt: Option<bool>,
@@ -379,6 +381,7 @@ impl AgentBuilder {
             memory_auto_save_min_importance: None,
             memory_auto_save_max_items: None,
             memory_auto_save_fact_max_chars: None,
+            memory_auto_save_summary_max_bytes: None,
             memory_reference_date: None,
             legacy_memory_injection_order: None,
             stable_memory_in_system_prompt: None,
@@ -520,6 +523,12 @@ impl AgentBuilder {
     /// Maximum length of one consolidated auto-saved fact.
     pub fn memory_auto_save_fact_max_chars(mut self, chars: usize) -> Self {
         self.memory_auto_save_fact_max_chars = Some(chars);
+        self
+    }
+
+    /// Maximum serialized delta bytes accepted by one idle summary request.
+    pub fn memory_auto_save_summary_max_bytes(mut self, bytes: usize) -> Self {
+        self.memory_auto_save_summary_max_bytes = Some(bytes);
         self
     }
 
@@ -684,6 +693,10 @@ impl AgentBuilder {
                 .memory_auto_save_fact_max_chars
                 .unwrap_or(260)
                 .clamp(120, 1000),
+            memory_auto_save_summary_max_bytes: self
+                .memory_auto_save_summary_max_bytes
+                .unwrap_or(clawseed_config::schema::DEFAULT_AUTO_SAVE_SUMMARY_MAX_BYTES)
+                .clamp(6_000, 200_000),
             memory_reference_date: self.memory_reference_date,
             legacy_memory_injection_order: self.legacy_memory_injection_order.unwrap_or(false),
             stable_memory_in_system_prompt: self.stable_memory_in_system_prompt.unwrap_or(true),
@@ -1160,6 +1173,9 @@ impl Agent {
             .memory_auto_save_min_importance(config.memory.auto_save_min_importance)
             .memory_auto_save_max_items(config.memory.effective_auto_save_max_items())
             .memory_auto_save_fact_max_chars(config.memory.effective_auto_save_fact_max_chars())
+            .memory_auto_save_summary_max_bytes(
+                config.memory.effective_auto_save_summary_max_bytes(),
+            )
             .stable_memory_in_system_prompt(
                 config.memory.effective_stable_memory_in_system_prompt(),
             )
