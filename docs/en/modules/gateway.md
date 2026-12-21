@@ -114,6 +114,8 @@ Registration, `?cwd=` and directory browsing are all constrained by the `gateway
 - `POST /api/memory` — Store new memory
 - `DELETE /api/memory/{key}` — Delete memory
 - `POST /api/memory/organize` — Run local maintenance on persisted memories (organize)
+- `POST /api/memory/embeddings/repair` — Start background re-embedding of memories whose vectors are missing or version-mismatched; returns a progress snapshot (`state/processed/total/failed/pending/error`)
+- `GET /api/status` — Includes `memory.embedding_repair` progress plus `memory.semantic_search_status` and embedding configuration
 
 #### User Profile
 - `GET /api/users/me/profile` — Get the authenticated local user's profile

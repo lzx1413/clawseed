@@ -171,9 +171,11 @@ Four embedding provider implementations:
 | `LazyOnnxEmbedding` | Defers model files, tokenizer, and ONNX Runtime session creation until the first actual embedding call (`local-embedding` feature gate) | Mobile/offline scenarios, low startup/idle memory |
 | `LocalOnnxEmbedding` | Loaded ONNX Runtime session used internally by `LazyOnnxEmbedding` | On-device INT8 inference |
 
-**Embedding Cache**: SHA-256 content hash (first 8 bytes → 16 hex chars) as cache key. LRU-evicted `embedding_cache` table avoids redundant API calls. Cache hit → skip embedding computation.
+**Embedding Cache**: SHA-256 content hash (first 8 bytes → 16 hex chars) + embedding version as cache key. LRU-evicted `embedding_cache` table avoids redundant API calls. Cache hit → skip embedding computation. Entries with an old dimension/version are ignored and deleted so the next write recomputes with the active model.
 
-**Deferred Embedding** (`defer_embedding=true`): Store writes metadata + FTS immediately (millisecond-level), embedding computed asynchronously in background. Content hash guard prevents stale updates — if content changes before embedding completes, the update is silently discarded. Pending task tracking with `AtomicUsize` counter, drain with timeout on shutdown.
+**Deferred Embedding** (`defer_embedding=true`): Store writes metadata + FTS immediately (millisecond-level). A cache hit is written synchronously; on a cache miss embedding is computed asynchronously in background (the deferred task also populates the cache). Content hash guard prevents stale updates — if content changes before embedding completes, the update is silently discarded. Pending task tracking with `AtomicUsize` counter, drain with timeout on shutdown.
+
+**Embedding Version & Repair**: Each embedding provider exposes a version (`provider:model:dims`), persisted in `memories.embedding_version` and `embedding_cache.version` (additive nullable migration; old databases remain compatible). On open, rows with a different vector byte length or explicit version mismatch are cleared to `NULL` so keyword/BM25 search keeps working, and stale cache entries are deleted. Rows without a version but with the matching length are left readable and counted as pending. When any stale data is detected, lazy backfill is armed even if `backfill_on_startup=false` and runs on the first non-empty non-BM25 recall. `Memory::embedding_repair_status()` / `repair_embeddings()` expose a background full repair pass with `state/processed/total/failed/pending/error`; `POST /api/memory/embeddings/repair` starts it and `GET /api/status` reports `memory.embedding_repair`. Android memory settings shows a persistent “Repair memory vectors” action and progress bar. A repair task updates vectors and versions in place (during the run Hybrid recall falls back to BM25) and refuses duplicate concurrent starts.
 
 **Embedding Provider Resolution** (in `resolve_embedding_provider`):
 
@@ -378,7 +380,7 @@ pub async fn create_memory_with_storage_and_routes(
 ```
 
 - Defaults to `SqliteMemory`, falls back to `NoneMemory` on failure
-- Initialization order: hygiene pass → snapshot export → auto-hydration → lazy embedding provider resolution → SqliteMemory construction → arm backfill until first semantic recall
+- Initialization order: hygiene pass → snapshot export → auto-hydration → lazy embedding provider resolution → SqliteMemory construction (embedding version detection/migration) → arm lazy backfill if configured or stale vectors were detected until first semantic recall or explicit repair
 - `create_memory` uses `NoopEmbedding` (keyword-only); `create_memory_with_storage_and_routes` resolves the configured provider
 
 ### Autosave Content Filter

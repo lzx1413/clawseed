@@ -1,6 +1,6 @@
 # ClawSeed 记忆模块升级与评测计划
 
-> 状态：实现中（阶段 0–3 主体已落地，验证截至 L1）
+> 状态：阶段 0–3 主体已落地；事实级 10 题验证、128 维默认、embedding 版本修复与每 session 一次总结评测已实现；mem0 同口径对照未执行
 >
 > 版本：v0.2 · 2026-12-20
 >
@@ -205,7 +205,7 @@ LongMemEval-S 全量 500 题的数据规模：平均每题 47.7 个 session、49
   - `tools/eval_mem/eval.py` 增加 `--sample N --seed` 固定分层采样（按 `question_type` / 拒答题分组，题号写入 `summary.json`），`--limit` 保留为快速冒烟。
   - 增加 Recall@1 / @5 / complete@1 / @5 指标；LongMemEval 的 `question_date` 作为 `reference_date` 传给 `recall_scoped_at`。
   - `eval_mem_runtime --batch` 与评测脚本分批 worker 复用已加载的 embedding 模型；L0/L1 命令写入 `tools/eval_mem/README.md`。
-  - 端到端真实 LLM runner 与 mem0 对比适配器尚未实现（属于 L3，本次只要求测到 L1）。
+  - 已实现事实级 LLM runner（`eval_facts.py` + `eval_fact_runtime`）；mem0 对比适配器未实现/未执行（属于可选 L3 实验）。
 - **阶段 1（抽取）**
   - 空闲摘要 prompt 增加 Observation/Current Date 时间锚定、user+assistant 双角色、`event_date` 字段；相对时间解析为绝对日期后写入 `memories.event_date`。
   - `memory.auto_save_max_items`（默认 8）替换硬编码 3 条；保留原有 importance/Core/Daily/冲突检测流程。

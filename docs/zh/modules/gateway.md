@@ -110,6 +110,8 @@
 - `POST /api/memory` — 存储新记忆
 - `DELETE /api/memory/{key}` — 删除记忆
 - `POST /api/memory/organize` — 对已持久化记忆执行本地维护（organize）
+- `POST /api/memory/embeddings/repair` — 启动后台任务，重算缺失或版本不匹配的记忆向量，返回进度快照（`state/processed/total/failed/pending/error`）
+- `GET /api/status` — 包含 `memory.embedding_repair` 进度、`memory.semantic_search_status` 与 embedding 配置
 
 #### 用户画像
 - `GET /api/users/me/profile` — 获取当前已认证本地用户的画像

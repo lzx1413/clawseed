@@ -215,13 +215,13 @@ pub struct MemoryConfig {
     pub auto_recall_limit: usize,
     pub embedding_provider: Option<String>,
     pub embedding_model: Option<String>,
-    pub embedding_dims: Option<usize>,
+    pub embedding_dims: Option<usize>, // None 时本地 GTE 默认 128（128-768），远程使用模型默认维度
     pub search_mode: Option<SearchMode>,
     pub vector_weight: Option<f32>,
     pub keyword_weight: Option<f32>,
     pub merge_strategy: Option<MergeStrategy>,
     pub embedding_cache_max: Option<usize>,
-    pub backfill_on_startup: bool,
+    pub backfill_on_startup: bool, // 首次语义召回时懒回填；版本/维度不匹配向量也会自动 arm 回填
     pub defer_embedding: Option<bool>,
     pub stable_memory_in_system_prompt: Option<bool>,
     pub min_retention_floor: Option<usize>,

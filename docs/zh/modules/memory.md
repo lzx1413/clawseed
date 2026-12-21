@@ -171,9 +171,11 @@ pub trait Memory: Send + Sync {
 | `LazyOnnxEmbedding` | 延迟到首次真实嵌入调用时才检查/加载模型文件、tokenizer 和 ONNX Runtime session（`local-embedding` feature 门控） | 移动端/离线场景，降低启动与空闲内存 |
 | `LocalOnnxEmbedding` | 由 `LazyOnnxEmbedding` 内部按需创建的 ONNX Runtime session | 端侧 INT8 推理 |
 
-**嵌入缓存**：SHA-256 内容哈希（前 8 字节 → 16 hex 字符）作为缓存键。LRU 淘汰的 `embedding_cache` 表避免冗余 API 调用。缓存命中 → 跳过嵌入计算。
+**嵌入缓存**：SHA-256 内容哈希（前 8 字节 → 16 hex 字符）+ embedding 版本作为缓存键。LRU 淘汰的 `embedding_cache` 表避免冗余 API 调用。缓存命中 → 跳过嵌入计算；旧维度/旧版本的缓存条目会被忽略并删除，下一次写入用当前模型重算。
 
-**延迟嵌入**（`defer_embedding=true`）：存储时立即写入元数据 + FTS（毫秒级），嵌入在后台异步计算。内容哈希守卫防止过期更新——若内容在嵌入完成前变更，更新静默丢弃。用 `AtomicUsize` 计数器追踪待处理任务，关闭时超时等待排空。
+**延迟嵌入**（`defer_embedding=true`）：存储时立即写入元数据 + FTS（毫秒级）；缓存命中时同步写入向量，缓存未命中时后台异步计算（任务完成后同时回填缓存）。内容哈希守卫防止过期更新——若内容在嵌入完成前变更，更新静默丢弃。用 `AtomicUsize` 计数器追踪待处理任务，关闭时超时等待排空。
+
+**Embedding 版本与修复**：每个 embedding provider 提供版本标识（`provider:model:dims`），持久化到 `memories.embedding_version` 和 `embedding_cache.version`（可空增量迁移，兼容旧库）。打开数据库时清空长度或显式版本不匹配的向量（置 `NULL`），关键字/BM25 检索保持可用，同时删除过期缓存；无版本但长度匹配的旧向量保留并计入待修复。检测到过期数据时会自动 arm lazy backfill（即使 `backfill_on_startup=false`），在首次非空非 BM25 检索时后台回填。`Memory::embedding_repair_status()` / `repair_embeddings()` 提供后台完整修复任务及 `state/processed/total/failed/pending/error` 进度；`POST /api/memory/embeddings/repair` 启动，`GET /api/status` 的 `memory.embedding_repair` 返回进度。Android 记忆设置有常驻“修复记忆向量”按钮和进度条；修复期间 Hybrid 临时降级 BM25，并拒绝重复并发启动。
 
 **嵌入提供者解析**（`resolve_embedding_provider`）：
 
@@ -378,7 +380,7 @@ pub async fn create_memory_with_storage_and_routes(
 ```
 
 - 默认创建 `SqliteMemory`，失败时降级为 `NoneMemory`
-- 初始化顺序：卫生清理 → 快照导出 → 自动水合 → 懒加载嵌入提供者解析 → SqliteMemory 构建 → 延迟回填到首次语义召回
+- 初始化顺序：卫生清理 → 快照导出 → 自动水合 → 懒加载嵌入提供者解析 → SqliteMemory 构建（embedding 版本检测/迁移）→ 配置开启或检测到过期向量时 arm lazy backfill，等待首次语义召回或显式修复
 - `create_memory` 使用 `NoopEmbedding`（纯关键词）；`create_memory_with_storage_and_routes` 解析配置的提供者
 
 ### 自动保存内容过滤

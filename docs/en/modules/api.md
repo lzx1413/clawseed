@@ -101,7 +101,9 @@ pub trait Memory: Send + Sync {
     async fn forget(&self, key: &str) -> Result<bool>;
     async fn count(&self) -> Result<usize>;
     async fn health_check(&self) -> bool;
-    // ... more methods with defaults: purge_namespace, purge_session, recall_namespaced, export, store_with_metadata
+    async fn embedding_repair_status(&self) -> EmbeddingRepairStatus;
+    async fn repair_embeddings(&self) -> Result<EmbeddingRepairStatus>;
+    // ... more methods with defaults: purge_namespace, purge_session, recall_namespaced, export, store_with_details, recall_scoped_at
 }
 ```
 
