@@ -542,7 +542,15 @@ impl Provider for OpenAiCompatibleProvider {
         }
         // DeepSeek models accept OpenAI-compatible image_url content by
         // default; an explicit vision=disabled override above still wins.
+        // dsh-Go channels proxy through a local OpenAI-compatible gateway, so
+        // detect DeepSeek from the model id as well as the endpoint.
+        let model_id = model
+            .rsplit('/')
+            .next()
+            .unwrap_or(model)
+            .to_ascii_lowercase();
         let is_deepseek = self.name.eq_ignore_ascii_case("deepseek")
+            || model_id.starts_with("deepseek")
             || reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
                 url.scheme() == "https" && url.host_str() == Some("api.deepseek.com")
             });

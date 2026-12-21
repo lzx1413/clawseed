@@ -2816,6 +2816,12 @@ mod attachment_capability_tests {
         }
         let named = make_provider("DeepSeek", "https://proxy.example/v1", None);
         assert!(named.supports_image_attachments("deepseek-chat"));
+        // dsh-Go exposes DeepSeek models through a local OpenAI-compatible
+        // gateway endpoint while keeping the DeepSeek model id.
+        let gateway = make_provider("openai", "http://127.0.0.1:47115/v1", None);
+        assert!(gateway.supports_image_attachments("deepseek-flash"));
+        assert!(gateway.supports_image_attachments("deepseek-v4-pro"));
+        assert!(!gateway.supports_image_attachments("gpt-4o"));
         let disabled = make_provider("DeepSeek", "https://api.deepseek.com/v1", None)
             .with_image_options(&crate::ProviderRuntimeOptions {
                 vision: clawseed_config::schema::VisionMode::Disabled,
@@ -2828,7 +2834,7 @@ mod attachment_capability_tests {
             "https://api.deepseek.com.example.org/v1",
             None,
         );
-        assert!(!impostor.supports_image_attachments("deepseek-chat"));
+        assert!(!impostor.supports_image_attachments("other-chat"));
         let merged = make_provider("custom", "https://api.deepseek.com/v1", None)
             .with_merge_system_into_user();
         assert!(!merged.supports_image_attachments("deepseek-chat"));
