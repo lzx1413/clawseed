@@ -18,16 +18,18 @@ use tokio_util::sync::CancellationToken;
 const IDLE: Duration = Duration::from_secs(180);
 // Bound the serialized wire request even on a 100% cache miss. The estimate
 // below only chooses a strategy; each transport enforces the final byte limit.
+// Large enough for the default 50 KB summary delta plus prompt/prefix/JSON
+// overhead; per-run delta is independently capped by
+// `LearningJob::summary_max_bytes`.
 const LIMITS: BackgroundLimits = BackgroundLimits {
-    request_bytes: 16384,
+    request_bytes: 512 * 1024,
     // Reasoning models spend output tokens on thinking before any JSON is
     // emitted; 512 truncated them mid-thought (stop_reason=MaxTokens, empty
     // content) and auto_save silently stored nothing. The prompt caps the
     // JSON size, so the remaining budget covers reasoning.
     output_tokens: 4096,
 };
-pub(crate) const MAX_PREFIX_BYTES: usize = LIMITS.request_bytes;
-const DELTA_BYTES: usize = 6000;
+pub(crate) const MAX_PREFIX_BYTES: usize = 16_384;
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Exchange {
@@ -38,13 +40,14 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
-    fn bounded(self) -> Self {
+    fn bounded(self, max_bytes: usize) -> Self {
         // Keep exact small exchanges. For a large message retain both ends,
         // including decisions and identifiers often supplied in the last line.
+        let max_bytes = max_bytes.max(1);
         if serde_json::to_vec(&self)
             .expect("string fields serialize")
             .len()
-            < DELTA_BYTES
+            < max_bytes
         {
             return self;
         }
@@ -56,7 +59,7 @@ impl Exchange {
             let end = s.ceil_char_boundary(s.len() - bytes / 2);
             format!("{} […] {}", &s[..start], &s[end..])
         }
-        let mut budget = DELTA_BYTES / 3;
+        let mut budget = max_bytes / 3;
         loop {
             let candidate = Self {
                 user: excerpt(&self.user, budget),
@@ -71,7 +74,8 @@ impl Exchange {
             if serde_json::to_vec(&candidate)
                 .expect("string fields serialize")
                 .len()
-                < DELTA_BYTES
+                < max_bytes
+                || budget == 0
             {
                 return candidate;
             }
@@ -97,6 +101,8 @@ pub(crate) struct LearningJob {
     pub max_items: usize,
     /// Maximum length of one consolidated fact.
     pub fact_max_chars: usize,
+    /// Maximum serialized bytes of pending exchanges summarized in one run.
+    pub summary_max_bytes: usize,
     /// Date of the observed conversation (`YYYY-MM-DD`); defaults to today.
     pub observation_date: Option<String>,
     pub profile_inference: Option<InferenceOptions>,
@@ -320,7 +326,9 @@ impl KnowledgeCoordinator {
         if generation != state.generation {
             return;
         }
-        state.pending.push_back(exchange.bounded());
+        state
+            .pending
+            .push_back(exchange.bounded(job.summary_max_bytes));
         let session = self.clone();
         let cancel = state.cancel.clone();
         let deadline = tokio::time::Instant::now() + IDLE;
@@ -362,9 +370,10 @@ impl KnowledgeCoordinator {
             }
             let mut delta = String::new();
             let mut count = 0;
+            let max_bytes = job.summary_max_bytes.max(1);
             for exchange in &state.pending {
                 let line = serde_json::to_string(exchange)?;
-                if delta.len() + line.len() + 1 > DELTA_BYTES {
+                if delta.len() + line.len() + 1 > max_bytes {
                     break;
                 }
                 delta.push_str(&line);
@@ -522,10 +531,91 @@ mod tests {
             assistant: "收到".repeat(5000),
             explicitly_stored: vec!["fact".repeat(2000); 6],
         }
-        .bounded();
+        .bounded(6000);
         assert!(exchange.user.starts_with("开头"));
         assert!(exchange.user.ends_with("决定-END"));
-        assert!(serde_json::to_vec(&exchange).unwrap().len() < DELTA_BYTES);
+        assert!(serde_json::to_vec(&exchange).unwrap().len() < 6000);
+    }
+
+    #[test]
+    fn bounded_exchange_respects_custom_budget() {
+        let exchange = Exchange {
+            user: "front ".to_string() + &"x".repeat(2000) + " BACK-END",
+            assistant: "ok".into(),
+            explicitly_stored: Vec::new(),
+        }
+        .bounded(1000);
+        let serialized = serde_json::to_vec(&exchange).unwrap();
+        assert!(serialized.len() < 1000, "{}", serialized.len());
+        assert!(exchange.user.starts_with("front "));
+        assert!(exchange.user.contains("BACK-END"));
+        assert!(exchange.user.contains('…'));
+    }
+
+    #[tokio::test]
+    async fn default_budget_summarizes_large_pending_batch_in_one_request() {
+        let capture = Arc::new(std::sync::Mutex::new(None));
+        let coordinator = KnowledgeCoordinator::default();
+        let generation = coordinator.begin_turn().await;
+        for marker in ["FIRST-MARKER", "SECOND-MARKER"] {
+            coordinator.0.lock().await.pending.push_back(Exchange {
+                user: format!("{marker} {}", "a".repeat(3500)),
+                assistant: "ok".into(),
+                explicitly_stored: Vec::new(),
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let memory: Arc<dyn Memory> =
+            Arc::new(clawseed_memory::sqlite::SqliteMemory::new(dir.path()).unwrap());
+        let mut job = learning_job(Arc::new(PromptCapture(capture.clone())), memory);
+        job.summary_max_bytes = 50_000;
+        let has_more = coordinator.summarize(generation, &mut job).await.unwrap();
+        assert!(
+            !has_more,
+            "all pending exchanges should fit one default request"
+        );
+        assert!(coordinator.0.lock().await.pending.is_empty());
+        let prompt = capture.lock().unwrap().clone().expect("prompt captured");
+        assert!(
+            prompt.contains("FIRST-MARKER"),
+            "prompt len {}",
+            prompt.len()
+        );
+        assert!(
+            prompt.contains("SECOND-MARKER"),
+            "prompt len {}",
+            prompt.len()
+        );
+        assert!(
+            prompt.len() > 6000,
+            "batch must exceed the old 6000-byte cap: {}",
+            prompt.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_small_budget_keeps_remaining_pending_for_later() {
+        let capture = Arc::new(std::sync::Mutex::new(None));
+        let coordinator = KnowledgeCoordinator::default();
+        let generation = coordinator.begin_turn().await;
+        for marker in ["FIRST-MARKER", "SECOND-MARKER"] {
+            coordinator.0.lock().await.pending.push_back(Exchange {
+                user: format!("{marker} {}", "a".repeat(3500)),
+                assistant: "ok".into(),
+                explicitly_stored: Vec::new(),
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let memory: Arc<dyn Memory> =
+            Arc::new(clawseed_memory::sqlite::SqliteMemory::new(dir.path()).unwrap());
+        let mut job = learning_job(Arc::new(PromptCapture(capture.clone())), memory);
+        job.summary_max_bytes = 6000;
+        let has_more = coordinator.summarize(generation, &mut job).await.unwrap();
+        assert!(has_more);
+        assert_eq!(coordinator.0.lock().await.pending.len(), 1);
+        let prompt = capture.lock().unwrap().clone().expect("prompt captured");
+        assert!(prompt.contains("FIRST-MARKER"));
+        assert!(!prompt.contains("SECOND-MARKER"));
     }
 
     #[test]
@@ -639,6 +729,7 @@ mod tests {
             min_importance: 0.7,
             max_items: 8,
             fact_max_chars: DEFAULT_SUMMARY_FACT_MAX_CHARS,
+            summary_max_bytes: 50_000,
             observation_date: None,
             profile_inference: None,
             prefix: Vec::new(),
@@ -682,6 +773,7 @@ mod tests {
             min_importance: 0.7,
             max_items: 8,
             fact_max_chars: DEFAULT_SUMMARY_FACT_MAX_CHARS,
+            summary_max_bytes: 50_000,
             observation_date: None,
             profile_inference: None,
             prefix: Vec::new(),
