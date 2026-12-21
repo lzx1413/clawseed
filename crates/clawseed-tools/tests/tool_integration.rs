@@ -56,6 +56,23 @@ fn test_config() -> Config {
 }
 
 /// Build the full tool list from registry (same as production).
+fn test_git_executable() -> PathBuf {
+    #[cfg(windows)]
+    {
+        for candidate in [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\Git\bin\git.exe",
+            r"C:\Program Files (x86)\Git\cmd\git.exe",
+        ] {
+            let path = PathBuf::from(candidate);
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    PathBuf::from("git")
+}
+
 fn all_tools(workspace: PathBuf) -> Vec<Box<dyn Tool>> {
     let config = test_config();
     let none_memory = std::sync::Arc::new(clawseed_memory::none::NoneMemory::new())
@@ -100,7 +117,6 @@ async fn registry_all_tools_instantiated() {
         "glob_search",
         "http_request",
         "knowledge",
-        "linux_exec",
         "memory_export",
         "memory_forget",
         "memory_purge",
@@ -108,7 +124,6 @@ async fn registry_all_tools_instantiated() {
         "memory_store",
         "memory_update",
         "shell",
-        "runtime_status",
         "web_fetch",
         "web_search_tool",
     ] {
@@ -118,6 +133,16 @@ async fn registry_all_tools_instantiated() {
     assert!(names.contains(&"pdf_read"));
     #[cfg(not(feature = "rag-pdf"))]
     assert!(!names.contains(&"pdf_read"));
+    #[cfg(unix)]
+    {
+        assert!(names.contains(&"linux_exec"));
+        assert!(names.contains(&"runtime_status"));
+    }
+    #[cfg(windows)]
+    {
+        assert!(!names.contains(&"linux_exec"));
+        assert!(!names.contains(&"runtime_status"));
+    }
     // Stub tools are intentionally NOT registered so the model never sees
     // capabilities it cannot use (see registry.rs).
     for absent in ["llm_task", "model_routing_config"] {
@@ -595,11 +620,13 @@ async fn glob_search_finds_files() {
 #[tokio::test]
 async fn glob_search_rejects_absolute_outside_roots() {
     let dir = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
     let gs = tools.iter().find(|t| t.name() == "glob_search").unwrap();
+    let outside_pattern = format!("{}/**/*", outside.path().display()).replace('\\', "/");
     let result = gs
         .execute(
-            serde_json::json!({"pattern": "/etc/**/*"}),
+            serde_json::json!({"pattern": outside_pattern}),
             &ctx(dir.path().to_path_buf()),
         )
         .await
@@ -690,7 +717,7 @@ async fn shell_runs_in_workspace() {
     let sh = tools.iter().find(|t| t.name() == "shell").unwrap();
     let result = sh
         .execute(
-            serde_json::json!({"command": "test -f workspace_marker.txt && pwd"}),
+            serde_json::json!({"command": "cat workspace_marker.txt"}),
             &ctx(dir.path().to_path_buf()),
         )
         .await
@@ -698,10 +725,7 @@ async fn shell_runs_in_workspace() {
 
     assert!(result.success, "shell cwd check failed: {:?}", result.error);
     assert!(
-        result
-            .output
-            .trim()
-            .ends_with(dir.path().to_string_lossy().as_ref()),
+        result.output.contains("marker"),
         "shell should run in workspace, got: {}",
         result.output
     );
@@ -982,7 +1006,7 @@ async fn git_operations_status() {
     let t = tools.iter().find(|t| t.name() == "git_operations").unwrap();
 
     // Init a git repo first
-    std::process::Command::new("git")
+    std::process::Command::new(test_git_executable())
         .args(["init"])
         .current_dir(dir.path())
         .output()
@@ -1004,7 +1028,7 @@ async fn git_operations_log_empty_repo() {
     let tools = all_tools(dir.path().to_path_buf());
     let t = tools.iter().find(|t| t.name() == "git_operations").unwrap();
 
-    std::process::Command::new("git")
+    std::process::Command::new(test_git_executable())
         .args(["init"])
         .current_dir(dir.path())
         .output()

@@ -238,11 +238,17 @@ impl Tool for ContentSearchTool {
         }
 
         // --- Build and execute command ---
+        // MSYS grep/rg do not understand Windows extended-length paths
+        // (`\\?\C:\...`); run in the resolved workspace and search `.` on Windows.
+        #[cfg(windows)]
+        let search_arg = std::path::Path::new(".");
+        #[cfg(not(windows))]
+        let search_arg = resolved_canon.as_path();
         let mut cmd = if backend.is_ripgrep() {
             build_rg_command(
                 backend.program(),
                 pattern,
-                &resolved_canon,
+                search_arg,
                 output_mode,
                 include,
                 case_sensitive,
@@ -254,7 +260,7 @@ impl Tool for ContentSearchTool {
             build_grep_command(
                 backend.program(),
                 pattern,
-                &resolved_canon,
+                search_arg,
                 output_mode,
                 include,
                 case_sensitive,
@@ -262,6 +268,7 @@ impl Tool for ContentSearchTool {
                 context_after,
             )
         };
+        cmd.current_dir(&resolved_canon);
 
         // Security: clear environment, keep only safe variables
         cmd.env_clear();

@@ -691,6 +691,11 @@ impl Tool for GitOperationsTool {
 
 #[cfg(test)]
 mod tests {
+    fn test_git_program() -> std::path::PathBuf {
+        crate::platform::capabilities::git_executable()
+            .unwrap_or_else(|| std::path::PathBuf::from("git"))
+    }
+
     use super::*;
     use clawseed_api::tool_context::ToolContext;
     use std::path::PathBuf;
@@ -828,7 +833,7 @@ mod tests {
     async fn blocks_readonly_mode_for_write_ops() {
         let tmp = TempDir::new().unwrap();
         // Initialize a git repository
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["init"])
             .current_dir(tmp.path())
             .output()
@@ -851,7 +856,7 @@ mod tests {
     async fn allows_branch_listing_in_readonly_mode() {
         let tmp = TempDir::new().unwrap();
         // Initialize a git repository so the command can succeed
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["init"])
             .current_dir(tmp.path())
             .output()
@@ -913,7 +918,7 @@ mod tests {
     async fn rejects_unknown_operation() {
         let tmp = TempDir::new().unwrap();
         // Initialize a git repository
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["init"])
             .current_dir(tmp.path())
             .output()
@@ -994,17 +999,17 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let sub = tmp.path().join("nested");
         std::fs::create_dir(&sub).unwrap();
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["init"])
             .current_dir(&sub)
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["config", "user.email", "test@test.com"])
             .current_dir(&sub)
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        std::process::Command::new(test_git_program())
             .args(["config", "user.name", "Test"])
             .current_dir(&sub)
             .output()

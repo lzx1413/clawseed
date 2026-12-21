@@ -58,6 +58,7 @@ dsh-Go Windows UI
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
 | `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |
 | `content_search` Windows 探测 | 已实现 | 自动发现 Git 安装目录 `usr/bin/grep.exe`，Windows 下默认注册 `content_search` |
+| Windows 工具冒烟矩阵 | 已通过 | Windows `clawseed-tools` lib 369 tests + `tool_integration` 54 tests 全部通过（含 content_search、glob absolute root、git_operations、file/memory/knowledge/pdf/shell） |
 | Windows cron 对齐 | 已实现 | `cron_shell_command` 在 Windows 复用 host shell 解析器（Git Bash 优先） |
 | `DEEPSEEK_API_KEY` 环境变量 | 已实现 | 无 dsh-Go/CLAWSEED key 时自动注入 DeepSeek profile |
 

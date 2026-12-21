@@ -115,14 +115,18 @@ pub fn resolve_tool_path(
         .map_err(|e| format!("Cannot resolve workspace '{}': {e}", workspace.display()))?;
     let canonical = canonicalize_lenient(Path::new(path))?;
     let in_workspace = canonical.starts_with(&workspace_canon);
-    let in_roots = allowed_roots.iter().any(|r| canonical.starts_with(r));
+    let in_roots = allowed_roots.iter().any(|root| {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        canonical.starts_with(root)
+    });
     if !in_workspace && !in_roots {
         return Err(format!("Path {path} is outside workspace"));
     }
-    if access == PathAccess::Write
-        && !in_workspace
-        && !writable_roots.iter().any(|r| canonical.starts_with(r))
-    {
+    let writable = writable_roots.iter().any(|root| {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        canonical.starts_with(root)
+    });
+    if access == PathAccess::Write && !in_workspace && !writable {
         return Err(format!("Path {path} is not writable"));
     }
     Ok(canonical)

@@ -97,9 +97,16 @@ pub(crate) fn search_backend() -> Option<SearchBackend> {
     }
 }
 
-/// Resolve the git executable when available on PATH.
+/// Resolve the git executable when available on PATH (or Git for Windows).
 pub(crate) fn git_executable() -> Option<PathBuf> {
-    which::which("git").ok()
+    #[cfg(windows)]
+    {
+        find_windows_tool("git")
+    }
+    #[cfg(not(windows))]
+    {
+        which::which("git").ok()
+    }
 }
 
 #[cfg(all(test, windows))]

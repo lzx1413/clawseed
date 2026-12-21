@@ -24,7 +24,7 @@ impl Default for GlobSearchTool {
 
 /// Resolve a glob pattern relative to the workspace. Rejects path traversal and absolute paths.
 fn resolve_glob_pattern(pattern: &str, workspace: &Path) -> anyhow::Result<PathBuf> {
-    if pattern.starts_with('/') || pattern.starts_with('\\') {
+    if pattern.starts_with('/') || pattern.starts_with('\\') || Path::new(pattern).is_absolute() {
         anyhow::bail!("Absolute paths are not allowed. Use a relative glob pattern.");
     }
     if pattern.contains("../") || pattern.contains("..\\") || pattern == ".." {
@@ -42,7 +42,11 @@ fn resolve_glob_pattern(pattern: &str, workspace: &Path) -> anyhow::Result<PathB
 
 /// Check that a resolved canonical path is within the workspace or an allowed root.
 fn is_within_scope(resolved: &Path, workspace_canon: &Path, roots: &[PathBuf]) -> bool {
-    resolved.starts_with(workspace_canon) || roots.iter().any(|r| resolved.starts_with(r))
+    resolved.starts_with(workspace_canon)
+        || roots.iter().any(|root| {
+            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            resolved.starts_with(root)
+        })
 }
 
 /// Split an absolute glob pattern into its literal directory prefix and the
@@ -119,7 +123,10 @@ impl Tool for GlobSearchTool {
 
         // Build full pattern: relative patterns resolve against the workspace;
         // absolute patterns resolve their literal prefix through the path policy.
-        let full_pattern = if pattern.starts_with('/') || pattern.starts_with('\\') {
+        let full_pattern = if pattern.starts_with('/')
+            || pattern.starts_with('\\')
+            || Path::new(pattern).is_absolute()
+        {
             let (prefix, remainder) = split_literal_prefix(pattern);
             let resolved_prefix = match resolve_tool_path(
                 workspace,
@@ -342,9 +349,15 @@ mod tests {
 
     #[tokio::test]
     async fn glob_search_rejects_absolute_outside_roots() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let pattern = format!("{}/**/*", outside.path().display()).replace('\\', "/");
         let tool = GlobSearchTool::new();
         let result = tool
-            .execute(json!({"pattern": "/etc/**/*"}), &ctx(std::env::temp_dir()))
+            .execute(
+                json!({"pattern": pattern}),
+                &ctx(workspace.path().to_path_buf()),
+            )
             .await
             .unwrap();
 
