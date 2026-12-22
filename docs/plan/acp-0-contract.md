@@ -30,6 +30,7 @@
 - 权限请求的字段、四种 `PermissionOptionKind`、两种 `outcome` 均已锁定；当前实现提供 `allow_once` / `allow_always` / `reject_once` / `reject_always`（always 选项带会话级记忆）。
 - 错误码：`-32700/-32600/-32601/-32602/-32603/-32800/-32000/-32002`；请求在初始化前到达返回 `-32600`；未知会话返回 `-32002` 且 `data.sessionId`。
 - `session/new`/`session/resume`/`session/load` 的 `mcpServers` 是必填数组；当 `[acp].allow_client_mcp = true` 时连接 stdio MCP servers 并注册 `mcp__<server>__<tool>`，默认关闭（保留警告忽略）。
+- `initialize` 记录的客户端 `fs`/`terminal` 能力仅在 `[acp].allow_client_fs` / `[acp].allow_client_terminal` 开启时桥接：文件工具走 `fs/read_text_file`/`fs/write_text_file`，shell 走 `terminal/create`/`wait_for_exit`/`output`/`release`；默认关闭，仍受审批/路径策略约束。
 - `session/update` 变体以官方 schema 为准；ACP-1 仅发送基线/已实现子集，且 capability 门控的变体在客户端未声明能力时**不得发送**。
 - `ContentBlock` 基线支持 `text` 与 `resource_link`；当前实现另声明并支持 `image` 与 `resource`（embeddedContext，text 与 image blob），`audio` 仍为 `false`。
 
