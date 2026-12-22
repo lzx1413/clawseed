@@ -77,6 +77,10 @@ name = "ClawSeed Agent"
 description = "Local ClawSeed agent runtime exposed over A2A"
 # public_url = "https://win.example/a2a"  # optional; CLI --public-url overrides
 # token_env = "CLAWSEED_A2A_TOKEN"        # optional; CLI --token-env overrides
+max_concurrent_tasks = 2                  # reject new tasks over limit (-32000)
+max_task_secs = 900                       # per-task execution timeout
+max_request_bytes = 2000000               # JSON-RPC body limit (413 over limit)
+task_retention_days = 7                   # terminal task retention at startup
 
 [[a2a.server.skills]]
 id = "assistant"
@@ -100,9 +104,11 @@ denied_tools = ["web_search"]               # optional denylist additions
   are never logged or placed in request bodies.
 - `allowed_skills` is a strict allowlist. An empty list denies every remote
   skill; `"*"` allows all skills declared by the Agent Card.
-- `[a2a.server]` configures the Agent Card published by `a2a-serve`: `name`,
-  `description`, optional `public_url`/`token_env`, and an optional
-  `[[a2a.server.skills]]` list. An empty skills list publishes the default
+- `[a2a.server]` configures the Agent Card and runtime limits published by
+  `a2a-serve`: `name`, `description`, optional `public_url`/`token_env`,
+  optional `[[a2a.server.skills]]`, task concurrency/timeout/request-size
+  limits (`max_concurrent_tasks`, `max_task_secs`, `max_request_bytes`), and
+  `task_retention_days`. An empty skills list publishes the default
   `assistant` skill; duplicate or empty skill ids, unsupported `handler`
   values, unsafe workspaces, and unknown personas are rejected at startup.
 - Skill execution profiles: each A2A skill can resolve a ClawSeed `persona`,
@@ -276,6 +282,26 @@ runs `turn_streamed` with the task cancellation token.
   Server streams emit these as `TaskStatusUpdateEvent.metadata.progress`
   while keeping the task in `WORKING`; final state and artifacts are persisted.
 
+### Server limits, pagination, health, and shutdown
+
+- `max_concurrent_tasks`: active (non-terminal) task slots are bounded.
+  New tasks beyond the limit are rejected with JSON-RPC `-32000` ("server
+  busy") without queueing; slots are released when a task becomes terminal.
+- `max_task_secs`: execution is cancelled and the task finishes
+  `TASK_STATE_FAILED` with a timeout message when exceeded.
+- `max_request_bytes`: oversized JSON-RPC request bodies receive HTTP 413
+  before parsing.
+- `ListTasks` supports offset-style `pageToken`/`nextPageToken` pagination
+  with `pageSize` (1..100) and reports accurate `totalSize`.
+- `GET /health` returns status, active/total task counts, configured limits,
+  and shutdown state. `GET /metrics` exposes Prometheus counters/gauges:
+  requests, RPC errors, total/active/terminal tasks, max concurrency limit,
+  and shutdown flag.
+- Graceful shutdown on Ctrl-C/SIGTERM cancels active tasks, marks
+  non-terminal tasks `TASK_STATE_FAILED` with `"server shutting down"`,
+  persists state, closes SSE streams, and waits for graceful HTTP shutdown.
+- `task_retention_days` controls startup pruning of terminal server tasks.
+
 ## A2A Client
 
 The client lives in the `clawseed-a2a` crate and is used by tools registered
@@ -395,11 +421,9 @@ M2 is closed with durable task stores, long-task tracking, interactive
 continuation, streaming progress, bound approvals, task results returning to
 chat, and Android task cards/notifications. Remaining M3 work:
 
-- Skills now route to per-skill persona/workspace/tool execution profiles
-  with `local_agent`; additional handlers (plugins/external) and per-skill
-  quotas/timeouts remain future M3.1 work. Server concurrency limits, request
-  body limits, ListTasks pagination, metrics, and graceful shutdown are still
-  pending M3.1 follow-up.
+- Skills route to per-skill persona/workspace/tool execution profiles with
+  `local_agent`; additional handlers (plugins/external), per-skill quotas,
+  queued overload policies, and SSE subscriber caps remain future work.
 - `input-required` / `auth-required` continuation is protocol-complete and
   exposed through REST/Android, but `auth-required` only retries with the
   existing auth profile; interactive OAuth/credential refresh is not yet

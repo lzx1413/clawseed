@@ -140,6 +140,10 @@ token_env = "CLAWSEED_A2A_TOKEN"
 
 [a2a.server]
 name = "Windows ClawSeed"
+max_concurrent_tasks = 2
+max_task_secs = 900
+max_request_bytes = 2000000
+task_retention_days = 7
 description = "Windows workstation agent"
 # public_url = "https://win.example/a2a"
 # token_env = "CLAWSEED_A2A_TOKEN"

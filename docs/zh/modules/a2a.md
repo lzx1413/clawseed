@@ -76,6 +76,10 @@ name = "ClawSeed Agent"
 description = "Local ClawSeed agent runtime exposed over A2A"
 # public_url = "https://win.example/a2a"  # 可选；CLI --public-url 优先
 # token_env = "CLAWSEED_A2A_TOKEN"        # 可选；CLI --token-env 优先
+max_concurrent_tasks = 2                  # 超出上限的新任务返回 -32000
+max_task_secs = 900                       # 单任务执行超时
+max_request_bytes = 2000000               # JSON-RPC 请求体上限（超出返回 413）
+task_retention_days = 7                   # 启动时清理终态任务的保留天数
 
 [[a2a.server.skills]]
 id = "assistant"
@@ -98,8 +102,10 @@ denied_tools = ["web_search"]               # 可选追加拒绝工具
 - 密钥从 `token_env` 指定的环境变量读取，不写入日志或请求体。
 - `allowed_skills` 是严格白名单：空列表拒绝全部远端 skill；`"*"` 允许 Agent Card
   中声明的全部 skill。
-- `[a2a.server]` 配置 `a2a-serve` 发布的 Agent Card：`name`、`description`、可选
-  `public_url`/`token_env`，以及可选的 `[[a2a.server.skills]]` 列表。skills 为空时
+- `[a2a.server]` 配置 `a2a-serve` 发布的 Agent Card 和运行限制：`name`、
+  `description`、可选 `public_url`/`token_env`、可选 `[[a2a.server.skills]]`，
+  以及任务并发/超时/请求体限制（`max_concurrent_tasks`、`max_task_secs`、
+  `max_request_bytes`）和 `task_retention_days`。skills 为空时
   发布默认 `assistant` skill；启动时会拒绝空 id/重复 id、不支持的 `handler`、不安全
   workspace 以及引用未知 Persona。
 - Skill 执行画像：每个 A2A skill 可解析 ClawSeed `persona`、工作区相对的 `workspace`
@@ -254,6 +260,22 @@ REST API 在运行时管理远端 Agent：
   `TaskStatusUpdateEvent.metadata.progress` 发送，任务保持 `WORKING`；最终状态和
   artifact 会被持久化。
 
+### 服务端限制、分页、健康检查与优雅关闭
+
+- `max_concurrent_tasks`：限制活跃（非终态）任务槽位；超限的新任务直接返回
+  JSON-RPC `-32000`（server busy），不排队；任务进入终态后释放槽位。
+- `max_task_secs`：执行超时后取消并标记 `TASK_STATE_FAILED`，附带超时说明。
+- `max_request_bytes`：超大 JSON-RPC 请求体在解析前返回 HTTP 413。
+- `ListTasks` 支持 `pageSize`（1..100）和 offset 风格
+  `pageToken`/`nextPageToken` 分页，并返回准确 `totalSize`。
+- `GET /health` 返回状态、活跃/总任务数、配置限制与关闭标志；
+  `GET /metrics` 暴露 Prometheus 指标：请求数、RPC 错误数、总/活跃/终态任务数、
+  最大并发限制和关闭标志。
+- Ctrl-C/SIGTERM 触发优雅关闭：取消在途任务，把未完成任务标记为
+  `TASK_STATE_FAILED`（`server shutting down`）并落盘，关闭 SSE 流并等待 HTTP
+  优雅退出。
+- `task_retention_days` 控制启动时终态任务的清理保留期。
+
 ## A2A Client
 
 客户端位于 `clawseed-a2a` crate，由 `clawseed-tools` 中注册的工具使用。
@@ -355,9 +377,9 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 M2 已收口：持久化任务存储、长任务跟踪、交互式继续、流式进度、绑定审批、任务结果回聊天、
 Android 任务卡片与通知均已实现。剩余 M3 工作：
 
-- 已支持按 skill 路由到 persona/workspace/工具画像（`local_agent`）；额外
-  handler（插件/外部执行器）以及按 skill 的配额/超时仍属后续 M3.1 工作。服务端并发
-  上限、请求体限制、ListTasks 分页、指标和优雅关闭仍是 M3.1 待完成项。
+- 已支持按 skill 路由到 persona/workspace/工具画像（`local_agent`），以及服务端
+  并发/超时/请求体限制、ListTasks 分页、health/metrics 和优雅关闭；额外 handler
+  （插件/外部执行器）、按 skill 配额、排队型过载策略和 SSE 订阅连接上限仍属后续工作。
 - `input-required` / `auth-required` 继续流程已通过协议、REST 与 Android UI 打通，
   但 `auth-required` 只用已有鉴权档案重试；尚未实现交互式 OAuth/凭证刷新。
 - 服务端未声明 push notifications（`capabilities.pushNotifications = false`）；

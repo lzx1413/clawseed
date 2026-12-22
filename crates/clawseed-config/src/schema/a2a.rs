@@ -65,6 +65,35 @@ pub struct A2aServerConfig {
     /// skill.
     #[serde(default)]
     pub skills: Vec<A2aServerSkillConfig>,
+    /// Maximum number of concurrently active (non-terminal) A2A tasks. New
+    /// tasks are rejected with JSON-RPC -32000 when the limit is reached.
+    #[serde(default = "default_server_max_concurrent_tasks")]
+    pub max_concurrent_tasks: usize,
+    /// Maximum execution time for one A2A task in seconds.
+    #[serde(default = "default_server_max_task_secs")]
+    pub max_task_secs: u64,
+    /// Maximum HTTP JSON-RPC request body size in bytes.
+    #[serde(default = "default_server_max_request_bytes")]
+    pub max_request_bytes: usize,
+    /// Retention for terminal server tasks, in days (pruned at startup).
+    #[serde(default = "default_server_task_retention_days")]
+    pub task_retention_days: u64,
+}
+
+fn default_server_max_concurrent_tasks() -> usize {
+    2
+}
+
+fn default_server_max_task_secs() -> u64 {
+    900
+}
+
+fn default_server_max_request_bytes() -> usize {
+    2_000_000
+}
+
+fn default_server_task_retention_days() -> u64 {
+    7
 }
 
 fn default_server_name() -> String {
@@ -83,6 +112,10 @@ impl Default for A2aServerConfig {
             public_url: None,
             token_env: None,
             skills: Vec::new(),
+            max_concurrent_tasks: default_server_max_concurrent_tasks(),
+            max_task_secs: default_server_max_task_secs(),
+            max_request_bytes: default_server_max_request_bytes(),
+            task_retention_days: default_server_task_retention_days(),
         }
     }
 }
@@ -277,6 +310,28 @@ description = "Read and write files"
         assert_eq!(parsed.server.skills.len(), 2);
         assert_eq!(parsed.server.skills[0].id, "shell");
         assert!(parsed.server.skills[1].name.is_empty());
+        assert_eq!(parsed.server.max_concurrent_tasks, 2);
+        assert_eq!(parsed.server.max_task_secs, 900);
+        assert_eq!(parsed.server.max_request_bytes, 2_000_000);
+        assert_eq!(parsed.server.task_retention_days, 7);
+    }
+
+    #[test]
+    fn parses_server_limits() {
+        let parsed: A2aConfig = toml::from_str(
+            r#"
+[server]
+max_concurrent_tasks = 4
+max_task_secs = 120
+max_request_bytes = 65536
+task_retention_days = 3
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.server.max_concurrent_tasks, 4);
+        assert_eq!(parsed.server.max_task_secs, 120);
+        assert_eq!(parsed.server.max_request_bytes, 65536);
+        assert_eq!(parsed.server.task_retention_days, 3);
     }
 
     #[test]

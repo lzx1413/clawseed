@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -34,7 +35,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -516,6 +517,7 @@ struct TaskRecord {
 struct TaskRecordInner {
     task: Task,
     terminal: bool,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl TaskRecord {
@@ -526,6 +528,7 @@ impl TaskRecord {
         metadata: Option<Value>,
         store: Option<Arc<ServerTaskStore>>,
         request_id: Option<String>,
+        permit: Option<OwnedSemaphorePermit>,
     ) -> Self {
         let (events, _) = broadcast::channel(64);
         let (terminal_tx, _) = watch::channel(false);
@@ -549,6 +552,7 @@ impl TaskRecord {
             inner: Mutex::new(TaskRecordInner {
                 task,
                 terminal: false,
+                permit,
             }),
             cancel: CancellationToken::new(),
             events,
@@ -573,7 +577,11 @@ impl TaskRecord {
             context_id,
             request_id,
             store,
-            inner: Mutex::new(TaskRecordInner { task, terminal }),
+            inner: Mutex::new(TaskRecordInner {
+                task,
+                terminal,
+                permit: None,
+            }),
             cancel: CancellationToken::new(),
             events,
             terminal_tx,
@@ -706,6 +714,7 @@ impl TaskRecord {
                 }
                 if terminal {
                     inner.terminal = true;
+                    inner.permit.take();
                 }
                 let persisted = inner.task.clone();
                 let event = StreamResponse {
@@ -768,6 +777,13 @@ struct A2aServerState {
     request_ids: RwLock<HashMap<String, String>>,
     store: Option<Arc<ServerTaskStore>>,
     token: Option<String>,
+    max_concurrent_tasks: usize,
+    max_task_secs: u64,
+    max_request_bytes: usize,
+    task_slots: Arc<Semaphore>,
+    shutdown: CancellationToken,
+    requests_total: AtomicU64,
+    rpc_errors_total: AtomicU64,
 }
 
 /// Build the HTTP router exposing the Agent Card and A2A JSON-RPC endpoint.
@@ -796,6 +812,24 @@ pub fn build_router_with_config_and_store(
     token: Option<String>,
     server: &A2aServerConfig,
     store: Option<Arc<ServerTaskStore>>,
+) -> Router {
+    build_router_with_shutdown(
+        executor,
+        public_url,
+        token,
+        server,
+        store,
+        CancellationToken::new(),
+    )
+}
+
+fn build_router_with_shutdown(
+    executor: Arc<dyn A2aExecutor>,
+    public_url: String,
+    token: Option<String>,
+    server: &A2aServerConfig,
+    store: Option<Arc<ServerTaskStore>>,
+    shutdown: CancellationToken,
 ) -> Router {
     let mut tasks = HashMap::new();
     let mut request_ids = HashMap::new();
@@ -830,6 +864,7 @@ pub fn build_router_with_config_and_store(
             Err(error) => tracing::warn!(%error, "Failed to load persisted A2A server tasks"),
         }
     }
+    let max_concurrent_tasks = server.max_concurrent_tasks.max(1);
     let state = Arc::new(A2aServerState {
         executor,
         card: build_card(public_url, server, token.is_some()),
@@ -837,9 +872,35 @@ pub fn build_router_with_config_and_store(
         request_ids: RwLock::new(request_ids),
         store,
         token,
+        max_concurrent_tasks,
+        max_task_secs: server.max_task_secs.max(1),
+        max_request_bytes: server.max_request_bytes.max(1),
+        task_slots: Arc::new(Semaphore::new(max_concurrent_tasks)),
+        shutdown: shutdown.clone(),
+        requests_total: AtomicU64::new(0),
+        rpc_errors_total: AtomicU64::new(0),
     });
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let shutdown_state = Arc::clone(&state);
+        handle.spawn(async move {
+            shutdown.cancelled().await;
+            let records: Vec<Arc<TaskRecord>> =
+                shutdown_state.tasks.read().values().cloned().collect();
+            for record in records {
+                record.cancel.cancel();
+                if !record.is_terminal() {
+                    record.update_status(
+                        TaskState::Failed,
+                        Some(Message::agent(vec![Part::text("server shutting down")])),
+                    );
+                }
+            }
+        });
+    }
     Router::new()
         .route("/.well-known/agent-card.json", get(handle_card))
+        .route("/health", get(handle_health))
+        .route("/metrics", get(handle_metrics))
         .route("/a2a", post(handle_rpc))
         .with_state(state)
 }
@@ -864,6 +925,15 @@ fn validate_skill_config(skill: &A2aServerSkillConfig) -> anyhow::Result<()> {
 }
 
 fn validate_server_config(server: &A2aServerConfig) -> anyhow::Result<()> {
+    if server.max_concurrent_tasks == 0 {
+        anyhow::bail!("[a2a.server].max_concurrent_tasks must be greater than 0");
+    }
+    if server.max_task_secs == 0 {
+        anyhow::bail!("[a2a.server].max_task_secs must be greater than 0");
+    }
+    if server.max_request_bytes == 0 {
+        anyhow::bail!("[a2a.server].max_request_bytes must be greater than 0");
+    }
     let mut ids = std::collections::HashSet::new();
     for skill in &server.skills {
         validate_skill_config(skill)?;
@@ -998,6 +1068,45 @@ async fn handle_card(State(state): State<Arc<A2aServerState>>) -> Json<AgentCard
     Json(state.card.clone())
 }
 
+async fn handle_health(State(state): State<Arc<A2aServerState>>) -> Json<Value> {
+    let records: Vec<Arc<TaskRecord>> = state.tasks.read().values().cloned().collect();
+    let active = records
+        .iter()
+        .filter(|record| !record.is_terminal())
+        .count();
+    Json(json!({
+        "status": if state.shutdown.is_cancelled() { "shutting_down" } else { "ok" },
+        "active_tasks": active,
+        "tasks_total": records.len(),
+        "max_concurrent_tasks": state.max_concurrent_tasks,
+        "max_task_secs": state.max_task_secs,
+        "max_request_bytes": state.max_request_bytes,
+        "shutting_down": state.shutdown.is_cancelled(),
+    }))
+}
+
+async fn handle_metrics(State(state): State<Arc<A2aServerState>>) -> Response {
+    let records: Vec<Arc<TaskRecord>> = state.tasks.read().values().cloned().collect();
+    let total = records.len();
+    let active = records
+        .iter()
+        .filter(|record| !record.is_terminal())
+        .count();
+    let terminal = total.saturating_sub(active);
+    let body = format!(
+        "# HELP clawseed_a2a_server_requests_total Total JSON-RPC HTTP requests.\n         # TYPE clawseed_a2a_server_requests_total counter\n         clawseed_a2a_server_requests_total {}\n         # HELP clawseed_a2a_server_rpc_errors_total JSON-RPC errors returned.\n         # TYPE clawseed_a2a_server_rpc_errors_total counter\n         clawseed_a2a_server_rpc_errors_total {}\n         # HELP clawseed_a2a_server_tasks_total Total known tasks.\n         # TYPE clawseed_a2a_server_tasks_total gauge\n         clawseed_a2a_server_tasks_total {total}\n         # HELP clawseed_a2a_server_active_tasks Non-terminal tasks.\n         # TYPE clawseed_a2a_server_active_tasks gauge\n         clawseed_a2a_server_active_tasks {active}\n         # HELP clawseed_a2a_server_terminal_tasks Terminal tasks.\n         # TYPE clawseed_a2a_server_terminal_tasks gauge\n         clawseed_a2a_server_terminal_tasks {terminal}\n         # HELP clawseed_a2a_server_max_concurrent_tasks Configured task concurrency limit.\n         # TYPE clawseed_a2a_server_max_concurrent_tasks gauge\n         clawseed_a2a_server_max_concurrent_tasks {}\n         # HELP clawseed_a2a_server_shutting_down Whether graceful shutdown started.\n         # TYPE clawseed_a2a_server_shutting_down gauge\n         clawseed_a2a_server_shutting_down {}\n",
+        state.requests_total.load(Ordering::Relaxed),
+        state.rpc_errors_total.load(Ordering::Relaxed),
+        state.max_concurrent_tasks,
+        if state.shutdown.is_cancelled() { 1 } else { 0 },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/plain; version=0.0.4")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
     jsonrpc: Option<String>,
@@ -1065,6 +1174,7 @@ async fn handle_rpc(
     headers: HeaderMap,
     body: String,
 ) -> Response {
+    state.requests_total.fetch_add(1, Ordering::Relaxed);
     if !authorized(&state, &headers) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -1072,15 +1182,31 @@ async fn handle_rpc(
         )
             .into_response();
     }
+    if body.len() > state.max_request_bytes {
+        state.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": "request body exceeds limit",
+                "limit": state.max_request_bytes,
+            })),
+        )
+            .into_response();
+    }
     let request: RpcRequest = match serde_json::from_str(&body) {
         Ok(request) => request,
-        Err(_) => return rpc_error(Value::Null, -32700, "Invalid JSON payload"),
+        Err(_) => {
+            state.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+            return rpc_error(Value::Null, -32700, "Invalid JSON payload");
+        }
     };
     let id = request.id.unwrap_or(Value::Null);
     if request.jsonrpc.as_deref() != Some("2.0") {
+        state.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
         return rpc_error(id, -32600, "Invalid Request");
     }
     let Some(method) = request.method else {
+        state.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
         return rpc_error(id, -32600, "Invalid Request");
     };
     let params = request.params.unwrap_or(Value::Null);
@@ -1091,7 +1217,10 @@ async fn handle_rpc(
         )
             .into_response(),
         Ok(RpcReply::Stream(initial, receiver)) => sse_response(id, *initial, receiver),
-        Err(error) => rpc_error(id, error.code, &error.message),
+        Err(error) => {
+            state.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+            rpc_error(id, error.code, &error.message)
+        }
     }
 }
 
@@ -1186,7 +1315,19 @@ fn request_id_from(request: &SendMessageRequest) -> Option<String> {
         .map(str::to_string)
 }
 
-fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> Arc<TaskRecord> {
+fn create_task(
+    state: &A2aServerState,
+    request: &SendMessageRequest,
+) -> Result<Arc<TaskRecord>, RpcError> {
+    let permit = state.task_slots.clone().try_acquire_owned().map_err(|_| {
+        RpcError::new(
+            -32000,
+            format!(
+                "server busy: max concurrent tasks ({}) reached",
+                state.max_concurrent_tasks
+            ),
+        )
+    })?;
     let task_id = Uuid::new_v4().to_string();
     let message = request.message.clone();
     let context_id = message
@@ -1201,6 +1342,7 @@ fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> Arc<Task
         request.metadata.clone(),
         state.store.clone(),
         request_id.clone(),
+        Some(permit),
     ));
     state
         .tasks
@@ -1209,7 +1351,7 @@ fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> Arc<Task
     if let Some(request_id) = request_id {
         state.request_ids.write().insert(request_id, task_id);
     }
-    record
+    Ok(record)
 }
 
 fn prepare_task(
@@ -1264,7 +1406,7 @@ fn prepare_task(
             return Ok((record, None));
         }
     }
-    let record = create_task(state, request);
+    let record = create_task(state, request)?;
     Ok((record, Some(incoming)))
 }
 
@@ -1311,16 +1453,28 @@ fn spawn_task(state: Arc<A2aServerState>, record: Arc<TaskRecord>, message: Mess
                 record_progress.emit_progress("text", &message, None);
             }
         });
-        let result = state
-            .executor
-            .execute_streaming(
-                &record.task_id,
-                &record.context_id,
-                &message,
-                record.cancel.clone(),
-                progress_tx,
-            )
-            .await;
+        let shutdown = state.shutdown.clone();
+        let timeout = Duration::from_secs(state.max_task_secs.max(1));
+        let mut exec_fut = Box::pin(state.executor.execute_streaming(
+            &record.task_id,
+            &record.context_id,
+            &message,
+            record.cancel.clone(),
+            progress_tx,
+        ));
+        let result = tokio::select! {
+            result = &mut exec_fut => result,
+            _ = tokio::time::sleep(timeout) => {
+                record.cancel.cancel();
+                drop(exec_fut);
+                Err(format!("task timed out after {}s", timeout.as_secs()))
+            }
+            _ = shutdown.cancelled() => {
+                record.cancel.cancel();
+                drop(exec_fut);
+                Err("server shutting down".into())
+            }
+        };
         let _ = progress_handle.await;
         if record.is_terminal() {
             return;
@@ -1493,10 +1647,32 @@ async fn handle_list_tasks(
     };
     tasks.sort_by(|a, b| a.id.cmp(&b.id));
     let total_size = tasks.len();
-    tasks.truncate(page_size);
+    let offset = match request
+        .page_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        None => 0usize,
+        Some(token) => token
+            .parse::<usize>()
+            .map_err(|_| RpcError::invalid_params("Invalid ListTasks page_token"))?,
+    };
+    if offset > total_size {
+        return Err(RpcError::invalid_params(
+            "Invalid ListTasks page_token (offset out of range)",
+        ));
+    }
+    let end = offset.saturating_add(page_size).min(total_size);
+    let page: Vec<Task> = tasks[offset..end].to_vec();
+    let next_page_token = if end < total_size {
+        end.to_string()
+    } else {
+        String::new()
+    };
     let response = ListTasksResponse {
-        tasks,
-        next_page_token: String::new(),
+        tasks: page,
+        next_page_token,
         page_size: page_size as i32,
         total_size: total_size as i32,
     };
@@ -1678,28 +1854,66 @@ pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Re
     );
     let server_store = ServerTaskStore::open_in_workspace(&config.workspace_dir)
         .context("failed to open A2A server task store")?;
-    if let Ok(pruned) =
-        server_store.prune_terminal_before(now_ms().saturating_sub(7 * 24 * 60 * 60 * 1000))
+    let retention_ms = server_config
+        .task_retention_days
+        .max(1)
+        .saturating_mul(24 * 60 * 60 * 1000);
+    if let Ok(pruned) = server_store.prune_terminal_before(now_ms().saturating_sub(retention_ms))
         && pruned > 0
     {
         tracing::info!(pruned, "Pruned stale A2A server tasks");
     }
     let server_store = Arc::new(server_store);
     let executor = Arc::new(LocalA2aExecutor::new(config));
-    let router = build_router_with_config_and_store(
+    let shutdown = CancellationToken::new();
+    let router = build_router_with_shutdown(
         executor,
         public_url.clone(),
         token,
         &server_config,
         Some(server_store),
+        shutdown.clone(),
     );
     tracing::info!(
         address = %listener.local_addr()?,
         interface = %public_url,
+        max_concurrent_tasks = server_config.max_concurrent_tasks,
+        max_task_secs = server_config.max_task_secs,
         "ClawSeed A2A server listening"
     );
-    axum::serve(listener, router).await?;
+    let signal_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        tracing::info!("ClawSeed A2A server shutdown signal received");
+        signal_shutdown.cancel();
+    });
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await?;
+    tracing::info!("ClawSeed A2A server stopped");
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                    return;
+                }
+            };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]
@@ -1725,6 +1939,24 @@ mod tests {
                 artifacts: Vec::new(),
                 interrupted: None,
             })
+        }
+    }
+
+    fn test_server_state(executor: Arc<dyn A2aExecutor>, card: AgentCard) -> A2aServerState {
+        A2aServerState {
+            executor,
+            card,
+            tasks: RwLock::new(HashMap::new()),
+            request_ids: RwLock::new(HashMap::new()),
+            store: None,
+            token: None,
+            max_concurrent_tasks: 2,
+            max_task_secs: 900,
+            max_request_bytes: 2_000_000,
+            task_slots: Arc::new(Semaphore::new(2)),
+            shutdown: CancellationToken::new(),
+            requests_total: AtomicU64::new(0),
+            rpc_errors_total: AtomicU64::new(0),
         }
     }
 
@@ -1841,6 +2073,7 @@ mod tests {
                 output_modes: Vec::new(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         validate_server_config(&config).unwrap();
         let card = build_card("http://127.0.0.1:18080/a2a".into(), &config, true);
@@ -1885,14 +2118,7 @@ mod tests {
             &A2aServerConfig::default(),
             false,
         );
-        let state = A2aServerState {
-            executor: Arc::new(EchoExecutor),
-            card,
-            tasks: RwLock::new(HashMap::new()),
-            request_ids: RwLock::new(HashMap::new()),
-            store: None,
-            token: None,
-        };
+        let state = test_server_state(Arc::new(EchoExecutor), card);
         let mut valid = SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "hi", "req");
         validate_requested_skill(&state, &mut valid).unwrap();
         let mut invalid = SendMessageRequest::for_skill("missing", "hi", "req");
@@ -2016,20 +2242,16 @@ denied_tools = ["web_search"]
 
     #[test]
     fn continuation_inherits_original_skill_metadata() {
-        let state = A2aServerState {
-            executor: Arc::new(EchoExecutor),
-            card: build_card(
+        let state = test_server_state(
+            Arc::new(EchoExecutor),
+            build_card(
                 "http://127.0.0.1:18080/a2a".into(),
                 &A2aServerConfig::default(),
                 false,
             ),
-            tasks: RwLock::new(HashMap::new()),
-            request_ids: RwLock::new(HashMap::new()),
-            store: None,
-            token: None,
-        };
+        );
         let first = SendMessageRequest::for_skill("coder", "first", "req-skill-1");
-        let record = create_task(&state, &first);
+        let record = create_task(&state, &first).unwrap();
         record.update_status(TaskState::InputRequired, None);
         let mut continuation = SendMessageRequest::for_skill("assistant", "answer", "req-skill-2")
             .for_task(&record.task_id, record.snapshot().context_id.as_deref());
@@ -2383,5 +2605,285 @@ denied_tools = ["web_search"]
                 .unwrap_or_default()
                 .contains("server restarted")
         );
+    }
+
+    #[tokio::test]
+    async fn server_enforces_request_size_pagination_health_and_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ServerTaskStore::open_in_workspace(dir.path()).unwrap());
+        let server_config = A2aServerConfig {
+            max_request_bytes: 1024,
+            ..Default::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router_with_config_and_store(
+            Arc::new(EchoExecutor),
+            format!("http://{addr}/a2a"),
+            None,
+            &server_config,
+            Some(store),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::new();
+        let rpc = format!("http://{addr}/a2a");
+
+        let large = json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "ListTasks",
+            "params": {"padding": "x".repeat(1500)}
+        })
+        .to_string();
+        let response = http.post(&rpc).body(large).send().await.unwrap();
+        assert_eq!(response.status(), 413);
+
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+        for index in 0..3 {
+            client
+                .send_message(
+                    &agent,
+                    SendMessageRequest::for_skill(
+                        CLAWSEED_A2A_SKILL_ID,
+                        &format!("item-{index}"),
+                        &format!("req-page-{index}"),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+        let first = client
+            .list_tasks(
+                &agent,
+                ListTasksRequest {
+                    page_size: Some(2),
+                    ..ListTasksRequest::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.tasks.len(), 2);
+        assert_eq!(first.total_size, 3);
+        assert_eq!(first.next_page_token, "2");
+        let second = client
+            .list_tasks(
+                &agent,
+                ListTasksRequest {
+                    page_size: Some(2),
+                    page_token: Some(first.next_page_token),
+                    ..ListTasksRequest::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.tasks.len(), 1);
+        assert_eq!(second.total_size, 3);
+        assert!(second.next_page_token.is_empty());
+        let bad = client
+            .list_tasks(
+                &agent,
+                ListTasksRequest {
+                    page_token: Some("not-a-token".into()),
+                    ..ListTasksRequest::default()
+                },
+            )
+            .await;
+        assert!(bad.is_err());
+
+        let health: Value = http
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["max_concurrent_tasks"], 2);
+        assert_eq!(health["max_request_bytes"], 1024);
+        assert_eq!(health["tasks_total"], 3);
+        assert_eq!(health["active_tasks"], 0);
+        let metrics = http
+            .get(format!("http://{addr}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(metrics.contains("clawseed_a2a_server_requests_total"));
+        assert!(metrics.contains("clawseed_a2a_server_tasks_total 3"));
+        assert!(metrics.contains("clawseed_a2a_server_max_concurrent_tasks 2"));
+    }
+
+    #[tokio::test]
+    async fn server_enforces_concurrency_and_task_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ServerTaskStore::open_in_workspace(dir.path()).unwrap());
+        let server_config = A2aServerConfig {
+            max_concurrent_tasks: 1,
+            max_task_secs: 5,
+            ..Default::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router_with_config_and_store(
+            Arc::new(SlowExecutor),
+            format!("http://{addr}/a2a"),
+            None,
+            &server_config,
+            Some(store),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+        let first = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "slow-1", "req-conc-1")
+                    .with_configuration(SendMessageConfiguration {
+                        return_immediately: true,
+                        ..SendMessageConfiguration::default()
+                    }),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        let busy = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "slow-2", "req-conc-2"),
+            )
+            .await;
+        let busy_error = busy.unwrap_err().to_string();
+        assert!(
+            busy_error.contains("server busy"),
+            "unexpected error: {busy_error}"
+        );
+        let canceled = client.cancel_task(&agent, &first.id).await.unwrap();
+        assert_eq!(canceled.status.state, TaskState::Canceled);
+        let next = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "slow-3", "req-conc-3")
+                    .with_configuration(SendMessageConfiguration {
+                        return_immediately: true,
+                        ..SendMessageConfiguration::default()
+                    }),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        client.cancel_task(&agent, &next.id).await.unwrap();
+
+        // Timeout is 1s on a separate server.
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Arc::new(ServerTaskStore::open_in_workspace(dir2.path()).unwrap());
+        let timeout_config = A2aServerConfig {
+            max_concurrent_tasks: 1,
+            max_task_secs: 1,
+            ..Default::default()
+        };
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let app2 = build_router_with_config_and_store(
+            Arc::new(SlowExecutor),
+            format!("http://{addr2}/a2a"),
+            None,
+            &timeout_config,
+            Some(store2),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener2, app2).await.unwrap();
+        });
+        let client2 = client_for(addr2);
+        let agent2 = client2.agent_config("local").unwrap().clone();
+        let timed_out = client2
+            .send_message(
+                &agent2,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "slow timeout", "req-timeout"),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(timed_out.status.state, TaskState::Failed);
+        let message = timed_out
+            .status
+            .message
+            .as_ref()
+            .map(message_text)
+            .unwrap_or_default();
+        assert!(
+            message.contains("timed out"),
+            "unexpected message: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_fails_active_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ServerTaskStore::open_in_workspace(dir.path()).unwrap());
+        let shutdown = CancellationToken::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router_with_shutdown(
+            Arc::new(SlowExecutor),
+            format!("http://{addr}/a2a"),
+            None,
+            &A2aServerConfig {
+                max_task_secs: 30,
+                ..Default::default()
+            },
+            Some(store),
+            shutdown.clone(),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+        let task = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(
+                    CLAWSEED_A2A_SKILL_ID,
+                    "slow shutdown",
+                    "req-shutdown",
+                )
+                .with_configuration(SendMessageConfiguration {
+                    return_immediately: true,
+                    ..SendMessageConfiguration::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert!(!task.status.state.is_terminal());
+        shutdown.cancel();
+        for _ in 0..50 {
+            let fetched = client.get_task(&agent, &task.id, None).await.unwrap();
+            if fetched.status.state.is_terminal() {
+                assert_eq!(fetched.status.state, TaskState::Failed);
+                let message = fetched
+                    .status
+                    .message
+                    .as_ref()
+                    .map(message_text)
+                    .unwrap_or_default();
+                assert!(message.contains("server shutting down"));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("task did not become terminal after shutdown");
     }
 }

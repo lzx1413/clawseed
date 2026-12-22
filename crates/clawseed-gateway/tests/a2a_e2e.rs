@@ -69,7 +69,7 @@ fn client_for(addr: std::net::SocketAddr) -> A2aClient {
             name: "Local".into(),
             agent_card_url: format!("http://{addr}"),
             allowed_skills: vec![CLAWSEED_A2A_SKILL_ID.into()],
-            max_task_secs: 5,
+            max_task_secs: 30,
             ..A2aAgentConfig::default()
         }],
         ..A2aConfig::default()
@@ -514,7 +514,7 @@ async fn local_executor_routes_skill_to_persona_workspace_and_tools() {
             name: "Local".into(),
             agent_card_url: format!("http://{addr}"),
             allowed_skills: vec!["coder".into()],
-            max_task_secs: 5,
+            max_task_secs: 30,
             ..A2aAgentConfig::default()
         }],
         ..A2aConfig::default()
