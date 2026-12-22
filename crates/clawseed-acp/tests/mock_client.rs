@@ -11,6 +11,18 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 use tokio::net::TcpListener;
 
+fn canonical_display(path: &std::path::Path) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.into_owned()
+    }
+}
+
 struct FakeClient {
     writer: DuplexStream,
     lines: tokio::io::Lines<BufReader<DuplexStream>>,
@@ -1751,7 +1763,7 @@ async fn tool_events_include_locations_diff_content_and_in_progress() {
     let call_update = &call["params"]["update"];
     assert_eq!(
         call_update["locations"][0]["path"],
-        cwd.join("note.txt").to_string_lossy().as_ref()
+        canonical_display(&cwd.join("note.txt"))
     );
     assert_eq!(call_update["content"][0]["type"], "diff");
     assert_eq!(call_update["content"][0]["path"], "note.txt");
@@ -1859,7 +1871,7 @@ async fn session_list_load_replays_history_and_delete_removes_it() {
         .iter()
         .find(|row| row["sessionId"] == sid)
         .expect("session missing from list");
-    assert_eq!(row["cwd"], cwd.to_string_lossy().as_ref());
+    assert_eq!(row["cwd"], canonical_display(&cwd));
     assert!(
         row["title"]
             .as_str()
