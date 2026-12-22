@@ -146,6 +146,14 @@ jobs:
         run: cargo test --locked -p clawseed-tools --lib platform::windows
       - name: Build ACP binary
         run: cargo build --release --locked --no-default-features --features acp,rag-pdf
+      - name: Package Windows ACP artifact
+        shell: pwsh
+        run: ./tools/build-windows.ps1 -SkipTests -Package
+      - name: Upload Windows ACP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clawseed-windows-x64-acp
+          path: dist/clawseed-windows-x64-acp-*.zip
 
   # ── Required gate ────────────────────────────────────────────────
   gate:

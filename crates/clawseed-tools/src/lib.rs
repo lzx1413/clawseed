@@ -52,3 +52,5 @@ pub mod util_helpers;
 pub mod web_fetch;
 pub mod web_search_provider_routing;
 pub mod web_search_tool;
+#[cfg(windows)]
+pub mod windows_job;

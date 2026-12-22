@@ -1,0 +1,40 @@
+# ClawSeed Windows sample configuration.
+# SAFE TO SHARE: this example contains no API key.
+# Copy to %USERPROFILE%\.clawseed\clawseed.toml and configure credentials
+# through DEEPSEEK_API_KEY / CLAWSEED_API_KEY or dsh-Go model channels.
+# workspace_dir is omitted; it defaults to %USERPROFILE%\.clawseed\workspace.
+
+[providers]
+fallback = "custom:https://api.deepseek.com"
+
+[providers.models."custom:https://api.deepseek.com"]
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+# Prefer environment variables for the key:
+#   DEEPSEEK_API_KEY=...  or  CLAWSEED_API_KEY=...
+# Or set api_key here only if the file is stored with restricted permissions:
+# api_key = ""
+
+[autonomy]
+level = "supervised"
+auto_approve = [
+  "file_read",
+  "memory_recall",
+  "glob_search",
+  "content_search",
+  "calculator",
+]
+
+[memory]
+backend = "sqlite"
+auto_save = true
+auto_recall_limit = 3
+
+[acp]
+enabled = true
+max_concurrent_sessions = 2
+permission_timeout_secs = 120
+# Opt-in bridges: keep false unless your ACP client supports them.
+allow_client_fs = false
+allow_client_terminal = false
+allow_client_mcp = false

@@ -9,6 +9,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::command::{CommandOutput, CommandTermination};
+use crate::windows_job::JobObject;
 use clawseed_api::tool_context::ToolProgressReporter;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -377,6 +378,14 @@ async fn execute_command(
         .kill_on_drop(true);
 
     let mut child = cmd.spawn()?;
+    // Best-effort Job Object so the whole child tree is terminated when this
+    // command finishes, times out, is cancelled, or the ACP process exits.
+    let job = JobObject::new_kill_on_close().ok();
+    if let Some(job) = &job {
+        if let Some(handle) = child.raw_handle() {
+            let _ = job.assign_process(handle);
+        }
+    }
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
     let progress = progress.map(crate::platform::ShellProgress::new);
@@ -420,12 +429,20 @@ async fn execute_command(
             (CommandTermination::Exited, status.code())
         }
         WaitOutcome::TimedOut => {
-            terminate_tree(&mut child).await;
+            if let Some(job) = &job {
+                let _ = job.terminate(1);
+            } else {
+                terminate_tree(&mut child).await;
+            }
             let status = child.wait().await?;
             (CommandTermination::TimedOut, status.code())
         }
         WaitOutcome::Cancelled => {
-            terminate_tree(&mut child).await;
+            if let Some(job) = &job {
+                let _ = job.terminate(1);
+            } else {
+                terminate_tree(&mut child).await;
+            }
             let status = child.wait().await?;
             (CommandTermination::Cancelled, status.code())
         }
@@ -443,7 +460,11 @@ async fn execute_command(
     let (stdout, stderr) = match drained {
         Ok((stdout, stderr)) => (stdout??, stderr??),
         Err(_) => {
-            terminate_tree(&mut child).await;
+            if let Some(job) = &job {
+                let _ = job.terminate(1);
+            } else {
+                terminate_tree(&mut child).await;
+            }
             stdout_task.abort();
             stderr_task.abort();
             return Ok(CommandOutput {
