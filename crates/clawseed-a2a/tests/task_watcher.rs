@@ -353,6 +353,18 @@ async fn a2a_call_require_approval_pauses_before_remote_send() {
     assert!(tasks[0].remote_task_id.is_none());
     let metadata = tasks[0].metadata.as_ref().unwrap();
     assert_eq!(metadata["message"], "needs local approval");
+    let approval = tasks[0].approval.as_ref().expect("approval record");
+    assert!(!approval.nonce.is_empty());
+    assert!(approval.action_summary.contains("remote-1"));
+    assert!(approval.action_summary.contains("needs local approval"));
+    assert!(approval.expires_at_ms > 0);
+    assert!(approval.decided_at_ms.is_none());
+    assert!(approval.decision.is_none());
     let events = store.list_events(&tasks[0].task_id, None).unwrap();
-    assert!(events.iter().any(|event| event.kind == "approval_required"));
+    let approval_event = events
+        .iter()
+        .find(|event| event.kind == "approval_required")
+        .expect("approval_required event");
+    let data = approval_event.data.as_ref().unwrap();
+    assert_eq!(data["approval"]["nonce"], approval.nonce);
 }

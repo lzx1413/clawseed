@@ -184,9 +184,9 @@
 时拒绝启动。Gateway REST 还提供 `/api/a2a/agents`（GET/POST）、
 `/api/a2a/agents/{id}`（PATCH/DELETE）和 `/api/a2a/agents/{id}/refresh`，
 用于运行时配置远端 Agent 和管理缓存的 Agent Card。持久化的委派任务通过
-`/api/a2a/tasks`、`/api/a2a/tasks/{id}`、`/api/a2a/tasks/{id}/cancel`、
-`/api/a2a/tasks/{id}/input`、`/api/a2a/tasks/{id}/approve` 和
-`/api/a2a/tasks/{id}/reject` 暴露。配置与限制见
+`/api/a2a/tasks`（GET 列表 / POST 清理）、`/api/a2a/tasks/{id}`（GET/DELETE）、
+`/api/a2a/tasks/{id}/cancel`、`/api/a2a/tasks/{id}/input`、
+`/api/a2a/tasks/{id}/approve` 和 `/api/a2a/tasks/{id}/reject` 暴露。配置与限制见
 [A2A 客户端与服务端](a2a.md)。
 
 ### remote_tool.rs — 远程工具桥接

@@ -648,7 +648,13 @@ pub struct TaskListQuery {
     #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
     pub active: Option<bool>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -666,9 +672,23 @@ pub struct TaskInputRequest {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct TaskApproveRequest {
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct TaskRejectRequest {
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskPruneRequest {
+    #[serde(default)]
+    pub older_than_days: Option<u64>,
 }
 
 fn task_error_response(error: A2aError) -> Response {
@@ -702,13 +722,20 @@ pub async fn handle_api_a2a_tasks_list(
         Err(error) => return task_error_response(error),
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    match runtime.list_tasks(limit) {
-        Ok(mut tasks) => {
-            if query.active.unwrap_or(false) {
-                tasks.retain(|task| !task.state.is_terminal());
-            }
-            json_ok(json!({"tasks": tasks}))
-        }
+    let offset = query.offset.unwrap_or(0);
+    match runtime.list_tasks_page(
+        limit,
+        offset,
+        query.state.as_deref(),
+        query.agent.as_deref(),
+        query.active.unwrap_or(false),
+    ) {
+        Ok((tasks, total)) => json_ok(json!({
+            "tasks": tasks,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        })),
         Err(error) => task_error_response(error),
     }
 }
@@ -791,6 +818,7 @@ pub async fn handle_api_a2a_task_approve(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(task_id): Path<String>,
+    Json(request): Json<TaskApproveRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = require_auth(&state, &headers) {
         return e.into_response();
@@ -799,7 +827,10 @@ pub async fn handle_api_a2a_task_approve(
         Ok(runtime) => runtime,
         Err(error) => return task_error_response(error),
     };
-    match runtime.approve_task(&task_id).await {
+    match runtime
+        .approve_task(&task_id, request.nonce.as_deref())
+        .await
+    {
         Ok(task) => json_ok(json!({"status": "ok", "task": task})),
         Err(error) => task_error_response(error),
     }
@@ -819,8 +850,56 @@ pub async fn handle_api_a2a_task_reject(
         Ok(runtime) => runtime,
         Err(error) => return task_error_response(error),
     };
-    match runtime.reject_task(&task_id, request.reason.as_deref()) {
+    match runtime.reject_task(
+        &task_id,
+        request.reason.as_deref(),
+        request.nonce.as_deref(),
+    ) {
         Ok(task) => json_ok(json!({"status": "ok", "task": task})),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// DELETE /api/a2a/tasks/{id} — delete one terminal task and its events.
+pub async fn handle_api_a2a_task_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    match runtime.delete_task(&task_id) {
+        Ok(true) => json_ok(json!({"status": "ok", "deleted": task_id})),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("unknown A2A task '{task_id}'")})),
+        )
+            .into_response(),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// POST /api/a2a/tasks/prune — prune terminal tasks older than N days.
+pub async fn handle_api_a2a_tasks_prune(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<TaskPruneRequest>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    let days = request.older_than_days.unwrap_or(7);
+    match runtime.prune_tasks(days) {
+        Ok(deleted) => json_ok(json!({"status": "ok", "deleted": deleted})),
         Err(error) => task_error_response(error),
     }
 }

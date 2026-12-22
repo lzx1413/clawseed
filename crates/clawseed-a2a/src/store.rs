@@ -12,6 +12,9 @@ use crate::error::A2aError;
 use crate::task::{DelegatedTask, LocalTaskState, message_parts_text, task_result_text};
 use crate::types::{StreamResponse, TaskState};
 
+/// Maximum retained events per local task; older events are pruned.
+pub const MAX_EVENTS_PER_TASK: usize = 500;
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -201,15 +204,62 @@ impl TaskStore {
     }
 
     pub fn list_tasks(&self, limit: usize) -> Result<Vec<DelegatedTask>, A2aError> {
+        let (tasks, _) = self.list_tasks_page(limit, 0, None, None, false)?;
+        Ok(tasks)
+    }
+
+    /// Paginated/filtered task listing. Returns `(tasks, total_matching)`.
+    pub fn list_tasks_page(
+        &self,
+        limit: usize,
+        offset: usize,
+        state: Option<&str>,
+        agent_id: Option<&str>,
+        active_only: bool,
+    ) -> Result<(Vec<DelegatedTask>, usize), A2aError> {
+        let mut conditions: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(state) = state.map(str::trim).filter(|value| !value.is_empty()) {
+            conditions.push(format!("state = ?{}", values.len() + 1));
+            values.push(rusqlite::types::Value::Text(state.to_string()));
+        }
+        if let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) {
+            conditions.push(format!("agent_id = ?{}", values.len() + 1));
+            values.push(rusqlite::types::Value::Text(agent_id.to_string()));
+        }
+        if active_only {
+            conditions.push(
+                "state NOT IN ('completed','failed','canceled','rejected','expired')".to_string(),
+            );
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
         let conn = self.conn.lock();
-        let mut stmt = conn
-            .prepare(
-                "SELECT task_json FROM a2a_local_tasks \
-                 ORDER BY updated_at_ms DESC LIMIT ?1",
+        let total: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM a2a_local_tasks{where_clause}"),
+                rusqlite::params_from_iter(values.iter()),
+                |row| row.get(0),
             )
             .map_err(store_err)?;
+        let limit = limit.clamp(1, 200) as i64;
+        let offset = offset as i64;
+        let mut page_values = values;
+        let limit_idx = page_values.len() + 1;
+        let offset_idx = page_values.len() + 2;
+        page_values.push(rusqlite::types::Value::Integer(limit));
+        page_values.push(rusqlite::types::Value::Integer(offset));
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT task_json FROM a2a_local_tasks{where_clause} \
+                 ORDER BY updated_at_ms DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+            ))
+            .map_err(store_err)?;
         let rows = stmt
-            .query_map(params![limit.clamp(1, 500) as i64], |row| {
+            .query_map(rusqlite::params_from_iter(page_values.iter()), |row| {
                 row.get::<_, String>(0)
             })
             .map_err(store_err)?;
@@ -221,7 +271,25 @@ impl TaskStore {
                     .map_err(|error| A2aError::Store(format!("invalid task JSON: {error}")))?,
             );
         }
-        Ok(tasks)
+        Ok((tasks, total.max(0) as usize))
+    }
+
+    /// Delete one task and its events. The caller decides whether the state
+    /// allows deletion.
+    pub fn delete_task(&self, task_id: &str) -> Result<bool, A2aError> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM a2a_local_task_events WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map_err(store_err)?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM a2a_local_tasks WHERE task_id = ?1",
+                params![task_id],
+            )
+            .map_err(store_err)?;
+        Ok(deleted > 0)
     }
 
     /// All non-terminal delegated tasks (for watchers and concurrency checks).
@@ -280,6 +348,19 @@ impl TaskStore {
         )
         .map_err(store_err)?;
         let seq = conn.last_insert_rowid();
+        let _ = conn.execute(
+            r#"
+            DELETE FROM a2a_local_task_events
+            WHERE task_id = ?1
+              AND seq NOT IN (
+                  SELECT seq FROM a2a_local_task_events
+                  WHERE task_id = ?1
+                  ORDER BY seq DESC
+                  LIMIT ?2
+              )
+            "#,
+            params![task_id, MAX_EVENTS_PER_TASK as i64],
+        );
         Ok(TaskEvent {
             seq,
             task_id: task_id.to_string(),
@@ -672,5 +753,84 @@ mod tests {
         assert_eq!(store.prune_terminal_before(100).unwrap(), 1);
         assert!(store.get_task(&local.task_id).unwrap().is_none());
         assert!(store.list_events(&local.task_id, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn paginates_filters_and_deletes_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open_in_workspace(dir.path()).unwrap();
+        let mut first = DelegatedTask::new("agent-a", "assistant");
+        first.state = LocalTaskState::Running;
+        first.updated_at_ms = 3;
+        store.save_task(&first).unwrap();
+        store
+            .append_event(&first.task_id, "created", Some(first.state), None, None)
+            .unwrap();
+        let mut second = DelegatedTask::new("agent-b", "assistant");
+        second.state = LocalTaskState::Completed;
+        second.updated_at_ms = 2;
+        store.save_task(&second).unwrap();
+        let mut third = DelegatedTask::new("agent-a", "assistant");
+        third.state = LocalTaskState::Failed;
+        third.updated_at_ms = 1;
+        store.save_task(&third).unwrap();
+
+        let (page, total) = store.list_tasks_page(1, 0, None, None, false).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].task_id, first.task_id);
+
+        let (by_state, total) = store
+            .list_tasks_page(10, 0, Some("completed"), None, false)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(by_state[0].task_id, second.task_id);
+
+        let (by_agent, total) = store
+            .list_tasks_page(10, 0, None, Some("agent-a"), false)
+            .unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(by_agent.len(), 2);
+
+        let (active, total) = store.list_tasks_page(10, 0, None, None, true).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(active[0].task_id, first.task_id);
+
+        assert!(store.delete_task(&first.task_id).unwrap());
+        assert!(store.get_task(&first.task_id).unwrap().is_none());
+        assert!(store.list_events(&first.task_id, None).unwrap().is_empty());
+        assert!(!store.delete_task(&first.task_id).unwrap());
+    }
+
+    #[test]
+    fn caps_retained_events_per_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open_in_workspace(dir.path()).unwrap();
+        let task = task();
+        store.save_task(&task).unwrap();
+        for index in 0..(MAX_EVENTS_PER_TASK + 5) {
+            store
+                .append_event(
+                    &task.task_id,
+                    "progress",
+                    Some(LocalTaskState::Running),
+                    Some(&format!("event-{index}")),
+                    None,
+                )
+                .unwrap();
+        }
+        let events = store.list_events(&task.task_id, None).unwrap();
+        assert_eq!(events.len(), MAX_EVENTS_PER_TASK);
+        assert!(
+            events
+                .last()
+                .and_then(|event| event.message.as_deref())
+                .is_some_and(|message| message.ends_with("event-504"))
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.message.as_deref() != Some("event-0"))
+        );
     }
 }

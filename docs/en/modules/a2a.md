@@ -152,12 +152,14 @@ can manage remote agents at runtime through the gateway REST API:
 | PATCH | `/api/a2a/agents/{id}` | Update name, trust level, allowed skills, auth profile, or max task seconds |
 | POST | `/api/a2a/agents/{id}/refresh` | Refresh the cached Agent Card; failures keep the previous card and record `last_error` |
 | DELETE | `/api/a2a/agents/{id}` | Remove the agent and its cached Agent Card |
-| GET | `/api/a2a/tasks` | List persisted local delegated tasks (`limit`, `active`) |
+| GET | `/api/a2a/tasks` | List persisted local delegated tasks; supports `limit`, `offset`, `active`, `state`, and `agent` filters and returns `tasks`, `total`, `limit`, `offset` |
 | GET | `/api/a2a/tasks/{id}` | Return one task record and its event log (`after_seq` supported) |
 | POST | `/api/a2a/tasks/{id}/cancel` | Cancel a local/remote task |
 | POST | `/api/a2a/tasks/{id}/input` | Continue an `input-required` task with `{message}` or retry `auth-required` with `{auth_retry:true}` |
-| POST | `/api/a2a/tasks/{id}/approve` | Approve a task paused in `needs_approval` and send it remotely |
-| POST | `/api/a2a/tasks/{id}/reject` | Reject a paused task (`{reason?}`) without sending it |
+| POST | `/api/a2a/tasks/{id}/approve` | Approve a task paused in `needs_approval` and send it remotely; body `{nonce}` when the task has an approval record |
+| POST | `/api/a2a/tasks/{id}/reject` | Reject a paused task (`{reason?, nonce?}`) without sending it |
+| DELETE | `/api/a2a/tasks/{id}` | Delete one terminal local task and its events (400 for active tasks, 404 if missing) |
+| POST | `/api/a2a/tasks` | Prune terminal local tasks older than N days (`{older_than_days?: number}`, default 7) |
 
 Behavior:
 
@@ -228,8 +230,12 @@ runs `turn_streamed` with the task cancellation token.
   actively working tasks with `-32002`.
 - **Local approval pause**: `a2a_call` with `require_approval: true` creates
   the local task in `needs_approval` and returns without contacting the remote
-  agent. The task can then be approved (sent remotely with the stored original
-  message/configuration) or rejected via the task API/Android task card.
+  agent. The task gets an `ApprovalInfo` record with a one-time `nonce`,
+  human-readable `action_summary`, and 15-minute expiry; approval/rejection
+  requires the matching nonce, records `decided_at_ms`/`decision`/`reason`,
+  and is appended to the task event log. Expired approvals transition to
+  `expired`. Approved tasks are sent remotely with the stored original
+  message/configuration; rejected tasks never contact the remote agent.
 - **Streaming progress**: `A2aExecutor::execute_streaming` receives an
   `mpsc::Sender<A2aTaskProgress>`; `LocalA2aExecutor` maps `TurnEvent` chunks
   to throttled text progress and tool calls/results to structured progress.
@@ -257,7 +263,11 @@ in `clawseed-tools`.
   `<workspace>/gateway/a2a_tasks.db` (`a2a_local_tasks`,
   `a2a_local_task_events`). `a2a_call` records `Draft -> Sending -> Running ->
   Completed/Failed/WaitingInput/NeedsAuth`, exposes a stable `request_id` for
-  idempotency, and can continue a paused task by remote `task_id`.
+  idempotency, and can continue a paused task by remote `task_id`. Event
+  history is capped at 500 rows per task; terminal tasks older than 7 days are
+  pruned on gateway startup and via the prune API; terminal tasks can be
+  deleted explicitly. Task metadata records `session_id` / `turn_id` when the
+  tool context supplies them.
 - **Background watcher**: tasks that are non-terminal (for example
   `return_immediately = true`) are watched process-wide with deduplication by
   store path + local task id. Watchers prefer `SubscribeToTask` SSE and fall
@@ -348,8 +358,8 @@ Without valid credentials the A2A task returns `TASK_STATE_FAILED`.
 ## Current Limitations
 
 The M2 milestone adds durable task stores, long-task tracking, interactive
-continuation, streaming progress, and Android task cards, with these remaining
-gaps:
+continuation, streaming progress, local approval binding, retention cleanup,
+and Android task cards, with these remaining gaps:
 
 - Multiple server skills can be declared in `[a2a.server].skills`, but they
   all route to the same local agent executor; there is no per-skill handler
@@ -361,17 +371,16 @@ gaps:
 - Server push notifications are not advertised (`capabilities.pushNotifications
   = false`); completion updates are delivered via SSE/subscription, gateway
   events, REST polling, and local Android notifications.
-- Local delegated tasks are persisted without automatic retention pruning yet;
-  server terminal tasks are pruned after 7 days. A management cleanup API is
-  planned.
+- Local task metadata records `session_id`/`turn_id`, but completed/action-needed
+  task events are not yet automatically injected as new chat messages; the
+  model queries via `a2a_task_status`, while users see task cards/notifications
+  and REST events.
+- Gateway local approvals are opt-in (`require_approval`) and bound with a
+  nonce/expiry/audit event; integrating them with the gateway `ToolApprovalGate`
+  / `ask_user` UI, hardware-backed approval binding, and a tamper-evident audit
+  log remains M3 work.
 - Auth supports Bearer/API-Key only; no OAuth/mTLS/token exchange yet.
 - Agent Card signing is not yet implemented.
 - Only the JSON-RPC binding is implemented (REST/gRPC are future work).
-- Local approval pauses (`require_approval` + approve/reject APIs/UI) are
-  implemented; dedicated gateway `ToolApprovalGate`/nonce approval binding,
-  structured audit trail, and hardware-backed approvals remain M3 work.
-- The remote task card and `a2a_task_update` events are not automatically
-  injected as new chat messages; the model can query via `a2a_task_status`,
-  while users see task cards/notifications and REST events.
 - Gateway-managed Agent Card snapshots persist under `gateway/a2a_cards.json`;
   the client used by tools still caches Cards in memory until refreshed.

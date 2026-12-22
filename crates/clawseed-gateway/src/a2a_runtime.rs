@@ -77,8 +77,35 @@ impl A2aTaskRuntime {
         );
     }
 
-    pub fn list_tasks(&self, limit: usize) -> Result<Vec<DelegatedTask>, A2aError> {
-        self.store.list_tasks(limit)
+    pub fn list_tasks_page(
+        &self,
+        limit: usize,
+        offset: usize,
+        state: Option<&str>,
+        agent_id: Option<&str>,
+        active_only: bool,
+    ) -> Result<(Vec<DelegatedTask>, usize), A2aError> {
+        self.store
+            .list_tasks_page(limit, offset, state, agent_id, active_only)
+    }
+
+    pub fn delete_task(&self, local_task_id: &str) -> Result<bool, A2aError> {
+        let Some(local) = self.store.get_task(local_task_id)? else {
+            return Ok(false);
+        };
+        if !local.state.is_terminal() {
+            return Err(A2aError::InvalidArguments(format!(
+                "task '{local_task_id}' must be terminal before deletion ({})",
+                local.state
+            )));
+        }
+        self.store.delete_task(local_task_id)
+    }
+
+    pub fn prune_tasks(&self, older_than_days: u64) -> Result<usize, A2aError> {
+        let cutoff =
+            now_millis().saturating_sub(older_than_days.saturating_mul(24 * 60 * 60 * 1000));
+        self.store.prune_terminal_before(cutoff)
     }
 
     pub fn get_task(&self, task_id: &str) -> Result<Option<DelegatedTask>, A2aError> {
@@ -132,8 +159,49 @@ impl A2aTaskRuntime {
         Ok(local)
     }
 
+    fn check_or_expire_approval(
+        &self,
+        local_task_id: &str,
+        local: &mut DelegatedTask,
+        nonce: Option<&str>,
+    ) -> Result<(), A2aError> {
+        let Some(approval) = &local.approval else {
+            return Ok(());
+        };
+        if approval.expires_at_ms != 0 && now_millis() > approval.expires_at_ms {
+            local.state = LocalTaskState::Expired;
+            local.last_error = Some("approval expired".into());
+            local.updated_at_ms = now_millis();
+            self.store.save_task(local)?;
+            let event = self.store.append_event(
+                local_task_id,
+                "expired",
+                Some(local.state),
+                Some("approval expired"),
+                Some(json!({"approval": local.approval})),
+            )?;
+            self.emit(local, &event);
+            return Err(A2aError::InvalidArguments("approval expired".into()));
+        }
+        let Some(provided) = nonce.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Err(A2aError::InvalidArguments(
+                "approval nonce is required".into(),
+            ));
+        };
+        if provided != approval.nonce {
+            return Err(A2aError::InvalidArguments(
+                "approval nonce does not match this task".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Approve a task paused in `needs_approval` and send it remotely.
-    pub async fn approve_task(&self, local_task_id: &str) -> Result<DelegatedTask, A2aError> {
+    pub async fn approve_task(
+        &self,
+        local_task_id: &str,
+        nonce: Option<&str>,
+    ) -> Result<DelegatedTask, A2aError> {
         let Some(mut local) = self.store.get_task(local_task_id)? else {
             return Err(A2aError::InvalidArguments(format!(
                 "unknown A2A task '{local_task_id}'"
@@ -144,6 +212,13 @@ impl A2aTaskRuntime {
                 "task '{local_task_id}' is not awaiting approval ({})",
                 local.state
             )));
+        }
+        self.check_or_expire_approval(local_task_id, &mut local, nonce)?;
+        let now = now_millis();
+        if let Some(approval) = local.approval.as_mut() {
+            approval.decided_at_ms = Some(now);
+            approval.decision = Some("approved".into());
+            approval.reason = None;
         }
         let metadata = local.metadata.clone().unwrap_or(serde_json::Value::Null);
         let message = metadata
@@ -174,7 +249,7 @@ impl A2aTaskRuntime {
             "approved",
             Some(local.state),
             Some("local user approved task"),
-            None,
+            Some(json!({"approval": local.approval})),
         )?;
         self.emit(&local, &approved);
 
@@ -234,6 +309,7 @@ impl A2aTaskRuntime {
         &self,
         local_task_id: &str,
         reason: Option<&str>,
+        nonce: Option<&str>,
     ) -> Result<DelegatedTask, A2aError> {
         let Some(mut local) = self.store.get_task(local_task_id)? else {
             return Err(A2aError::InvalidArguments(format!(
@@ -246,20 +322,27 @@ impl A2aTaskRuntime {
                 local.state
             )));
         }
+        self.check_or_expire_approval(local_task_id, &mut local, nonce)?;
         let reason = reason
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("rejected by local user");
+        let now = now_millis();
+        if let Some(approval) = local.approval.as_mut() {
+            approval.decided_at_ms = Some(now);
+            approval.decision = Some("rejected".into());
+            approval.reason = Some(reason.to_string());
+        }
         local.state = LocalTaskState::Rejected;
         local.last_error = Some(reason.to_string());
-        local.updated_at_ms = now_millis();
+        local.updated_at_ms = now;
         self.store.save_task(&local)?;
         let event = self.store.append_event(
             local_task_id,
             "rejected",
             Some(local.state),
             Some(reason),
-            Some(json!({"source": "gateway_reject"})),
+            Some(json!({"approval": local.approval})),
         )?;
         self.emit(&local, &event);
         Ok(local)

@@ -242,7 +242,7 @@ async fn a2a_agent_crud_persists_card_and_syncs_tools() {
 async fn a2a_task_api_lists_details_cancels_and_continues() {
     use axum::extract::Query;
     use axum::routing::post;
-    use clawseed_a2a::{DelegatedTask, LocalTaskState, TaskStore};
+    use clawseed_a2a::{ApprovalInfo, DelegatedTask, LocalTaskState, TaskStore};
     use clawseed_config::schema::{A2aAgentConfig, A2aConfig};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -351,6 +351,47 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
         "return_immediately": false
     }));
     store.save_task(&rejected).unwrap();
+    let mut bound = DelegatedTask::new("mock", "assistant");
+    bound.state = LocalTaskState::NeedsApproval;
+    bound.metadata = Some(json!({
+        "message": "bound approval task",
+        "return_immediately": false
+    }));
+    bound.approval = Some(ApprovalInfo {
+        nonce: "nonce-bound".into(),
+        action_summary: "Send bound task".into(),
+        agent_id: "mock".into(),
+        skill: "assistant".into(),
+        expires_at_ms: u64::MAX / 2,
+        decided_at_ms: None,
+        decision: None,
+        reason: None,
+    });
+    store.save_task(&bound).unwrap();
+    let mut expired = DelegatedTask::new("mock", "assistant");
+    expired.state = LocalTaskState::NeedsApproval;
+    expired.metadata = Some(json!({
+        "message": "expired approval task",
+        "return_immediately": false
+    }));
+    expired.approval = Some(ApprovalInfo {
+        nonce: "nonce-expired".into(),
+        action_summary: "Send expired task".into(),
+        agent_id: "mock".into(),
+        skill: "assistant".into(),
+        expires_at_ms: 1,
+        decided_at_ms: None,
+        decision: None,
+        reason: None,
+    });
+    store.save_task(&expired).unwrap();
+    let mut active_local = DelegatedTask::new("mock", "assistant");
+    active_local.state = LocalTaskState::Running;
+    store.save_task(&active_local).unwrap();
+    let mut old_terminal = DelegatedTask::new("mock", "assistant");
+    old_terminal.state = LocalTaskState::Completed;
+    old_terminal.updated_at_ms = 1;
+    store.save_task(&old_terminal).unwrap();
 
     let list = response_json(
         handle_api_a2a_tasks_list(
@@ -358,14 +399,18 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
             HeaderMap::new(),
             Query(TaskListQuery {
                 limit: Some(10),
+                offset: None,
                 active: None,
+                state: None,
+                agent: None,
             }),
         )
         .await
         .into_response(),
     )
     .await;
-    assert_eq!(list["tasks"].as_array().unwrap().len(), 4);
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 8);
+    assert_eq!(list["total"], 8);
 
     let detail = response_json(
         handle_api_a2a_task_get(
@@ -433,6 +478,7 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
         State(state.clone()),
         HeaderMap::new(),
         Path(approval.task_id.clone()),
+        Json(TaskApproveRequest::default()),
     )
     .await
     .into_response();
@@ -454,6 +500,7 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
         Path(rejected.task_id.clone()),
         Json(TaskRejectRequest {
             reason: Some("user declined".into()),
+            nonce: None,
         }),
     )
     .await
@@ -467,10 +514,127 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
         State(state.clone()),
         HeaderMap::new(),
         Path(rejected.task_id.clone()),
+        Json(TaskApproveRequest::default()),
     )
     .await
     .into_response();
     assert_eq!(approve_rejected.status(), StatusCode::BAD_REQUEST);
+
+    // Approval nonce binding: missing/wrong nonce rejected, correct nonce allowed.
+    let missing_nonce = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(bound.task_id.clone()),
+        Json(TaskApproveRequest::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing_nonce.status(), StatusCode::BAD_REQUEST);
+    let wrong_nonce = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(bound.task_id.clone()),
+        Json(TaskApproveRequest {
+            nonce: Some("wrong".into()),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(wrong_nonce.status(), StatusCode::BAD_REQUEST);
+    let bound_approved = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(bound.task_id.clone()),
+        Json(TaskApproveRequest {
+            nonce: Some("nonce-bound".into()),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(bound_approved.status(), StatusCode::OK);
+    let bound_json = response_json(bound_approved).await;
+    assert_eq!(bound_json["task"]["state"], "completed");
+    assert_eq!(bound_json["task"]["approval"]["decision"], "approved");
+    assert!(bound_json["task"]["approval"]["decided_at_ms"].is_number());
+
+    // Expired approval transitions to expired and is rejected.
+    let expired_response = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(expired.task_id.clone()),
+        Json(TaskApproveRequest {
+            nonce: Some("nonce-expired".into()),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(expired_response.status(), StatusCode::BAD_REQUEST);
+    let expired_task = store.get_task(&expired.task_id).unwrap().unwrap();
+    assert_eq!(expired_task.state, LocalTaskState::Expired);
+
+    // Pagination + state/agent filters.
+    let filtered = response_json(
+        handle_api_a2a_tasks_list(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(TaskListQuery {
+                limit: Some(1),
+                offset: Some(0),
+                active: None,
+                state: Some("completed".into()),
+                agent: Some("mock".into()),
+            }),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(filtered["tasks"].as_array().unwrap().len(), 1);
+    assert!(filtered["total"].as_u64().unwrap() >= 2);
+    assert_eq!(filtered["tasks"][0]["state"], "completed");
+
+    // Active task cannot be deleted; terminal task can.
+    let delete_active = handle_api_a2a_task_delete(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(active_local.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(delete_active.status(), StatusCode::BAD_REQUEST);
+    let delete_terminal = handle_api_a2a_task_delete(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(cancel_local.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(delete_terminal.status(), StatusCode::OK);
+    assert!(store.get_task(&cancel_local.task_id).unwrap().is_none());
+    let delete_again = handle_api_a2a_task_delete(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(cancel_local.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(delete_again.status(), StatusCode::NOT_FOUND);
+
+    // Prune old terminal tasks.
+    let pruned = response_json(
+        handle_api_a2a_tasks_prune(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(TaskPruneRequest {
+                older_than_days: Some(7),
+            }),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert!(pruned["deleted"].as_u64().unwrap() >= 1);
+    assert!(store.get_task(&old_terminal.task_id).unwrap().is_none());
 
     let missing = handle_api_a2a_task_get(
         State(state),

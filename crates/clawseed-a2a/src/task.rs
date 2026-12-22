@@ -98,6 +98,25 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Local approval record bound to a paused delegated task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApprovalInfo {
+    /// One-time nonce required when approving or rejecting the task.
+    pub nonce: String,
+    /// Human-readable action summary shown on the approval card.
+    pub action_summary: String,
+    pub agent_id: String,
+    pub skill: String,
+    /// Unix epoch milliseconds when this approval request expires.
+    pub expires_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A locally tracked delegation to a remote A2A agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DelegatedTask {
@@ -125,6 +144,9 @@ pub struct DelegatedTask {
     /// Latest streamed progress summary (bounded, display-only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
+    /// Approval binding/audit record when local approval is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalInfo>,
 }
 
 impl DelegatedTask {
@@ -146,6 +168,7 @@ impl DelegatedTask {
             result_text: None,
             last_error: None,
             progress: None,
+            approval: None,
         }
     }
 

@@ -18,7 +18,7 @@ use crate::client::A2aClient;
 use crate::error::A2aError;
 use crate::skill::{is_skill_allowed, resolve_allowed_skill};
 use crate::store::TaskStore;
-use crate::task::{DelegatedTask, LocalTaskState};
+use crate::task::{ApprovalInfo, DelegatedTask, LocalTaskState};
 use crate::types::{Message, Part, SendMessageConfiguration, SendMessageRequest, Task, TaskState};
 use crate::watcher::ensure_task_watcher;
 
@@ -514,6 +514,8 @@ impl A2aCallTool {
                     "context_id": optional_string(&args, "context_id"),
                     "return_immediately": args.get("return_immediately").and_then(Value::as_bool).unwrap_or(false),
                     "require_approval": require_approval,
+                    "session_id": ctx.user_context().and_then(|user| user.session_id.clone()),
+                    "turn_id": ctx.turn_id().map(str::to_string),
                 }));
                 created
             }
@@ -535,7 +537,24 @@ impl A2aCallTool {
                     local.state = LocalTaskState::NeedsApproval;
                     Ok::<(), A2aError>(())
                 })?;
-            local.updated_at_ms = now_ms();
+            let now = now_ms();
+            local.updated_at_ms = now;
+            local.approval = Some(ApprovalInfo {
+                nonce: Uuid::new_v4().to_string(),
+                action_summary: format!(
+                    "Send A2A task to {} ({}) using skill {}: {}",
+                    display_agent_name(&agent),
+                    agent_id,
+                    skill,
+                    truncate_chars(&message, 160)
+                ),
+                agent_id: agent_id.clone(),
+                skill: skill.clone(),
+                expires_at_ms: now.saturating_add(15 * 60 * 1000),
+                decided_at_ms: None,
+                decision: None,
+                reason: None,
+            });
             store.save_task(&local)?;
             store.append_event(
                 &local.task_id,
@@ -545,6 +564,7 @@ impl A2aCallTool {
                 Some(json!({
                     "agent": agent_id,
                     "skill": skill,
+                    "approval": local.approval,
                 })),
             )?;
             return Ok(approval_report(&agent, Some(&skill), &local));

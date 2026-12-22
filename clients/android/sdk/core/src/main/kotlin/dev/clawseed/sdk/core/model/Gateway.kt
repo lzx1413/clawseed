@@ -316,6 +316,19 @@ data class A2aTaskRecord(
     @SerialName("result_text") val resultText: String? = null,
     @SerialName("last_error") val lastError: String? = null,
     val progress: String? = null,
+    val approval: A2aApprovalInfo? = null,
+)
+
+@Serializable
+data class A2aApprovalInfo(
+    val nonce: String = "",
+    @SerialName("action_summary") val actionSummary: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    val skill: String = "",
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0,
+    @SerialName("decided_at_ms") val decidedAtMs: Long? = null,
+    val decision: String? = null,
+    val reason: String? = null,
 )
 
 @Serializable
@@ -387,6 +400,12 @@ data class A2aTaskInputRequest(
 )
 
 @Serializable
+data class A2aTaskApproveRequest(
+    val nonce: String? = null,
+)
+
+@Serializable
 data class A2aTaskRejectRequest(
     val reason: String? = null,
+    val nonce: String? = null,
 )

@@ -4,6 +4,7 @@ import dev.clawseed.sdk.core.model.A2aAgentCreateRequest
 import dev.clawseed.sdk.core.model.A2aAgentList
 import dev.clawseed.sdk.core.model.A2aAgentResponse
 import dev.clawseed.sdk.core.model.A2aAgentUpdateRequest
+import dev.clawseed.sdk.core.model.A2aTaskApproveRequest
 import dev.clawseed.sdk.core.model.A2aTaskDetail
 import dev.clawseed.sdk.core.model.A2aTaskInputRequest
 import dev.clawseed.sdk.core.model.A2aTaskList
@@ -650,34 +651,59 @@ class GatewayClient(
     }
 
     /** Approves a task paused in needs_approval and sends it remotely. */
-    suspend fun approveA2aTask(taskId: String): Result<A2aTaskResponse> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val req = Request.Builder()
-                    .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/approve")
-                    .addAuth()
-                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-                json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
-            }
+    suspend fun approveA2aTask(
+        taskId: String,
+        nonce: String? = null,
+    ): Result<A2aTaskResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(
+                A2aTaskApproveRequest.serializer(),
+                A2aTaskApproveRequest(nonce = nonce?.takeIf { it.isNotBlank() }),
+            )
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/approve")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
         }
+    }
 
     /** Rejects a task paused in needs_approval without sending it. */
-    suspend fun rejectA2aTask(taskId: String, reason: String? = null): Result<A2aTaskResponse> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val payload = json.encodeToString(
-                    A2aTaskRejectRequest.serializer(),
-                    A2aTaskRejectRequest(reason = reason?.takeIf { it.isNotBlank() }),
-                )
-                val req = Request.Builder()
-                    .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/reject")
-                    .addAuth()
-                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-                json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
-            }
+    suspend fun rejectA2aTask(
+        taskId: String,
+        reason: String? = null,
+        nonce: String? = null,
+    ): Result<A2aTaskResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(
+                A2aTaskRejectRequest.serializer(),
+                A2aTaskRejectRequest(
+                    reason = reason?.takeIf { it.isNotBlank() },
+                    nonce = nonce?.takeIf { it.isNotBlank() },
+                ),
+            )
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/reject")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
         }
+    }
+
+    /** Deletes a terminal delegated task and its events. */
+    suspend fun deleteA2aTask(taskId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}")
+                .addAuth()
+                .delete()
+                .build()
+            execute(req).getOrThrow()
+            Unit
+        }
+    }
 
     /** Retrieves the authenticated user's structured profile. */
     suspend fun userProfile(): Result<UserProfile> = withContext(Dispatchers.IO) {

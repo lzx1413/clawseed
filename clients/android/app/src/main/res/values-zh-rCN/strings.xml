@@ -528,6 +528,7 @@
     <string name="a2a_task_notification_needs_auth">A2A 任务需要鉴权</string>
     <string name="a2a_task_approve">批准</string>
     <string name="a2a_task_reject">拒绝</string>
+    <string name="a2a_task_approval_summary">审批内容：%1$s</string>
     <string name="settings_a2a_agents">A2A Agent</string>
     <string name="settings_a2a_agents_desc">%1$d 个远端 Agent</string>
     <string name="a2a_add_agent">添加远端 Agent</string>

@@ -844,8 +844,15 @@ pub async fn run_gateway(
     };
 
     #[cfg(feature = "a2a")]
-    if let Err(error) = a2a_runtime::A2aTaskRuntime::ensure(&state) {
-        tracing::warn!(%error, "A2A task runtime initialization failed");
+    match a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => {
+            if let Ok(deleted) = runtime.prune_tasks(7)
+                && deleted > 0
+            {
+                tracing::info!(deleted, "Pruned stale local A2A tasks");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "A2A task runtime initialization failed"),
     }
 
     // Maintenance only inspects memories already committed to SQLite, so it
@@ -1117,8 +1124,14 @@ pub async fn run_gateway(
             "/api/a2a/agents/{id}/refresh",
             post(api::handle_api_a2a_agent_refresh),
         )
-        .route("/api/a2a/tasks", get(api::handle_api_a2a_tasks_list))
-        .route("/api/a2a/tasks/{id}", get(api::handle_api_a2a_task_get))
+        .route(
+            "/api/a2a/tasks",
+            get(api::handle_api_a2a_tasks_list).post(api::handle_api_a2a_tasks_prune),
+        )
+        .route(
+            "/api/a2a/tasks/{id}",
+            get(api::handle_api_a2a_task_get).delete(api::handle_api_a2a_task_delete),
+        )
         .route(
             "/api/a2a/tasks/{id}/cancel",
             post(api::handle_api_a2a_task_cancel),

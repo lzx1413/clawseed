@@ -189,9 +189,9 @@ Tasks are persisted in `<workspace>/gateway/a2a_server_tasks.db`, run through
 `--token-env`; non-loopback binds without a token are refused. Gateway REST
 also exposes `/api/a2a/agents` (GET/POST), `/api/a2a/agents/{id}`
 (PATCH/DELETE), `/api/a2a/agents/{id}/refresh`, and the persisted task API
-under `/api/a2a/tasks`, `/api/a2a/tasks/{id}`, `/api/a2a/tasks/{id}/cancel`,
-`/api/a2a/tasks/{id}/input`, `/api/a2a/tasks/{id}/approve`, and
-`/api/a2a/tasks/{id}/reject`. See [A2A Client and Server](a2a.md) for
+under `/api/a2a/tasks` (GET list/prune POST), `/api/a2a/tasks/{id}`
+(GET/DELETE), `/api/a2a/tasks/{id}/cancel`, `/api/a2a/tasks/{id}/input`,
+`/api/a2a/tasks/{id}/approve`, and `/api/a2a/tasks/{id}/reject`. See [A2A Client and Server](a2a.md) for
 configuration and limitations.
 
 ### remote_tool.rs — Remote Tool Bridge

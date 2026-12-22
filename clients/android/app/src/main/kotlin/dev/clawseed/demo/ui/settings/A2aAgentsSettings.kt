@@ -199,6 +199,22 @@ internal fun A2aAgentsSettingsPage() {
         }
     }
 
+    fun deleteTask(task: A2aTaskRecord) {
+        val gateway = client ?: return
+        scope.launch {
+            state = state.copy(busy = true, error = null, message = null)
+            gateway.deleteA2aTask(task.taskId).fold(
+                onSuccess = {
+                    state = state.copy(busy = false)
+                    reloadTasks()
+                },
+                onFailure = { error ->
+                    state = state.copy(busy = false, error = error.message)
+                },
+            )
+        }
+    }
+
     fun cancelTask(task: A2aTaskRecord) {
         val gateway = client ?: return
         scope.launch {
@@ -219,7 +235,7 @@ internal fun A2aAgentsSettingsPage() {
         val gateway = client ?: return
         scope.launch {
             state = state.copy(busy = true, error = null, message = null)
-            gateway.approveA2aTask(task.taskId).fold(
+            gateway.approveA2aTask(task.taskId, task.approval?.nonce).fold(
                 onSuccess = {
                     state = state.copy(busy = false)
                     reloadTasks()
@@ -235,7 +251,7 @@ internal fun A2aAgentsSettingsPage() {
         val gateway = client ?: return
         scope.launch {
             state = state.copy(busy = true, error = null, message = null)
-            gateway.rejectA2aTask(task.taskId).fold(
+            gateway.rejectA2aTask(task.taskId, nonce = task.approval?.nonce).fold(
                 onSuccess = {
                     state = state.copy(busy = false)
                     reloadTasks()
@@ -348,6 +364,13 @@ internal fun A2aAgentsSettingsPage() {
                             ) {
                                 Text(stringResource(R.string.a2a_task_cancel))
                             }
+                        } else {
+                            TextButton(
+                                onClick = { deleteTask(task) },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.a2a_delete))
+                            }
                         }
                     }
                     task.progress?.takeIf { it.isNotBlank() }?.let { progress ->
@@ -358,6 +381,13 @@ internal fun A2aAgentsSettingsPage() {
                         )
                     }
                     if (task.state == "needs_approval") {
+                        task.approval?.actionSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                            Text(
+                                stringResource(R.string.a2a_task_approval_summary, summary),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { approveTask(task) },

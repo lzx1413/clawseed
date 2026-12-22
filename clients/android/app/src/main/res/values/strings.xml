@@ -528,6 +528,7 @@
     <string name="a2a_task_notification_needs_auth">A2A task needs authentication</string>
     <string name="a2a_task_approve">Approve</string>
     <string name="a2a_task_reject">Reject</string>
+    <string name="a2a_task_approval_summary">Approval: %1$s</string>
     <string name="settings_a2a_agents">A2A Agents</string>
     <string name="settings_a2a_agents_desc">%1$d remote agents</string>
     <string name="a2a_add_agent">Add remote agent</string>

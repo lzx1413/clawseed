@@ -21,7 +21,8 @@ pub use client::{A2aClient, A2aEventStream, validate_target_url};
 pub use error::A2aError;
 pub use store::{TaskEvent, TaskStore, apply_stream_event};
 pub use task::{
-    DelegatedTask, LocalTaskState, local_state_for_remote, message_parts_text, task_result_text,
+    ApprovalInfo, DelegatedTask, LocalTaskState, local_state_for_remote, message_parts_text,
+    task_result_text,
 };
 pub use tools::{
     A2A_CALL_TOOL, A2A_LIST_AGENTS_TOOL, A2A_TASK_CANCEL_TOOL, A2A_TASK_STATUS_TOOL, a2a_tools,
