@@ -1,0 +1,26 @@
+1 ICON "../../assets/clawseed.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,7,6,0
+PRODUCTVERSION 0,7,6,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "ClawSeed"
+      VALUE "FileDescription", "ClawSeed ACP Agent"
+      VALUE "FileVersion", "0.7.6"
+      VALUE "InternalName", "clawseed"
+      VALUE "OriginalFilename", "clawseed.exe"
+      VALUE "ProductName", "ClawSeed"
+      VALUE "ProductVersion", "0.7.6"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
