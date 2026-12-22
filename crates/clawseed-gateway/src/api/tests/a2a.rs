@@ -1,4 +1,5 @@
 use super::*;
+use axum::Json;
 use axum::Router;
 use axum::routing::get;
 use clawseed_api::tool_registry::ToolSource;
@@ -235,4 +236,249 @@ async fn a2a_agent_crud_persists_card_and_syncs_tools() {
     )
     .unwrap();
     assert!(cache["cards"].get("win-1").is_none());
+}
+
+#[tokio::test]
+async fn a2a_task_api_lists_details_cancels_and_continues() {
+    use axum::extract::Query;
+    use axum::routing::post;
+    use clawseed_a2a::{DelegatedTask, LocalTaskState, TaskStore};
+    use clawseed_config::schema::{A2aAgentConfig, A2aConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let card = json!({
+        "name": "Mock Agent",
+        "description": "Test",
+        "version": "1.0.0",
+        "supportedInterfaces": [{
+            "url": format!("http://{addr}/a2a"),
+            "protocolBinding": "JSONRPC",
+            "protocolVersion": "1.0"
+        }],
+        "capabilities": {"streaming": false},
+        "skills": [{"id": "assistant", "name": "Assistant", "description": "Default"}]
+    });
+    let card_route = card.clone();
+    let app = Router::new()
+        .route(
+            "/.well-known/agent-card.json",
+            get(move || {
+                let card = card_route.clone();
+                async move { Json(card) }
+            }),
+        )
+        .route(
+            "/a2a",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                let method = body["method"].as_str().unwrap_or_default();
+                let result = match method {
+                    "SendMessage" => json!({
+                        "task": {
+                            "id": "remote-cont",
+                            "contextId": "ctx-1",
+                            "status": {"state": "TASK_STATE_COMPLETED"},
+                            "artifacts": [{
+                                "artifactId": "a1",
+                                "name": "result",
+                                "parts": [{"text": "continued"}]
+                            }]
+                        }
+                    }),
+                    "GetTask" => json!({
+                        "id": "remote-cont",
+                        "contextId": "ctx-1",
+                        "status": {"state": "TASK_STATE_COMPLETED"},
+                        "artifacts": [{
+                            "artifactId": "a1",
+                            "name": "result",
+                            "parts": [{"text": "continued"}]
+                        }]
+                    }),
+                    _ => json!({}),
+                };
+                Json(json!({"jsonrpc": "2.0", "id": "1", "result": result}))
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let config = clawseed_config::schema::Config {
+        workspace_dir: tmp.path().to_path_buf(),
+        config_path: tmp.path().join("clawseed.toml"),
+        a2a: A2aConfig {
+            enabled: true,
+            allow_private_hosts: vec!["127.0.0.1".into()],
+            agents: vec![A2aAgentConfig {
+                id: "mock".into(),
+                name: "Mock".into(),
+                agent_card_url: format!("http://{addr}"),
+                allowed_skills: vec!["assistant".into()],
+                max_task_secs: 5,
+                ..A2aAgentConfig::default()
+            }],
+            ..A2aConfig::default()
+        },
+        ..Default::default()
+    };
+    let state = test_state(config);
+    let store = TaskStore::open_in_workspace(tmp.path()).unwrap();
+    let mut waiting = DelegatedTask::new("mock", "assistant");
+    waiting.state = LocalTaskState::WaitingInput;
+    waiting.remote_task_id = Some("remote-cont".into());
+    waiting.context_id = Some("ctx-1".into());
+    waiting.updated_at_ms = 100;
+    store.save_task(&waiting).unwrap();
+    store
+        .append_event(&waiting.task_id, "created", Some(waiting.state), None, None)
+        .unwrap();
+    let mut cancel_local = DelegatedTask::new("mock", "assistant");
+    cancel_local.state = LocalTaskState::Running;
+    store.save_task(&cancel_local).unwrap();
+    let mut approval = DelegatedTask::new("mock", "assistant");
+    approval.state = LocalTaskState::NeedsApproval;
+    approval.metadata = Some(json!({
+        "message": "approve this task",
+        "return_immediately": false
+    }));
+    store.save_task(&approval).unwrap();
+    let mut rejected = DelegatedTask::new("mock", "assistant");
+    rejected.state = LocalTaskState::NeedsApproval;
+    rejected.metadata = Some(json!({
+        "message": "reject this task",
+        "return_immediately": false
+    }));
+    store.save_task(&rejected).unwrap();
+
+    let list = response_json(
+        handle_api_a2a_tasks_list(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(TaskListQuery {
+                limit: Some(10),
+                active: None,
+            }),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 4);
+
+    let detail = response_json(
+        handle_api_a2a_task_get(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(waiting.task_id.clone()),
+            Query(TaskEventsQuery::default()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert_eq!(detail["task"]["task_id"], waiting.task_id);
+    assert_eq!(detail["events"].as_array().unwrap().len(), 1);
+
+    let continued = handle_api_a2a_task_input(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(waiting.task_id.clone()),
+        Json(TaskInputRequest {
+            message: "my answer".into(),
+            auth_retry: false,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(continued.status(), StatusCode::OK);
+    let continued = response_json(continued).await;
+    assert_eq!(continued["task"]["state"], "completed");
+    assert!(
+        continued["task"]["result_text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("continued")
+    );
+    let events = store.list_events(&waiting.task_id, None).unwrap();
+    assert!(events.iter().any(|event| event.kind == "continuing"));
+    assert!(events.iter().any(|event| event.kind == "status"));
+
+    let canceled = handle_api_a2a_task_cancel(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(cancel_local.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(canceled.status(), StatusCode::OK);
+    let canceled = response_json(canceled).await;
+    assert_eq!(canceled["task"]["state"], "canceled");
+
+    let invalid_input = handle_api_a2a_task_input(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(cancel_local.task_id.clone()),
+        Json(TaskInputRequest {
+            message: "late".into(),
+            auth_retry: false,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(invalid_input.status(), StatusCode::BAD_REQUEST);
+
+    let approved = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(approval.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(approved.status(), StatusCode::OK);
+    let approved = response_json(approved).await;
+    assert_eq!(approved["task"]["state"], "completed");
+    assert!(
+        approved["task"]["result_text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("continued")
+    );
+    let approved_events = store.list_events(&approval.task_id, None).unwrap();
+    assert!(approved_events.iter().any(|event| event.kind == "approved"));
+
+    let rejected_response = handle_api_a2a_task_reject(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(rejected.task_id.clone()),
+        Json(TaskRejectRequest {
+            reason: Some("user declined".into()),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(rejected_response.status(), StatusCode::OK);
+    let rejected_json = response_json(rejected_response).await;
+    assert_eq!(rejected_json["task"]["state"], "rejected");
+    assert_eq!(rejected_json["task"]["last_error"], "user declined");
+
+    let approve_rejected = handle_api_a2a_task_approve(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(rejected.task_id.clone()),
+    )
+    .await
+    .into_response();
+    assert_eq!(approve_rejected.status(), StatusCode::BAD_REQUEST);
+
+    let missing = handle_api_a2a_task_get(
+        State(state),
+        HeaderMap::new(),
+        Path("missing-task".into()),
+        Query(TaskEventsQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }

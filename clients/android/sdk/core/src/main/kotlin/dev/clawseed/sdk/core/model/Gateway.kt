@@ -299,3 +299,94 @@ data class A2aAgentUpdateRequest(
     @SerialName("auth_profile") val authProfile: String? = null,
     @SerialName("max_task_secs") val maxTaskSecs: Long? = null,
 )
+
+/** Persisted local delegated A2A task record. */
+@Serializable
+data class A2aTaskRecord(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("remote_task_id") val remoteTaskId: String? = null,
+    @SerialName("context_id") val contextId: String? = null,
+    @SerialName("agent_id") val agentId: String = "",
+    val skill: String = "",
+    val state: String = "",
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+    @SerialName("remote_task") val remoteTask: A2aRemoteTask? = null,
+    @SerialName("result_text") val resultText: String? = null,
+    @SerialName("last_error") val lastError: String? = null,
+    val progress: String? = null,
+)
+
+@Serializable
+data class A2aRemoteTask(
+    val id: String = "",
+    @SerialName("contextId") val contextId: String? = null,
+    val status: A2aTaskStatus? = null,
+    val artifacts: List<A2aArtifact> = emptyList(),
+)
+
+@Serializable
+data class A2aTaskStatus(
+    val state: String = "",
+    val message: A2aMessage? = null,
+)
+
+@Serializable
+data class A2aMessage(
+    @SerialName("messageId") val messageId: String = "",
+    val role: String = "",
+    val parts: List<A2aPart> = emptyList(),
+)
+
+@Serializable
+data class A2aPart(
+    val text: String? = null,
+    val url: String? = null,
+    val filename: String? = null,
+)
+
+@Serializable
+data class A2aArtifact(
+    @SerialName("artifactId") val artifactId: String = "",
+    val name: String? = null,
+    val parts: List<A2aPart> = emptyList(),
+)
+
+@Serializable
+data class A2aTaskEvent(
+    val seq: Long = 0,
+    @SerialName("task_id") val taskId: String = "",
+    val kind: String = "",
+    val state: String? = null,
+    val message: String? = null,
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+)
+
+@Serializable
+data class A2aTaskList(
+    val tasks: List<A2aTaskRecord> = emptyList(),
+)
+
+@Serializable
+data class A2aTaskDetail(
+    val task: A2aTaskRecord? = null,
+    val events: List<A2aTaskEvent> = emptyList(),
+)
+
+@Serializable
+data class A2aTaskResponse(
+    val status: String = "",
+    val task: A2aTaskRecord? = null,
+)
+
+@Serializable
+data class A2aTaskInputRequest(
+    val message: String = "",
+    @SerialName("auth_retry") val authRetry: Boolean = false,
+)
+
+@Serializable
+data class A2aTaskRejectRequest(
+    val reason: String? = null,
+)

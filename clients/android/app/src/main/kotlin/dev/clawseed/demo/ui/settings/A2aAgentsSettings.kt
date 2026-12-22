@@ -40,6 +40,9 @@ import dev.clawseed.sdk.core.model.A2aAgentCreateRequest
 import dev.clawseed.sdk.core.model.A2aAgentEntry
 import dev.clawseed.sdk.core.model.A2aAgentUpdateRequest
 import dev.clawseed.sdk.core.model.A2aAuthProfile
+import dev.clawseed.sdk.core.model.A2aTaskRecord
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private data class A2aAgentsUiState(
@@ -48,6 +51,7 @@ private data class A2aAgentsUiState(
     val enabled: Boolean = false,
     val agents: List<A2aAgentEntry> = emptyList(),
     val authProfiles: List<A2aAuthProfile> = emptyList(),
+    val tasks: List<A2aTaskRecord> = emptyList(),
     val error: String? = null,
     val message: String? = null,
 )
@@ -65,6 +69,7 @@ internal fun A2aAgentsSettingsPage() {
     var agentName by remember { mutableStateOf("") }
     var trustIndex by remember { mutableIntStateOf(0) }
     var deleteTarget by remember { mutableStateOf<A2aAgentEntry?>(null) }
+    var inputDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val trustLabels = listOf(
         stringResource(R.string.a2a_trust_personal),
         stringResource(R.string.a2a_trust_organization),
@@ -185,7 +190,87 @@ internal fun A2aAgentsSettingsPage() {
         }
     }
 
+    fun reloadTasks() {
+        val gateway = client ?: return
+        scope.launch {
+            gateway.a2aTasks().onSuccess { result ->
+                state = state.copy(tasks = result.tasks)
+            }
+        }
+    }
+
+    fun cancelTask(task: A2aTaskRecord) {
+        val gateway = client ?: return
+        scope.launch {
+            state = state.copy(busy = true, error = null, message = null)
+            gateway.cancelA2aTask(task.taskId).fold(
+                onSuccess = {
+                    state = state.copy(busy = false)
+                    reloadTasks()
+                },
+                onFailure = { error ->
+                    state = state.copy(busy = false, error = error.message)
+                },
+            )
+        }
+    }
+
+    fun approveTask(task: A2aTaskRecord) {
+        val gateway = client ?: return
+        scope.launch {
+            state = state.copy(busy = true, error = null, message = null)
+            gateway.approveA2aTask(task.taskId).fold(
+                onSuccess = {
+                    state = state.copy(busy = false)
+                    reloadTasks()
+                },
+                onFailure = { error ->
+                    state = state.copy(busy = false, error = error.message)
+                },
+            )
+        }
+    }
+
+    fun rejectTask(task: A2aTaskRecord) {
+        val gateway = client ?: return
+        scope.launch {
+            state = state.copy(busy = true, error = null, message = null)
+            gateway.rejectA2aTask(task.taskId).fold(
+                onSuccess = {
+                    state = state.copy(busy = false)
+                    reloadTasks()
+                },
+                onFailure = { error ->
+                    state = state.copy(busy = false, error = error.message)
+                },
+            )
+        }
+    }
+
+    fun continueTask(task: A2aTaskRecord, message: String, authRetry: Boolean) {
+        val gateway = client ?: return
+        scope.launch {
+            state = state.copy(busy = true, error = null, message = null)
+            gateway.continueA2aTask(task.taskId, message, authRetry).fold(
+                onSuccess = {
+                    state = state.copy(busy = false)
+                    inputDrafts = inputDrafts - task.taskId
+                    reloadTasks()
+                },
+                onFailure = { error ->
+                    state = state.copy(busy = false, error = error.message)
+                },
+            )
+        }
+    }
+
     LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(client) {
+        while (isActive) {
+            reloadTasks()
+            delay(2_000)
+        }
+    }
 
     deleteTarget?.let { target ->
         AlertDialog(
@@ -225,6 +310,130 @@ internal fun A2aAgentsSettingsPage() {
         }
         state.message?.let {
             Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(stringResource(R.string.a2a_tasks), style = MaterialTheme.typography.titleMedium)
+        if (state.tasks.isEmpty()) {
+            Text(
+                stringResource(R.string.a2a_tasks_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.tasks.take(12).forEach { task ->
+            val terminal = taskIsTerminal(task.state)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${task.agentId} · ${task.skill}",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                task.state.replace('_', ' ') +
+                                    (task.remoteTaskId?.let { " · $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!terminal) {
+                            TextButton(
+                                onClick = { cancelTask(task) },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.a2a_task_cancel))
+                            }
+                        }
+                    }
+                    task.progress?.takeIf { it.isNotBlank() }?.let { progress ->
+                        Text(
+                            stringResource(R.string.a2a_task_progress, progress),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (task.state == "needs_approval") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { approveTask(task) },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.a2a_task_approve))
+                            }
+                            OutlinedButton(
+                                onClick = { rejectTask(task) },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.a2a_task_reject))
+                            }
+                        }
+                    }
+                    if (task.state == "waiting_input" || task.state == "needs_auth") {
+                        val prompt = remotePrompt(task)
+                        if (prompt.isNotBlank()) {
+                            Text(
+                                stringResource(R.string.a2a_task_remote_prompt),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                prompt,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (task.state == "waiting_input") {
+                            val draft = inputDrafts[task.taskId].orEmpty()
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = {
+                                    inputDrafts = inputDrafts + (task.taskId to it)
+                                },
+                                label = { Text(stringResource(R.string.a2a_task_input_hint)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !state.busy,
+                            )
+                            Button(
+                                onClick = { continueTask(task, draft, false) },
+                                enabled = !state.busy && draft.isNotBlank(),
+                            ) {
+                                Text(stringResource(R.string.a2a_task_continue))
+                            }
+                        } else {
+                            Button(
+                                onClick = { continueTask(task, "", true) },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.a2a_task_retry_auth))
+                            }
+                        }
+                    }
+                    task.resultText?.takeIf { it.isNotBlank() }?.let { result ->
+                        Text(
+                            stringResource(R.string.a2a_task_result),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text(
+                            result,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    task.lastError?.takeIf { it.isNotBlank() }?.let { error ->
+                        Text(
+                            stringResource(R.string.a2a_task_last_error, error),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         }
         Text(
             stringResource(R.string.settings_a2a_agents_desc, state.agents.size),
@@ -398,3 +607,13 @@ internal fun A2aAgentsSettingsPage() {
         }
     }
 }
+
+private fun taskIsTerminal(state: String): Boolean =
+    state in setOf("completed", "failed", "canceled", "rejected", "expired")
+
+private fun remotePrompt(task: A2aTaskRecord): String =
+    task.remoteTask?.status?.message?.parts
+        ?.mapNotNull { it.text }
+        ?.joinToString("\n")
+        .orEmpty()
+        .ifBlank { task.resultText.orEmpty() }

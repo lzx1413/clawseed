@@ -37,13 +37,14 @@ impl A2aExecutor for EchoExecutor {
         let text = message_text(message);
         if text.contains("slow") {
             tokio::select! {
-                _ = cancel.cancelled() => Ok(A2aExecutionOutput { text: "canceled".into(), artifacts: Vec::new() }),
-                _ = tokio::time::sleep(Duration::from_secs(5)) => Ok(A2aExecutionOutput { text: "slow done".into(), artifacts: Vec::new() }),
+                _ = cancel.cancelled() => Ok(A2aExecutionOutput { text: "canceled".into(), artifacts: Vec::new(), interrupted: None }),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => Ok(A2aExecutionOutput { text: "slow done".into(), artifacts: Vec::new(), interrupted: None }),
             }
         } else {
             Ok(A2aExecutionOutput {
                 text: format!("echo: {text}"),
                 artifacts: Vec::new(),
+                interrupted: None,
             })
         }
     }
@@ -319,6 +320,42 @@ async fn local_agent_executor_end_to_end_roundtrip() {
     assert!(
         text.contains("hello from mock provider"),
         "unexpected artifact text: {text}"
+    );
+
+    let mut events = client
+        .send_streaming_message(
+            &agent,
+            SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "stream hello", "req-real-stream"),
+        )
+        .await
+        .unwrap();
+    let mut progress_kinds = Vec::new();
+    let mut final_state = None;
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        if let Some(update) = event.status_update {
+            if update.status.state.is_terminal() {
+                final_state = Some(update.status.state);
+            }
+            if let Some(progress) = update
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("progress"))
+            {
+                progress_kinds.push(
+                    progress
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+        }
+    }
+    assert_eq!(final_state, Some(TaskState::Completed));
+    assert!(
+        progress_kinds.iter().any(|kind| kind == "text"),
+        "expected streaming text progress, got {progress_kinds:?}"
     );
 }
 

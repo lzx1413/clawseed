@@ -52,6 +52,8 @@ pub enum A2aError {
     InvalidArguments(String),
     #[error("policy denied: {0}")]
     PolicyDenied(String),
+    #[error("task store error: {0}")]
+    Store(String),
 }
 
 impl A2aError {
@@ -81,6 +83,7 @@ impl A2aError {
             Self::ResponseTooLarge { .. } => "too_large",
             Self::Canceled => "canceled",
             Self::InvalidTransition { .. } => "invalid_state",
+            Self::Store(_) => "store_error",
         }
     }
 

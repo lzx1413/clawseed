@@ -157,6 +157,10 @@ class ClawseedService : Service() {
             override fun onBackgroundJobCompleted(sessionId: String, event: dev.clawseed.sdk.core.model.ChatEvent.BackgroundJobCompleted) {
                 BackgroundJobNotifier.notifyIfBackground(this@ClawseedService, event, sessionId)
             }
+
+            override fun onA2aTaskUpdated(sessionId: String, event: dev.clawseed.sdk.core.model.ChatEvent.A2aTaskUpdated) {
+                BackgroundJobNotifier.notifyA2aTask(this@ClawseedService, event)
+            }
         }
         createNotificationChannel()
         registerBackgroundNetworkMonitor()

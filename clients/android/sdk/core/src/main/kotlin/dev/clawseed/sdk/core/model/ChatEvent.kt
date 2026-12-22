@@ -187,6 +187,17 @@ sealed class ChatEvent {
         val error: String?,
     ) : ChatEvent()
 
+    /** Updated state of a delegated A2A task. */
+    data class A2aTaskUpdated(
+        val taskId: String,
+        val state: String,
+        val agentId: String,
+        val skill: String,
+        val resultText: String? = null,
+        val lastError: String? = null,
+        val progress: String? = null,
+    ) : ChatEvent()
+
     /** Confirms remote tool registration on the gateway. */
     data class ToolsRegistered(val count: Int, val registered: Int) : ChatEvent()
 
@@ -343,6 +354,18 @@ sealed class ChatEvent {
                     exitCode = obj["exit_code"]?.jsonPrimitive?.intOrNull,
                     error = obj["error"]?.jsonPrimitive?.contentOrNull,
                 )
+                "a2a_task_update" -> {
+                    val task = obj["task"]?.jsonObject
+                    A2aTaskUpdated(
+                        taskId = task?.get("task_id")?.jsonPrimitive?.contentOrNull ?: "",
+                        state = task?.get("state")?.jsonPrimitive?.contentOrNull ?: "",
+                        agentId = task?.get("agent_id")?.jsonPrimitive?.contentOrNull ?: "",
+                        skill = task?.get("skill")?.jsonPrimitive?.contentOrNull ?: "",
+                        resultText = task?.get("result_text")?.jsonPrimitive?.contentOrNull,
+                        lastError = task?.get("last_error")?.jsonPrimitive?.contentOrNull,
+                        progress = task?.get("progress")?.jsonPrimitive?.contentOrNull,
+                    )
+                }
                 "tools_registered" -> ToolsRegistered(
                     count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0,
                     registered = obj["registered"]?.jsonPrimitive?.intOrNull ?: 0,

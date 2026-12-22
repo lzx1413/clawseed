@@ -152,6 +152,12 @@ can manage remote agents at runtime through the gateway REST API:
 | PATCH | `/api/a2a/agents/{id}` | Update name, trust level, allowed skills, auth profile, or max task seconds |
 | POST | `/api/a2a/agents/{id}/refresh` | Refresh the cached Agent Card; failures keep the previous card and record `last_error` |
 | DELETE | `/api/a2a/agents/{id}` | Remove the agent and its cached Agent Card |
+| GET | `/api/a2a/tasks` | List persisted local delegated tasks (`limit`, `active`) |
+| GET | `/api/a2a/tasks/{id}` | Return one task record and its event log (`after_seq` supported) |
+| POST | `/api/a2a/tasks/{id}/cancel` | Cancel a local/remote task |
+| POST | `/api/a2a/tasks/{id}/input` | Continue an `input-required` task with `{message}` or retry `auth-required` with `{auth_retry:true}` |
+| POST | `/api/a2a/tasks/{id}/approve` | Approve a task paused in `needs_approval` and send it remotely |
+| POST | `/api/a2a/tasks/{id}/reject` | Reject a paused task (`{reason?}`) without sending it |
 
 Behavior:
 
@@ -208,6 +214,27 @@ runs `turn_streamed` with the task cancellation token.
   late executor results do not overwrite a terminal state.
 - SSE streams emit `task`, `statusUpdate`, and `artifactUpdate` JSON-RPC
   envelopes and close after a terminal status update.
+- **Durable tasks and idempotency**: server tasks are persisted in
+  `<workspace>/gateway/a2a_server_tasks.db`. A repeated `SendMessage` with the
+  same `message.metadata.request_id` (or `request.request_id`) returns the
+  existing task without re-executing it. Unfinished tasks restored after a
+  server restart are marked `TASK_STATE_FAILED` with a restart message; terminal
+  tasks older than 7 days are pruned on startup.
+- **Interactive continuation**: `A2aExecutor` may return
+  `A2aExecutionOutput.interrupted = Some(InputRequired | AuthRequired)` to pause
+  without becoming terminal. A follow-up `SendMessage` carrying the same
+  `message.task_id` resumes the task with its existing `context_id`, appends to
+  history, and returns the same task id. Continued tasks reject terminal or
+  actively working tasks with `-32002`.
+- **Local approval pause**: `a2a_call` with `require_approval: true` creates
+  the local task in `needs_approval` and returns without contacting the remote
+  agent. The task can then be approved (sent remotely with the stored original
+  message/configuration) or rejected via the task API/Android task card.
+- **Streaming progress**: `A2aExecutor::execute_streaming` receives an
+  `mpsc::Sender<A2aTaskProgress>`; `LocalA2aExecutor` maps `TurnEvent` chunks
+  to throttled text progress and tool calls/results to structured progress.
+  Server streams emit these as `TaskStatusUpdateEvent.metadata.progress`
+  while keeping the task in `WORKING`; final state and artifacts are persisted.
 
 ## A2A Client
 
@@ -226,6 +253,21 @@ in `clawseed-tools`.
 - Errors map to stable categories (`auth`, `timeout`, `network`,
   `task_not_found`, `task_not_cancelable`, `version_unsupported`,
   `policy_denied`, `too_large`, etc.) with a `retryable` flag.
+- **Durable local task store**: delegated tasks and append-only events live in
+  `<workspace>/gateway/a2a_tasks.db` (`a2a_local_tasks`,
+  `a2a_local_task_events`). `a2a_call` records `Draft -> Sending -> Running ->
+  Completed/Failed/WaitingInput/NeedsAuth`, exposes a stable `request_id` for
+  idempotency, and can continue a paused task by remote `task_id`.
+- **Background watcher**: tasks that are non-terminal (for example
+  `return_immediately = true`) are watched process-wide with deduplication by
+  store path + local task id. Watchers prefer `SubscribeToTask` SSE and fall
+  back to `GetTask` polling, persist progress/artifacts/terminal states, and
+  retry transient failures before marking a task failed. Gateway watchers
+  also broadcast `a2a_task_update` events (`task` + `event`) on the gateway
+  event channel; the Android client polls `/api/a2a/tasks` in the A2A settings
+  page, shows task cards (progress, result, error, input/auth/cancel
+  controls), and posts background notifications for terminal or action-needed
+  updates.
 
 ### Outbound URL security policy
 
@@ -246,7 +288,7 @@ configured agent, `clawseed-tools` appends four fixed tools in this order:
 | Tool | Description |
 |---|---|
 | `a2a_list_agents` | List configured remote agents with availability, trust, allowed skills and Card summary; optional `agent` for detail and `refresh` to bypass cached Card |
-| `a2a_call` | Delegate a task to `agent`/`skill` with `message`; optional `context_id`, `task_id`, `return_immediately` |
+| `a2a_call` | Delegate a task to `agent`/`skill` with `message`; optional `context_id`, `task_id` (continue), `request_id`, `require_approval`, `return_immediately` |
 | `a2a_task_status` | Fetch remote task state, message, and artifacts by `agent` + `task_id` |
 | `a2a_task_cancel` | Request cancellation of a remote task |
 
@@ -285,7 +327,10 @@ cargo test -p clawseed-tools --locked --features a2a \
 
 `a2a_e2e` covers the real HTTP/SSE client against the Axum server, the real
 `LocalA2aExecutor` with a mock OpenAI-compatible provider, task management,
-cancellation, subscriptions, and bearer auth.
+cancellation, subscriptions, and bearer auth. M2 coverage adds server task
+persistence/idempotency, restart recovery, input-required continuation,
+streaming progress metadata, local SQLite task/event persistence, background
+watcher SSE/polling, gateway task REST handlers, and Android task cards.
 
 Cross-device smoke test (Android emulator ↔ Windows desktop):
 
@@ -302,22 +347,31 @@ Without valid credentials the A2A task returns `TASK_STATE_FAILED`.
 
 ## Current Limitations
 
-The current milestone is a minimal A2A foundation:
+The M2 milestone adds durable task stores, long-task tracking, interactive
+continuation, streaming progress, and Android task cards, with these remaining
+gaps:
 
-- Task state is in-memory on the server; restart loses tasks. Gateway-managed
-  agents persist Agent Card snapshots under `gateway/a2a_cards.json`; the
-  client used by tools still caches Cards in memory and refreshes on agent
-  config changes or `refresh: true`.
 - Multiple server skills can be declared in `[a2a.server].skills`, but they
   all route to the same local agent executor; there is no per-skill handler
   routing yet.
-- No `input-required`/`auth-required` interactive flow, push notifications,
-  or durable idempotency deduplication yet.
+- `input-required` / `auth-required` continuation is protocol-complete and
+  exposed through REST/Android, but `auth-required` only retries with the
+  existing auth profile; interactive OAuth/credential refresh is not yet
+  implemented.
+- Server push notifications are not advertised (`capabilities.pushNotifications
+  = false`); completion updates are delivered via SSE/subscription, gateway
+  events, REST polling, and local Android notifications.
+- Local delegated tasks are persisted without automatic retention pruning yet;
+  server terminal tasks are pruned after 7 days. A management cleanup API is
+  planned.
 - Auth supports Bearer/API-Key only; no OAuth/mTLS/token exchange yet.
 - Agent Card signing is not yet implemented.
 - Only the JSON-RPC binding is implemented (REST/gRPC are future work).
-- `a2a_call` is blocking unless `return_immediately = true`; long-running
-  background task UI and SSE-driven chat updates are planned for a later
-  milestone.
-- Client TaskStore persistence, long-running task tracking, and Android task
-  cards are planned for M2.2.
+- Local approval pauses (`require_approval` + approve/reject APIs/UI) are
+  implemented; dedicated gateway `ToolApprovalGate`/nonce approval binding,
+  structured audit trail, and hardware-backed approvals remain M3 work.
+- The remote task card and `a2a_task_update` events are not automatically
+  injected as new chat messages; the model can query via `a2a_task_status`,
+  while users see task cards/notifications and REST events.
+- Gateway-managed Agent Card snapshots persist under `gateway/a2a_cards.json`;
+  the client used by tools still caches Cards in memory until refreshed.

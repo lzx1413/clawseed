@@ -4,6 +4,11 @@ import dev.clawseed.sdk.core.model.A2aAgentCreateRequest
 import dev.clawseed.sdk.core.model.A2aAgentList
 import dev.clawseed.sdk.core.model.A2aAgentResponse
 import dev.clawseed.sdk.core.model.A2aAgentUpdateRequest
+import dev.clawseed.sdk.core.model.A2aTaskDetail
+import dev.clawseed.sdk.core.model.A2aTaskInputRequest
+import dev.clawseed.sdk.core.model.A2aTaskList
+import dev.clawseed.sdk.core.model.A2aTaskRejectRequest
+import dev.clawseed.sdk.core.model.A2aTaskResponse
 import dev.clawseed.sdk.core.model.GatewayStatus
 import dev.clawseed.sdk.core.model.DirectoryListing
 import dev.clawseed.sdk.core.model.HealthInfo
@@ -588,6 +593,91 @@ class GatewayClient(
             Unit
         }
     }
+
+    /** Lists persisted local delegated A2A tasks. */
+    suspend fun a2aTasks(limit: Int = 50): Result<A2aTaskList> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks?limit=$limit")
+                .addAuth()
+                .build()
+            json.decodeFromString<A2aTaskList>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Loads one delegated task plus its event log. */
+    suspend fun a2aTask(taskId: String): Result<A2aTaskDetail> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}")
+                .addAuth()
+                .build()
+            json.decodeFromString<A2aTaskDetail>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Cancels a delegated task locally and remotely. */
+    suspend fun cancelA2aTask(taskId: String): Result<A2aTaskResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/cancel")
+                    .addAuth()
+                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
+            }
+        }
+
+    /** Answers an input-required task or retries an auth-required task. */
+    suspend fun continueA2aTask(
+        taskId: String,
+        message: String = "",
+        authRetry: Boolean = false,
+    ): Result<A2aTaskResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(
+                A2aTaskInputRequest.serializer(),
+                A2aTaskInputRequest(message = message, authRetry = authRetry),
+            )
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/input")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Approves a task paused in needs_approval and sends it remotely. */
+    suspend fun approveA2aTask(taskId: String): Result<A2aTaskResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/approve")
+                    .addAuth()
+                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
+            }
+        }
+
+    /** Rejects a task paused in needs_approval without sending it. */
+    suspend fun rejectA2aTask(taskId: String, reason: String? = null): Result<A2aTaskResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = json.encodeToString(
+                    A2aTaskRejectRequest.serializer(),
+                    A2aTaskRejectRequest(reason = reason?.takeIf { it.isNotBlank() }),
+                )
+                val req = Request.Builder()
+                    .url("$baseUrl/api/a2a/tasks/${java.net.URLEncoder.encode(taskId, "UTF-8")}/reject")
+                    .addAuth()
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                json.decodeFromString<A2aTaskResponse>(execute(req).getOrThrow())
+            }
+        }
 
     /** Retrieves the authenticated user's structured profile. */
     suspend fun userProfile(): Result<UserProfile> = withContext(Dispatchers.IO) {

@@ -8,6 +8,8 @@
 //! - Header sanitization (handled by axum/hyper)
 
 #[cfg(feature = "a2a")]
+mod a2a_runtime;
+#[cfg(feature = "a2a")]
 pub mod a2a_server;
 #[cfg(feature = "a2a")]
 mod a2a_tools;
@@ -841,6 +843,11 @@ pub async fn run_gateway(
         workspaces,
     };
 
+    #[cfg(feature = "a2a")]
+    if let Err(error) = a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        tracing::warn!(%error, "A2A task runtime initialization failed");
+    }
+
     // Maintenance only inspects memories already committed to SQLite, so it
     // can run concurrently with an active chat turn.
     memory_maintenance::spawn_scheduler(&state);
@@ -1109,6 +1116,24 @@ pub async fn run_gateway(
         .route(
             "/api/a2a/agents/{id}/refresh",
             post(api::handle_api_a2a_agent_refresh),
+        )
+        .route("/api/a2a/tasks", get(api::handle_api_a2a_tasks_list))
+        .route("/api/a2a/tasks/{id}", get(api::handle_api_a2a_task_get))
+        .route(
+            "/api/a2a/tasks/{id}/cancel",
+            post(api::handle_api_a2a_task_cancel),
+        )
+        .route(
+            "/api/a2a/tasks/{id}/input",
+            post(api::handle_api_a2a_task_input),
+        )
+        .route(
+            "/api/a2a/tasks/{id}/approve",
+            post(api::handle_api_a2a_task_approve),
+        )
+        .route(
+            "/api/a2a/tasks/{id}/reject",
+            post(api::handle_api_a2a_task_reject),
         );
 
     let inner = inner

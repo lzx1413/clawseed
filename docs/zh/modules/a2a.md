@@ -146,6 +146,12 @@ REST API 在运行时管理远端 Agent：
 | PATCH | `/api/a2a/agents/{id}` | 更新名称、信任级别、允许的 skill、鉴权档案或最大任务时长 |
 | POST | `/api/a2a/agents/{id}/refresh` | 刷新缓存的 Agent Card；失败时保留旧 Card 并记录 `last_error` |
 | DELETE | `/api/a2a/agents/{id}` | 删除 Agent 及其缓存的 Agent Card |
+| GET | `/api/a2a/tasks` | 列出持久化的本地委派任务（`limit`、`active`） |
+| GET | `/api/a2a/tasks/{id}` | 返回任务记录与事件日志（支持 `after_seq`） |
+| POST | `/api/a2a/tasks/{id}/cancel` | 取消本地/远端任务 |
+| POST | `/api/a2a/tasks/{id}/input` | 对 `input-required` 发送 `{message}`，对 `auth-required` 发送 `{auth_retry:true}` 重试 |
+| POST | `/api/a2a/tasks/{id}/approve` | 批准处于 `needs_approval` 的任务并发送到远端 |
+| POST | `/api/a2a/tasks/{id}/reject` | 拒绝处于 `needs_approval` 的任务（可选 `{reason}`），不发送远端 |
 
 行为说明：
 
@@ -199,6 +205,24 @@ REST API 在运行时管理远端 Agent：
   覆盖终态。
 - SSE 流发送 `task`、`statusUpdate`、`artifactUpdate` 类型的 JSON-RPC envelope，
   在终态状态更新后关闭。
+- **持久化任务与幂等**：服务端任务保存到
+  `<workspace>/gateway/a2a_server_tasks.db`。带相同
+  `message.metadata.request_id`（或 `request.request_id`）的重复 `SendMessage`
+  返回已有任务，不重复执行。服务重启后未完成任务会标记为
+  `TASK_STATE_FAILED` 并附带重启说明；启动时清理超过 7 天的终态任务。
+- **交互式继续**：`A2aExecutor` 可返回
+  `A2aExecutionOutput.interrupted = Some(InputRequired | AuthRequired)` 暂停任务
+  而不进入终态。后续携带相同 `message.task_id` 的 `SendMessage` 会沿用原
+  `context_id` 恢复任务、追加历史并返回同一任务 id；对终态或仍在执行的任务
+  继续发送会返回 `-32002`。
+- **本地审批暂停**：带 `require_approval: true` 的 `a2a_call` 会创建
+  `needs_approval` 状态的本地任务并立即返回，不联系远端；随后可通过任务 API/Android
+  任务卡片批准（按保存的原始消息与配置发送）或拒绝。
+- **流式进度**：`A2aExecutor::execute_streaming` 接收
+  `mpsc::Sender<A2aTaskProgress>`；`LocalA2aExecutor` 将 `TurnEvent` 文本增量
+  节流为文本进度，并将工具调用/结果映射为结构化进度。服务端以
+  `TaskStatusUpdateEvent.metadata.progress` 发送，任务保持 `WORKING`；最终状态和
+  artifact 会被持久化。
 
 ## A2A Client
 
@@ -215,6 +239,18 @@ REST API 在运行时管理远端 Agent：
 - 错误映射为稳定类别（`auth`、`timeout`、`network`、`task_not_found`、
   `task_not_cancelable`、`version_unsupported`、`policy_denied`、`too_large`
   等）并带 `retryable` 标记。
+- **本地持久化任务存储**：委派任务和追加式事件保存在
+  `<workspace>/gateway/a2a_tasks.db`（`a2a_local_tasks`、
+  `a2a_local_task_events`）。`a2a_call` 记录 `Draft -> Sending -> Running ->
+  Completed/Failed/WaitingInput/NeedsAuth`，提供稳定 `request_id` 幂等键，并可通过
+  远端 `task_id` 继续暂停的任务。
+- **后台观察器**：非终态任务（例如 `return_immediately = true`）由按
+  (store path, 本地 task id) 进程级去重的后台任务跟踪；优先使用
+  `SubscribeToTask` SSE，失败/结束回退到 `GetTask` 轮询，持久化进度、artifact
+  和终态；瞬时错误重试后仍失败才标记 failed。Gateway 观察器还会在事件通道广播
+  `a2a_task_update`（`task` + `event`）；Android 客户端在 A2A 设置页轮询
+  `/api/a2a/tasks` 显示任务卡片（进度、结果、错误、输入/鉴权/取消操作），并在
+  后台为终态或需要用户操作的更新发送通知。
 
 ### 出站 URL 安全策略
 
@@ -234,7 +270,7 @@ REST API 在运行时管理远端 Agent：
 | 工具 | 说明 |
 |---|---|
 | `a2a_list_agents` | 列出已配置远端 Agent 的可用性、信任级别、允许的 skill 与 Card 摘要；可选 `agent` 查看详情、`refresh` 绕过 Card 缓存 |
-| `a2a_call` | 按 `agent`/`skill`/`message` 委派任务；可选 `context_id`、`task_id`、`return_immediately` |
+| `a2a_call` | 按 `agent`/`skill`/`message` 委派任务；可选 `context_id`、`task_id`（继续）、`request_id`、`require_approval`、`return_immediately` |
 | `a2a_task_status` | 按 `agent` + `task_id` 查询远端任务状态、消息与 artifacts |
 | `a2a_task_cancel` | 请求取消远端任务 |
 
@@ -284,18 +320,23 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 
 ## 当前限制
 
-当前版本是最小 A2A 基础实现：
+M2 里程碑已加入持久化任务存储、长任务跟踪、交互式继续、流式进度和 Android
+任务卡片，仍有以下限制：
 
-- 服务端任务表保存在内存中，重启会丢失任务；Gateway 管理的 Agent Card 快照持久化到
-  `gateway/a2a_cards.json`；工具使用的客户端仍为内存缓存，在 Agent 配置变更或
-  `refresh: true` 时刷新；
-- 可在 `[a2a.server].skills` 配置多个 skill，但都路由到同一个本地 Agent 执行器，
-  尚无按 skill 分派不同 handler 的能力；
-- 尚未支持 `input-required`/`auth-required` 交互流程、push notifications 以及
-  持久化幂等去重；
-- 鉴权仅支持 Bearer/API Key，尚未支持 OAuth/mTLS/token exchange；
-- Agent Card 签名尚未实现；
-- 仅实现 JSON-RPC 绑定（REST/gRPC 为后续工作）；
-- `a2a_call` 默认阻塞，除非设置 `return_immediately = true`；长任务的后台 UI
-  和 SSE 驱动的聊天更新在后续里程碑实现；
-- 客户端 TaskStore 持久化、长任务跟踪和 Android 任务卡片计划在 M2.2 实现。
+- 可在 `[a2a.server].skills` 配置多个 skill，但仍全部路由到同一本地 Agent 执行器，
+  尚无按 skill 分派 handler。
+- `input-required` / `auth-required` 继续流程已通过协议、REST 与 Android UI 打通，
+  但 `auth-required` 只用已有鉴权档案重试；尚未实现交互式 OAuth/凭证刷新。
+- 服务端未声明 push notifications（`capabilities.pushNotifications = false`）；
+  完成更新通过 SSE/subscription、Gateway 事件、REST 轮询和 Android 本地通知传递。
+- 本地委派任务已持久化但暂无自动清理策略；服务端终态任务启动时清理 7 天前数据，
+  后续计划增加管理清理 API。
+- 鉴权仅支持 Bearer/API Key，尚未支持 OAuth/mTLS/token exchange。
+- Agent Card 签名尚未实现。
+- 仅实现 JSON-RPC 绑定（REST/gRPC 为后续工作）。
+- 已支持本地审批暂停（`require_approval` + approve/reject API/UI）；Gateway
+  `ToolApprovalGate`/nonce 绑定、结构化审计以及硬件密钥审批仍属于 M3 工作。
+- 远端任务卡片与 `a2a_task_update` 事件不会自动注入为新聊天消息；模型可通过
+  `a2a_task_status` 查询，用户通过任务卡片/通知和 REST 事件查看。
+- Gateway 管理的 Agent Card 快照持久化在 `gateway/a2a_cards.json`；工具使用的客户端
+  仍为内存缓存，直到刷新。

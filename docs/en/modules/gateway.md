@@ -184,12 +184,14 @@ Agent2Agent server through the separate `clawseed a2a-serve` subcommand:
   `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, and
   `SubscribeToTask`.
 
-Tasks are tracked in memory, run through `LocalA2aExecutor` (real ClawSeed
-Agent), and may stream SSE updates. Optional bearer auth is configured with
+Tasks are persisted in `<workspace>/gateway/a2a_server_tasks.db`, run through
+`LocalA2aExecutor` (real ClawSeed Agent), and stream SSE updates/progress. Optional bearer auth is configured with
 `--token-env`; non-loopback binds without a token are refused. Gateway REST
 also exposes `/api/a2a/agents` (GET/POST), `/api/a2a/agents/{id}`
-(PATCH/DELETE), and `/api/a2a/agents/{id}/refresh` for runtime agent setup and
-cached Agent Card management. See [A2A Client and Server](a2a.md) for
+(PATCH/DELETE), `/api/a2a/agents/{id}/refresh`, and the persisted task API
+under `/api/a2a/tasks`, `/api/a2a/tasks/{id}`, `/api/a2a/tasks/{id}/cancel`,
+`/api/a2a/tasks/{id}/input`, `/api/a2a/tasks/{id}/approve`, and
+`/api/a2a/tasks/{id}/reject`. See [A2A Client and Server](a2a.md) for
 configuration and limitations.
 
 ### remote_tool.rs — Remote Tool Bridge

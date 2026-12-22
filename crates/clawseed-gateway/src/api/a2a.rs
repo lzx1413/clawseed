@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use clawseed_a2a::{A2aClient, A2aError, AgentCard, resolve_card_url};
@@ -641,4 +641,186 @@ pub async fn handle_api_a2a_agent_delete(
         tracing::warn!(%error, "failed to remove A2A card snapshot");
     }
     json_ok(json!({"status": "ok", "deleted": agent_id}))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskListQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskEventsQuery {
+    #[serde(default)]
+    pub after_seq: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskInputRequest {
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub auth_retry: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskRejectRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+fn task_error_response(error: A2aError) -> Response {
+    let status = match error.category() {
+        "invalid_arguments" | "invalid_state" => StatusCode::BAD_REQUEST,
+        "store_error" => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(json!({
+            "error": error.to_string(),
+            "category": error.category(),
+            "retryable": error.is_retryable(),
+        })),
+    )
+        .into_response()
+}
+
+/// GET /api/a2a/tasks — list persisted delegated tasks, newest first.
+pub async fn handle_api_a2a_tasks_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TaskListQuery>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    match runtime.list_tasks(limit) {
+        Ok(mut tasks) => {
+            if query.active.unwrap_or(false) {
+                tasks.retain(|task| !task.state.is_terminal());
+            }
+            json_ok(json!({"tasks": tasks}))
+        }
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// GET /api/a2a/tasks/{id} — task record plus event log.
+pub async fn handle_api_a2a_task_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Query(query): Query<TaskEventsQuery>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    let task = match runtime.get_task(&task_id) {
+        Ok(Some(task)) => task,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": format!("unknown A2A task '{task_id}'")})),
+            )
+                .into_response();
+        }
+        Err(error) => return task_error_response(error),
+    };
+    match runtime.list_events(&task_id, query.after_seq) {
+        Ok(events) => json_ok(json!({"task": task, "events": events})),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// POST /api/a2a/tasks/{id}/cancel — cancel local and remote task.
+pub async fn handle_api_a2a_task_cancel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    match runtime.cancel_task(&task_id).await {
+        Ok(task) => json_ok(json!({"status": "ok", "task": task})),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// POST /api/a2a/tasks/{id}/input — answer input-required or retry auth-required task.
+pub async fn handle_api_a2a_task_input(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<TaskInputRequest>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    match runtime
+        .continue_task(&task_id, &request.message, request.auth_retry)
+        .await
+    {
+        Ok(task) => json_ok(json!({"status": "ok", "task": task})),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// POST /api/a2a/tasks/{id}/approve — approve a task paused for local approval.
+pub async fn handle_api_a2a_task_approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    match runtime.approve_task(&task_id).await {
+        Ok(task) => json_ok(json!({"status": "ok", "task": task})),
+        Err(error) => task_error_response(error),
+    }
+}
+
+/// POST /api/a2a/tasks/{id}/reject — reject a task paused for local approval.
+pub async fn handle_api_a2a_task_reject(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<TaskRejectRequest>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let runtime = match crate::a2a_runtime::A2aTaskRuntime::ensure(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return task_error_response(error),
+    };
+    match runtime.reject_task(&task_id, request.reason.as_deref()) {
+        Ok(task) => json_ok(json!({"status": "ok", "task": task})),
+        Err(error) => task_error_response(error),
+    }
 }

@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -28,6 +30,7 @@ use clawseed_api::user_profile::UserContext;
 use clawseed_config::schema::{A2aServerConfig, Config};
 use futures_util::stream;
 use parking_lot::{Mutex, RwLock};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -66,6 +69,23 @@ impl Default for A2aServerOptions {
 pub struct A2aExecutionOutput {
     pub text: String,
     pub artifacts: Vec<Artifact>,
+    /// When set to `InputRequired` or `AuthRequired`, the task pauses
+    /// without becoming terminal and can be resumed by a continuation
+    /// `SendMessage` carrying the same `task_id`.
+    pub interrupted: Option<TaskState>,
+}
+
+/// Incremental progress emitted by an executor while a task runs.
+#[derive(Debug, Clone)]
+pub enum A2aTaskProgress {
+    Text {
+        delta: String,
+    },
+    Progress {
+        kind: String,
+        message: String,
+        data: Option<Value>,
+    },
 }
 
 /// Executes one A2A task against a local runtime.
@@ -78,6 +98,19 @@ pub trait A2aExecutor: Send + Sync {
         message: &Message,
         cancel: CancellationToken,
     ) -> Result<A2aExecutionOutput, String>;
+
+    /// Optional streaming variant. The default delegates to `execute`.
+    async fn execute_streaming(
+        &self,
+        task_id: &str,
+        context_id: &str,
+        message: &Message,
+        cancel: CancellationToken,
+        progress: mpsc::Sender<A2aTaskProgress>,
+    ) -> Result<A2aExecutionOutput, String> {
+        let _ = progress;
+        self.execute(task_id, context_id, message, cancel).await
+    }
 }
 
 /// Executor backed by the real ClawSeed agent runtime.
@@ -96,9 +129,22 @@ impl A2aExecutor for LocalA2aExecutor {
     async fn execute(
         &self,
         task_id: &str,
+        context_id: &str,
+        message: &Message,
+        cancel: CancellationToken,
+    ) -> Result<A2aExecutionOutput, String> {
+        let (progress, _rx) = mpsc::channel(1);
+        self.execute_streaming(task_id, context_id, message, cancel, progress)
+            .await
+    }
+
+    async fn execute_streaming(
+        &self,
+        task_id: &str,
         _context_id: &str,
         message: &Message,
         cancel: CancellationToken,
+        progress: mpsc::Sender<A2aTaskProgress>,
     ) -> Result<A2aExecutionOutput, String> {
         let text = message_text(message);
         if text.trim().is_empty() {
@@ -117,8 +163,45 @@ impl A2aExecutor for LocalA2aExecutor {
         let forward = tokio::spawn(async move {
             let mut collected = String::new();
             while let Some(event) = rx.recv().await {
-                if let TurnEvent::Chunk { delta } = event {
-                    collected.push_str(&delta);
+                match event {
+                    TurnEvent::Chunk { delta } => {
+                        collected.push_str(&delta);
+                        let _ = progress.send(A2aTaskProgress::Text { delta }).await;
+                    }
+                    TurnEvent::ToolCall { name, args, .. } => {
+                        let args_text = truncate_chars(&args.to_string(), 240);
+                        let _ = progress
+                            .send(A2aTaskProgress::Progress {
+                                kind: "tool_call".into(),
+                                message: name.clone(),
+                                data: Some(json!({"tool": name, "arguments": args_text})),
+                            })
+                            .await;
+                    }
+                    TurnEvent::ToolResult {
+                        name,
+                        output,
+                        success,
+                        ..
+                    } => {
+                        let status = match success {
+                            Some(false) => "failed",
+                            _ => "ok",
+                        };
+                        let summary = truncate_chars(&output, 240);
+                        let _ = progress
+                            .send(A2aTaskProgress::Progress {
+                                kind: "tool_result".into(),
+                                message: format!("{name} ({status})"),
+                                data: Some(json!({
+                                    "tool": name,
+                                    "success": success,
+                                    "summary": summary,
+                                })),
+                            })
+                            .await;
+                    }
+                    _ => {}
                 }
             }
             collected
@@ -135,6 +218,7 @@ impl A2aExecutor for LocalA2aExecutor {
                 Ok(A2aExecutionOutput {
                     text,
                     artifacts: Vec::new(),
+                    interrupted: None,
                 })
             }
             Err(error) => {
@@ -161,9 +245,123 @@ pub fn message_text(message: &Message) -> String {
         .join("\n")
 }
 
+pub struct ServerTaskStore {
+    conn: Mutex<Connection>,
+}
+
+impl ServerTaskStore {
+    fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS a2a_server_tasks (
+                task_id TEXT PRIMARY KEY,
+                request_id TEXT UNIQUE,
+                task_json TEXT NOT NULL,
+                terminal INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_a2a_server_tasks_request
+                ON a2a_server_tasks(request_id);
+            "#,
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn open_in_workspace(workspace: &Path) -> anyhow::Result<Self> {
+        Self::open(&workspace.join("gateway").join("a2a_server_tasks.db"))
+    }
+
+    fn save(&self, task: &Task, request_id: Option<&str>, terminal: bool) -> anyhow::Result<()> {
+        let json = serde_json::to_string(task)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            r#"
+            INSERT INTO a2a_server_tasks
+                (task_id, request_id, task_json, terminal, updated_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(task_id) DO UPDATE SET
+                request_id = COALESCE(excluded.request_id, a2a_server_tasks.request_id),
+                task_json = excluded.task_json,
+                terminal = excluded.terminal,
+                updated_at_ms = excluded.updated_at_ms
+            "#,
+            params![
+                task.id,
+                request_id,
+                json,
+                if terminal { 1 } else { 0 },
+                now_ms() as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn load_with_request_ids(&self) -> anyhow::Result<Vec<(Task, Option<String>)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT task_json, request_id FROM a2a_server_tasks ORDER BY updated_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (json, request_id) = row?;
+            out.push((serde_json::from_str(&json)?, request_id));
+        }
+        Ok(out)
+    }
+
+    fn find_by_request_id(&self, request_id: &str) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT task_id FROM a2a_server_tasks WHERE request_id = ?1",
+            params![request_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    fn prune_terminal_before(&self, cutoff_ms: u64) -> anyhow::Result<usize> {
+        let conn = self.conn.lock();
+        let deleted = conn.execute(
+            "DELETE FROM a2a_server_tasks WHERE terminal = 1 AND updated_at_ms < ?1",
+            params![cutoff_ms as i64],
+        )?;
+        Ok(deleted)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str("...[truncated]");
+    out
+}
+
 struct TaskRecord {
     task_id: String,
     context_id: String,
+    request_id: Option<String>,
+    store: Option<Arc<ServerTaskStore>>,
     inner: Mutex<TaskRecordInner>,
     cancel: CancellationToken,
     events: broadcast::Sender<StreamResponse>,
@@ -181,6 +379,8 @@ impl TaskRecord {
         context_id: String,
         initial_message: Message,
         metadata: Option<Value>,
+        store: Option<Arc<ServerTaskStore>>,
+        request_id: Option<String>,
     ) -> Self {
         let (events, _) = broadcast::channel(64);
         let (terminal_tx, _) = watch::channel(false);
@@ -196,9 +396,11 @@ impl TaskRecord {
             history: vec![initial_message],
             metadata,
         };
-        Self {
+        let record = Self {
             task_id,
             context_id,
+            request_id,
+            store,
             inner: Mutex::new(TaskRecordInner {
                 task,
                 terminal: false,
@@ -206,7 +408,90 @@ impl TaskRecord {
             cancel: CancellationToken::new(),
             events,
             terminal_tx,
+        };
+        record.persist(&record.snapshot());
+        record
+    }
+
+    fn from_task(
+        task: Task,
+        terminal: bool,
+        store: Option<Arc<ServerTaskStore>>,
+        request_id: Option<String>,
+    ) -> Self {
+        let (events, _) = broadcast::channel(64);
+        let (terminal_tx, _) = watch::channel(terminal);
+        let task_id = task.id.clone();
+        let context_id = task.context_id.clone().unwrap_or_default();
+        Self {
+            task_id,
+            context_id,
+            request_id,
+            store,
+            inner: Mutex::new(TaskRecordInner { task, terminal }),
+            cancel: CancellationToken::new(),
+            events,
+            terminal_tx,
         }
+    }
+
+    fn persist(&self, task: &Task) {
+        if let Some(store) = &self.store
+            && let Err(error) = store.save(
+                task,
+                self.request_id.as_deref(),
+                task.status.state.is_terminal(),
+            )
+        {
+            tracing::warn!(%error, task_id = %task.id, "Failed to persist A2A server task");
+        }
+    }
+
+    fn push_history(&self, message: Message) {
+        let task = {
+            let mut inner = self.inner.lock();
+            if inner.terminal {
+                return;
+            }
+            inner.task.history.push(message);
+            inner.task.clone()
+        };
+        self.persist(&task);
+    }
+
+    /// Clear the settled flag before resuming an interrupted task so a
+    /// blocking `SendMessage` waits for the new execution to settle.
+    fn mark_resuming(&self) {
+        self.terminal_tx.send_replace(false);
+    }
+
+    fn emit_progress(&self, kind: &str, message: &str, data: Option<Value>) {
+        let event = {
+            let inner = self.inner.lock();
+            if inner.terminal {
+                return;
+            }
+            StreamResponse {
+                status_update: Some(TaskStatusUpdateEvent {
+                    task_id: self.task_id.clone(),
+                    context_id: Some(self.context_id.clone()),
+                    status: TaskStatus {
+                        state: TaskState::Working,
+                        message: None,
+                        timestamp: Some(timestamp()),
+                    },
+                    metadata: Some(json!({
+                        "progress": {
+                            "kind": kind,
+                            "message": message,
+                            "data": data,
+                        }
+                    })),
+                }),
+                ..StreamResponse::default()
+            }
+        };
+        let _ = self.events.send(event);
     }
 
     fn snapshot(&self) -> Task {
@@ -234,7 +519,7 @@ impl TaskRecord {
     }
 
     fn update_status(&self, state: TaskState, message: Option<Message>) -> StreamResponse {
-        let (event, notify, already_terminal) = {
+        let (event, notify, already_terminal, persisted) = {
             let mut inner = self.inner.lock();
             if inner.terminal {
                 let current = StreamResponse {
@@ -246,9 +531,10 @@ impl TaskRecord {
                     }),
                     ..StreamResponse::default()
                 };
-                (current, false, true)
+                (current, false, true, None)
             } else {
                 let terminal = state.is_terminal();
+                let interrupted = state.is_interrupted();
                 inner.task.status = TaskStatus {
                     state,
                     message: message.clone(),
@@ -262,6 +548,7 @@ impl TaskRecord {
                 if terminal {
                     inner.terminal = true;
                 }
+                let persisted = inner.task.clone();
                 let event = StreamResponse {
                     status_update: Some(TaskStatusUpdateEvent {
                         task_id: self.task_id.clone(),
@@ -271,23 +558,28 @@ impl TaskRecord {
                     }),
                     ..StreamResponse::default()
                 };
-                (event, terminal, false)
+                (event, terminal || interrupted, false, Some(persisted))
             }
         };
+        if let Some(task) = &persisted {
+            self.persist(task);
+        }
         if !already_terminal {
             let _ = self.events.send(event.clone());
             if notify {
-                let _ = self.terminal_tx.send(true);
+                self.terminal_tx.send_replace(true);
+            } else {
+                self.terminal_tx.send_replace(false);
             }
         }
         event
     }
 
     fn add_artifact(&self, artifact: Artifact) -> StreamResponse {
-        let event = {
+        let (event, task) = {
             let mut inner = self.inner.lock();
             inner.task.artifacts.push(artifact.clone());
-            StreamResponse {
+            let event = StreamResponse {
                 artifact_update: Some(TaskArtifactUpdateEvent {
                     task_id: self.task_id.clone(),
                     context_id: Some(self.context_id.clone()),
@@ -297,8 +589,10 @@ impl TaskRecord {
                     metadata: None,
                 }),
                 ..StreamResponse::default()
-            }
+            };
+            (event, inner.task.clone())
         };
+        self.persist(&task);
         let _ = self.events.send(event.clone());
         event
     }
@@ -312,6 +606,8 @@ struct A2aServerState {
     executor: Arc<dyn A2aExecutor>,
     card: AgentCard,
     tasks: RwLock<HashMap<String, Arc<TaskRecord>>>,
+    request_ids: RwLock<HashMap<String, String>>,
+    store: Option<Arc<ServerTaskStore>>,
     token: Option<String>,
 }
 
@@ -331,10 +627,56 @@ pub fn build_router_with_config(
     token: Option<String>,
     server: &A2aServerConfig,
 ) -> Router {
+    build_router_with_config_and_store(executor, public_url, token, server, None)
+}
+
+/// Build the router with an optional durable server task store.
+pub fn build_router_with_config_and_store(
+    executor: Arc<dyn A2aExecutor>,
+    public_url: String,
+    token: Option<String>,
+    server: &A2aServerConfig,
+    store: Option<Arc<ServerTaskStore>>,
+) -> Router {
+    let mut tasks = HashMap::new();
+    let mut request_ids = HashMap::new();
+    if let Some(store) = &store {
+        match store.load_with_request_ids() {
+            Ok(items) => {
+                for (mut task, request_id) in items {
+                    if !task.status.state.is_terminal() {
+                        task.status = TaskStatus {
+                            state: TaskState::Failed,
+                            message: Some(Message::agent(vec![Part::text(
+                                "server restarted before task completed",
+                            )])),
+                            timestamp: Some(timestamp()),
+                        };
+                        if let Err(error) = store.save(&task, request_id.as_deref(), true) {
+                            tracing::warn!(%error, task_id = %task.id, "Failed to persist interrupted restart state");
+                        }
+                    }
+                    if let Some(rid) = &request_id {
+                        request_ids.insert(rid.clone(), task.id.clone());
+                    }
+                    let record = Arc::new(TaskRecord::from_task(
+                        task.clone(),
+                        true,
+                        Some(Arc::clone(store)),
+                        request_id,
+                    ));
+                    tasks.insert(task.id.clone(), record);
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Failed to load persisted A2A server tasks"),
+        }
+    }
     let state = Arc::new(A2aServerState {
         executor,
         card: build_card(public_url, server, token.is_some()),
-        tasks: RwLock::new(HashMap::new()),
+        tasks: RwLock::new(tasks),
+        request_ids: RwLock::new(request_ids),
+        store,
         token,
     });
     Router::new()
@@ -622,21 +964,97 @@ fn validate_requested_skill(
     Ok(())
 }
 
-fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> (Arc<TaskRecord>, Message) {
+fn request_id_from(request: &SendMessageRequest) -> Option<String> {
+    request
+        .message
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("request_id"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("request_id"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn create_task(state: &A2aServerState, request: &SendMessageRequest) -> Arc<TaskRecord> {
     let task_id = Uuid::new_v4().to_string();
     let message = request.message.clone();
     let context_id = message
         .context_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let request_id = request_id_from(request);
     let record = Arc::new(TaskRecord::new(
         task_id.clone(),
         context_id,
-        message.clone(),
+        message,
         request.metadata.clone(),
+        state.store.clone(),
+        request_id.clone(),
     ));
-    state.tasks.write().insert(task_id, Arc::clone(&record));
-    (record, message)
+    state
+        .tasks
+        .write()
+        .insert(task_id.clone(), Arc::clone(&record));
+    if let Some(request_id) = request_id {
+        state.request_ids.write().insert(request_id, task_id);
+    }
+    record
+}
+
+fn prepare_task(
+    state: &A2aServerState,
+    request: &SendMessageRequest,
+) -> Result<(Arc<TaskRecord>, Option<Message>), RpcError> {
+    let incoming = request.message.clone();
+    if let Some(task_id) = incoming
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let record = get_record(state, task_id)?;
+        if record.is_terminal() {
+            return Err(RpcError::new(-32002, "Task is not accepting messages"));
+        }
+        let current = record.snapshot().status.state;
+        if !current.is_interrupted() {
+            return Err(RpcError::new(
+                -32002,
+                format!("Task is not waiting for input ({})", current.as_str()),
+            ));
+        }
+        record.push_history(incoming.clone());
+        record.mark_resuming();
+        return Ok((record, Some(incoming)));
+    }
+    if let Some(request_id) = request_id_from(request) {
+        let existing_id = state
+            .request_ids
+            .read()
+            .get(&request_id)
+            .cloned()
+            .or_else(|| {
+                state
+                    .store
+                    .as_ref()
+                    .and_then(|store| store.find_by_request_id(&request_id).ok().flatten())
+            });
+        if let Some(existing_id) = existing_id
+            && let Some(record) = state.tasks.read().get(&existing_id).cloned()
+        {
+            return Ok((record, None));
+        }
+    }
+    let record = create_task(state, request);
+    Ok((record, Some(incoming)))
 }
 
 fn spawn_task(state: Arc<A2aServerState>, record: Arc<TaskRecord>, message: Message) {
@@ -645,22 +1063,64 @@ fn spawn_task(state: Arc<A2aServerState>, record: Arc<TaskRecord>, message: Mess
         if record.is_terminal() {
             return;
         }
+        let (progress_tx, mut progress_rx) = mpsc::channel::<A2aTaskProgress>(256);
+        let record_progress = Arc::clone(&record);
+        let progress_handle = tokio::spawn(async move {
+            let mut text = String::new();
+            let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+            while let Some(progress) = progress_rx.recv().await {
+                match progress {
+                    A2aTaskProgress::Text { delta } => {
+                        text.push_str(&delta);
+                        if last_emit.elapsed() >= Duration::from_millis(150) {
+                            let message = truncate_chars(&text, 240);
+                            record_progress.emit_progress("text", &message, None);
+                            text.clear();
+                            last_emit = std::time::Instant::now();
+                        }
+                    }
+                    A2aTaskProgress::Progress {
+                        kind,
+                        message,
+                        data,
+                    } => {
+                        if !text.is_empty() {
+                            let text_message = truncate_chars(&text, 240);
+                            record_progress.emit_progress("text", &text_message, None);
+                            text.clear();
+                        }
+                        let message = truncate_chars(&message, 240);
+                        record_progress.emit_progress(&kind, &message, data);
+                        last_emit = std::time::Instant::now();
+                    }
+                }
+            }
+            if !text.is_empty() {
+                let message = truncate_chars(&text, 240);
+                record_progress.emit_progress("text", &message, None);
+            }
+        });
         let result = state
             .executor
-            .execute(
+            .execute_streaming(
                 &record.task_id,
                 &record.context_id,
                 &message,
                 record.cancel.clone(),
+                progress_tx,
             )
             .await;
+        let _ = progress_handle.await;
         if record.is_terminal() {
             return;
         }
         match result {
             Ok(output) => {
                 let mut artifacts = output.artifacts;
-                if artifacts.is_empty() && !output.text.trim().is_empty() {
+                if artifacts.is_empty()
+                    && !output.text.trim().is_empty()
+                    && output.interrupted.is_none()
+                {
                     artifacts.push(Artifact {
                         artifact_id: Uuid::new_v4().to_string(),
                         name: Some("result".into()),
@@ -678,7 +1138,11 @@ fn spawn_task(state: Arc<A2aServerState>, record: Arc<TaskRecord>, message: Mess
                 } else {
                     Some(Message::agent(vec![Part::text(output.text)]))
                 };
-                record.update_status(TaskState::Completed, message);
+                if let Some(interrupted) = output.interrupted.filter(TaskState::is_interrupted) {
+                    record.update_status(interrupted, message);
+                } else {
+                    record.update_status(TaskState::Completed, message);
+                }
             }
             Err(error) => {
                 let message = Message::agent(vec![Part::text(error)]);
@@ -698,8 +1162,10 @@ async fn handle_send_message(
         .configuration
         .as_ref()
         .is_some_and(|configuration| configuration.return_immediately);
-    let (record, message) = create_task(state, &request);
-    spawn_task(Arc::clone(state), Arc::clone(&record), message);
+    let (record, spawn_message) = prepare_task(state, &request)?;
+    if let Some(message) = spawn_message {
+        spawn_task(Arc::clone(state), Arc::clone(&record), message);
+    }
     if !return_immediately {
         record.wait_terminal().await;
     }
@@ -719,13 +1185,15 @@ async fn handle_streaming_message(
 ) -> Result<RpcReply, RpcError> {
     let request = parse_send_request(params)?;
     validate_requested_skill(state, &request)?;
-    let (record, message) = create_task(state, &request);
+    let (record, spawn_message) = prepare_task(state, &request)?;
     let receiver = record.subscribe();
     let initial = StreamResponse {
         task: Some(record.snapshot()),
         ..StreamResponse::default()
     };
-    spawn_task(Arc::clone(state), record, message);
+    if let Some(message) = spawn_message {
+        spawn_task(Arc::clone(state), record, message);
+    }
     Ok(RpcReply::Stream(Box::new(initial), receiver))
 }
 
@@ -870,9 +1338,14 @@ fn sse_response(
         id: Value,
     }
 
+    let initial_terminal = is_terminal_event(&initial);
     let state = SseState {
         initial: Some(initial),
-        receiver: Some(receiver),
+        receiver: if initial_terminal {
+            None
+        } else {
+            Some(receiver)
+        },
         id,
     };
 
@@ -992,8 +1465,23 @@ pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Re
         &options.host,
         actual_port,
     );
+    let server_store = ServerTaskStore::open_in_workspace(&config.workspace_dir)
+        .context("failed to open A2A server task store")?;
+    if let Ok(pruned) =
+        server_store.prune_terminal_before(now_ms().saturating_sub(7 * 24 * 60 * 60 * 1000))
+        && pruned > 0
+    {
+        tracing::info!(pruned, "Pruned stale A2A server tasks");
+    }
+    let server_store = Arc::new(server_store);
     let executor = Arc::new(LocalA2aExecutor::new(config));
-    let router = build_router_with_config(executor, public_url.clone(), token, &server_config);
+    let router = build_router_with_config_and_store(
+        executor,
+        public_url.clone(),
+        token,
+        &server_config,
+        Some(server_store),
+    );
     tracing::info!(
         address = %listener.local_addr()?,
         interface = %public_url,
@@ -1006,7 +1494,7 @@ pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clawseed_a2a::A2aClient;
+    use clawseed_a2a::{A2aClient, SendMessageConfiguration};
     use clawseed_config::schema::{A2aAgentConfig, A2aConfig};
     use futures_util::StreamExt;
 
@@ -1024,6 +1512,7 @@ mod tests {
             Ok(A2aExecutionOutput {
                 text: format!("echo: {}", message_text(message)),
                 artifacts: Vec::new(),
+                interrupted: None,
             })
         }
     }
@@ -1187,6 +1676,8 @@ mod tests {
             executor: Arc::new(EchoExecutor),
             card,
             tasks: RwLock::new(HashMap::new()),
+            request_ids: RwLock::new(HashMap::new()),
+            store: None,
             token: None,
         };
         let valid = SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "hi", "req");
@@ -1194,5 +1685,344 @@ mod tests {
         let invalid = SendMessageRequest::for_skill("missing", "hi", "req");
         let error = validate_requested_skill(&state, &invalid).unwrap_err();
         assert_eq!(error.code, -32602);
+    }
+
+    struct CountingExecutor {
+        count: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl A2aExecutor for CountingExecutor {
+        async fn execute(
+            &self,
+            _task_id: &str,
+            _context_id: &str,
+            message: &Message,
+            _cancel: CancellationToken,
+        ) -> Result<A2aExecutionOutput, String> {
+            let n = self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(A2aExecutionOutput {
+                text: format!("count={n} {}", message_text(message)),
+                artifacts: Vec::new(),
+                interrupted: None,
+            })
+        }
+    }
+
+    struct InterruptExecutor {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl A2aExecutor for InterruptExecutor {
+        async fn execute(
+            &self,
+            _task_id: &str,
+            _context_id: &str,
+            message: &Message,
+            _cancel: CancellationToken,
+        ) -> Result<A2aExecutionOutput, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let text = message_text(message);
+            if text.contains("need input") && !text.contains("answer") {
+                Ok(A2aExecutionOutput {
+                    text: "please provide more input".into(),
+                    artifacts: Vec::new(),
+                    interrupted: Some(TaskState::InputRequired),
+                })
+            } else {
+                Ok(A2aExecutionOutput {
+                    text: format!("done: {text}"),
+                    artifacts: Vec::new(),
+                    interrupted: None,
+                })
+            }
+        }
+    }
+
+    struct ProgressExecutor;
+
+    #[async_trait]
+    impl A2aExecutor for ProgressExecutor {
+        async fn execute(
+            &self,
+            task_id: &str,
+            context_id: &str,
+            message: &Message,
+            cancel: CancellationToken,
+        ) -> Result<A2aExecutionOutput, String> {
+            let (tx, mut rx) = mpsc::channel(8);
+            let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let result = self
+                .execute_streaming(task_id, context_id, message, cancel, tx)
+                .await;
+            let _ = drain.await;
+            result
+        }
+
+        async fn execute_streaming(
+            &self,
+            _task_id: &str,
+            _context_id: &str,
+            _message: &Message,
+            _cancel: CancellationToken,
+            progress: mpsc::Sender<A2aTaskProgress>,
+        ) -> Result<A2aExecutionOutput, String> {
+            let _ = progress
+                .send(A2aTaskProgress::Text {
+                    delta: "halfway".into(),
+                })
+                .await;
+            let _ = progress
+                .send(A2aTaskProgress::Progress {
+                    kind: "tool_call".into(),
+                    message: "shell".into(),
+                    data: Some(json!({"tool": "shell"})),
+                })
+                .await;
+            Ok(A2aExecutionOutput {
+                text: "progress done".into(),
+                artifacts: Vec::new(),
+                interrupted: None,
+            })
+        }
+    }
+
+    struct SlowExecutor;
+
+    #[async_trait]
+    impl A2aExecutor for SlowExecutor {
+        async fn execute(
+            &self,
+            _task_id: &str,
+            _context_id: &str,
+            _message: &Message,
+            cancel: CancellationToken,
+        ) -> Result<A2aExecutionOutput, String> {
+            tokio::select! {
+                _ = cancel.cancelled() => Ok(A2aExecutionOutput { text: "canceled".into(), artifacts: Vec::new(), interrupted: None }),
+                _ = tokio::time::sleep(Duration::from_secs(30)) => Ok(A2aExecutionOutput { text: "too late".into(), artifacts: Vec::new(), interrupted: None }),
+            }
+        }
+    }
+
+    async fn spawn_router_with_store(
+        executor: Arc<dyn A2aExecutor>,
+        store: Arc<ServerTaskStore>,
+    ) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router_with_config_and_store(
+            executor,
+            format!("http://{addr}/a2a"),
+            None,
+            &A2aServerConfig::default(),
+            Some(store),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn server_task_store_survives_restart_and_request_id_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("gateway").join("a2a_server_tasks.db");
+        let executor = Arc::new(CountingExecutor {
+            count: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let store = Arc::new(ServerTaskStore::open(&db_path).unwrap());
+        let addr = spawn_router_with_store(executor.clone(), Arc::clone(&store)).await;
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+
+        let first = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "idempotent", "idem-1"),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(first.status.state, TaskState::Completed);
+        assert!(first.artifacts[0].summary().contains("count=1"));
+
+        let second = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "idempotent", "idem-1"),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(executor.count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A fresh router opening the same SQLite store can still query the task.
+        let restarted_store = Arc::new(ServerTaskStore::open(&db_path).unwrap());
+        let restarted_addr =
+            spawn_router_with_store(Arc::new(EchoExecutor), Arc::clone(&restarted_store)).await;
+        let restarted_client = client_for(restarted_addr);
+        let restarted_agent = restarted_client.agent_config("local").unwrap().clone();
+        let fetched = restarted_client
+            .get_task(&restarted_agent, &first.id, None)
+            .await
+            .unwrap();
+        assert_eq!(fetched.id, first.id);
+        assert_eq!(fetched.status.state, TaskState::Completed);
+        let listed = restarted_client
+            .list_tasks(&restarted_agent, ListTasksRequest::default())
+            .await
+            .unwrap();
+        assert!(listed.tasks.iter().any(|task| task.id == first.id));
+    }
+
+    #[tokio::test]
+    async fn interrupted_task_continues_with_same_task_id() {
+        let executor = Arc::new(InterruptExecutor {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let addr = spawn_router_with_store(executor.clone(), {
+            let dir = tempfile::tempdir().unwrap();
+            Arc::new(ServerTaskStore::open_in_workspace(dir.path()).unwrap())
+        })
+        .await;
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+
+        let paused = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(
+                    CLAWSEED_A2A_SKILL_ID,
+                    "need input please",
+                    "continue-1",
+                ),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(paused.status.state, TaskState::InputRequired);
+        assert!(paused.status.message.is_some());
+        let remote_id = paused.id.clone();
+        let context_id = paused.context_id.clone();
+
+        let continued = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "answer yes", "continue-2")
+                    .for_task(&remote_id, context_id.as_deref()),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(continued.id, remote_id);
+        assert_eq!(continued.status.state, TaskState::Completed);
+        assert!(
+            continued.artifacts[0]
+                .summary()
+                .contains("done: answer yes")
+        );
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let terminal = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "again", "continue-3")
+                    .for_task(&remote_id, context_id.as_deref()),
+            )
+            .await;
+        assert!(terminal.is_err());
+    }
+
+    #[tokio::test]
+    async fn streaming_emits_progress_metadata_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ServerTaskStore::open_in_workspace(dir.path()).unwrap());
+        let addr = spawn_router_with_store(Arc::new(ProgressExecutor), store).await;
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+
+        let mut events = client
+            .send_streaming_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "progress", "progress-1"),
+            )
+            .await
+            .unwrap();
+        let mut progress_kinds = Vec::new();
+        let mut final_state = None;
+        while let Some(event) = events.next().await {
+            let event = event.unwrap();
+            if let Some(update) = event.status_update {
+                if update.status.state == TaskState::Completed {
+                    final_state = Some(TaskState::Completed);
+                }
+                if let Some(progress) = update
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("progress"))
+                {
+                    progress_kinds.push(
+                        progress
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        assert_eq!(final_state, Some(TaskState::Completed));
+        assert!(progress_kinds.iter().any(|kind| kind == "tool_call"));
+        assert!(progress_kinds.iter().any(|kind| kind == "text"));
+    }
+
+    #[tokio::test]
+    async fn restart_marks_unfinished_tasks_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("gateway").join("a2a_server_tasks.db");
+        let store = Arc::new(ServerTaskStore::open(&db_path).unwrap());
+        let addr = spawn_router_with_store(Arc::new(SlowExecutor), Arc::clone(&store)).await;
+        let client = client_for(addr);
+        let agent = client.agent_config("local").unwrap().clone();
+        let started = client
+            .send_message(
+                &agent,
+                SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "slow", "slow-1")
+                    .with_configuration(SendMessageConfiguration {
+                        return_immediately: true,
+                        ..SendMessageConfiguration::default()
+                    }),
+            )
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert!(!started.status.state.is_terminal());
+
+        let restarted_store = Arc::new(ServerTaskStore::open(&db_path).unwrap());
+        let restarted_addr = spawn_router_with_store(Arc::new(EchoExecutor), restarted_store).await;
+        let restarted_client = client_for(restarted_addr);
+        let restarted_agent = restarted_client.agent_config("local").unwrap().clone();
+        let fetched = restarted_client
+            .get_task(&restarted_agent, &started.id, None)
+            .await
+            .unwrap();
+        assert_eq!(fetched.status.state, TaskState::Failed);
+        assert!(
+            fetched
+                .status
+                .message
+                .as_ref()
+                .map(message_text)
+                .unwrap_or_default()
+                .contains("server restarted")
+        );
     }
 }

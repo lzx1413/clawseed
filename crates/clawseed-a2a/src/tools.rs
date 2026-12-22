@@ -17,7 +17,10 @@ use uuid::Uuid;
 use crate::client::A2aClient;
 use crate::error::A2aError;
 use crate::skill::{is_skill_allowed, resolve_allowed_skill};
+use crate::store::TaskStore;
+use crate::task::{DelegatedTask, LocalTaskState};
 use crate::types::{Message, Part, SendMessageConfiguration, SendMessageRequest, Task, TaskState};
+use crate::watcher::ensure_task_watcher;
 
 pub const A2A_LIST_AGENTS_TOOL: &str = "a2a_list_agents";
 pub const A2A_CALL_TOOL: &str = "a2a_call";
@@ -410,6 +413,8 @@ impl Tool for A2aCallTool {
                 "message": {"type": "string", "description": "Task or message text to send."},
                 "context_id": {"type": "string", "description": "Optional A2A context id to continue."},
                 "task_id": {"type": "string", "description": "Optional existing remote task id to continue."},
+                "request_id": {"type": "string", "description": "Optional idempotency key for a new task."},
+                "require_approval": {"type": "boolean", "description": "Pause the task in local needs_approval state until a local user approves or rejects it.", "default": false},
                 "return_immediately": {"type": "boolean", "description": "Return as soon as the remote task is accepted instead of waiting for completion.", "default": false}
             },
             "required": ["agent", "skill", "message"],
@@ -417,8 +422,8 @@ impl Tool for A2aCallTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
-        match self.run(args).await {
+    async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
+        match self.run(args, ctx).await {
             Ok(report) => Ok(success_with_presentation(
                 report.llm_text,
                 report.presentation,
@@ -429,7 +434,7 @@ impl Tool for A2aCallTool {
 }
 
 impl A2aCallTool {
-    async fn run(&self, args: Value) -> Result<ToolReport, A2aError> {
+    async fn run(&self, args: Value, ctx: &dyn ToolContext) -> Result<ToolReport, A2aError> {
         let agent_id = required_string(&args, "agent")?;
         let skill = required_string(&args, "skill")?;
         let message = required_string(&args, "message")?;
@@ -437,12 +442,161 @@ impl A2aCallTool {
         let card = self.client.discover(&agent).await?;
         resolve_allowed_skill(&agent, &card, &skill)?;
 
-        let request_id = Uuid::new_v4().to_string();
+        let store = Arc::new(TaskStore::open_in_workspace(ctx.workspace_dir())?);
+        let require_approval = args
+            .get("require_approval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let requested_remote_task = optional_string(&args, "task_id");
+        let existing = if let Some(remote_id) = &requested_remote_task {
+            store.find_by_remote_task_id(&agent_id, remote_id)?
+        } else {
+            None
+        };
+        let requested_request_id = optional_string(&args, "request_id");
+        if existing.is_none()
+            && requested_remote_task.is_none()
+            && let Some(request_id) = requested_request_id.as_deref()
+            && let Some(existing) = store.find_by_request_id(request_id)?
+        {
+            if let Some(task) = existing.remote_task.as_ref() {
+                return Ok(task_report(&agent, Some(&existing.skill), task));
+            }
+            if existing.state == LocalTaskState::NeedsApproval {
+                return Ok(approval_report(&agent, Some(&existing.skill), &existing));
+            }
+            return Err(A2aError::InvalidArguments(format!(
+                "request_id {request_id} already belongs to local task {} without a remote task snapshot",
+                existing.task_id
+            )));
+        }
+        let is_continuation = requested_remote_task.is_some();
+        let had_existing = existing.is_some();
+        let mut local = match existing {
+            Some(existing) => {
+                if existing.agent_id != agent_id {
+                    return Err(A2aError::InvalidArguments(format!(
+                        "task {} belongs to agent {}, not {}",
+                        existing.task_id, existing.agent_id, agent_id
+                    )));
+                }
+                if local_task_is_terminal(existing.state) {
+                    return Err(A2aError::InvalidArguments(format!(
+                        "task {} is already terminal ({})",
+                        existing.task_id, existing.state
+                    )));
+                }
+                if is_continuation
+                    && !matches!(
+                        existing.state,
+                        LocalTaskState::WaitingInput
+                            | LocalTaskState::NeedsAuth
+                            | LocalTaskState::Interrupted
+                    )
+                {
+                    return Err(A2aError::InvalidArguments(format!(
+                        "task {} is not waiting for input ({})",
+                        existing.task_id, existing.state
+                    )));
+                }
+                existing
+            }
+            None => {
+                let mut created = DelegatedTask::new(agent_id.clone(), skill.clone());
+                if let Some(request_id) = requested_request_id.clone() {
+                    created.request_id = request_id;
+                }
+                if let Some(remote_id) = &requested_remote_task {
+                    created.remote_task_id = Some(remote_id.clone());
+                }
+                created.metadata = Some(json!({
+                    "message": message,
+                    "context_id": optional_string(&args, "context_id"),
+                    "return_immediately": args.get("return_immediately").and_then(Value::as_bool).unwrap_or(false),
+                    "require_approval": require_approval,
+                }));
+                created
+            }
+        };
+
+        if !had_existing {
+            store.append_event(
+                &local.task_id,
+                "created",
+                Some(local.state),
+                Some("delegated task created"),
+                None,
+            )?;
+        }
+        if !had_existing && require_approval && !is_continuation {
+            local
+                .transition(LocalTaskState::NeedsApproval)
+                .or_else(|_| {
+                    local.state = LocalTaskState::NeedsApproval;
+                    Ok::<(), A2aError>(())
+                })?;
+            local.updated_at_ms = now_ms();
+            store.save_task(&local)?;
+            store.append_event(
+                &local.task_id,
+                "approval_required",
+                Some(local.state),
+                Some("local user approval required before sending task"),
+                Some(json!({
+                    "agent": agent_id,
+                    "skill": skill,
+                })),
+            )?;
+            return Ok(approval_report(&agent, Some(&skill), &local));
+        }
+        if is_continuation && existing_is_some(&store, &local.task_id)? {
+            local.transition(LocalTaskState::Running).or_else(|_| {
+                local.state = LocalTaskState::Running;
+                local.updated_at_ms = now_ms();
+                Ok::<(), A2aError>(())
+            })?;
+        } else {
+            local.transition(LocalTaskState::Sending).or_else(|_| {
+                local.state = LocalTaskState::Sending;
+                local.updated_at_ms = now_ms();
+                Ok::<(), A2aError>(())
+            })?;
+        }
+        local.last_error = None;
+        local.progress = None;
+        local.updated_at_ms = now_ms();
+        store.save_task(&local)?;
+        let phase = if is_continuation {
+            "continuing"
+        } else {
+            "sending"
+        };
+        store.append_event(
+            &local.task_id,
+            phase,
+            Some(local.state),
+            Some(if is_continuation {
+                "sending user input to remote task"
+            } else {
+                "sending task to remote agent"
+            }),
+            Some(json!({
+                "agent": agent_id,
+                "skill": skill,
+                "return_immediately": args.get("return_immediately").and_then(Value::as_bool).unwrap_or(false),
+            })),
+        )?;
+
+        let request_id = if is_continuation && local.remote_task_id.is_some() {
+            Uuid::new_v4().to_string()
+        } else {
+            local.request_id.clone()
+        };
         let mut request = SendMessageRequest::for_skill(&skill, &message, &request_id);
         if let Some(context_id) = optional_string(&args, "context_id") {
             request.message.context_id = Some(context_id);
         }
-        if let Some(task_id) = optional_string(&args, "task_id") {
+        if let Some(task_id) = requested_remote_task {
             request.message.task_id = Some(task_id);
         }
         let return_immediately = args
@@ -454,17 +608,79 @@ impl A2aCallTool {
             ..SendMessageConfiguration::default()
         });
 
-        let response = self.client.send_message(&agent, request).await?;
-        if let Some(task) = &response.task {
-            Ok(task_report(&agent, Some(&skill), task))
-        } else if let Some(message) = &response.message {
-            Ok(message_report(&agent, &skill, message))
-        } else {
-            Err(A2aError::InvalidResponse(
-                "SendMessage response has neither task nor message".into(),
-            ))
+        match self.client.send_message(&agent, request).await {
+            Ok(response) => {
+                if let Some(task) = &response.task {
+                    local.sync_remote_task(task);
+                    local.last_error = None;
+                    store.save_task(&local)?;
+                    store.append_event(
+                        &local.task_id,
+                        "status",
+                        Some(local.state),
+                        Some(task.status.state.as_str()),
+                        Some(json!({
+                            "remote_task_id": task.id,
+                            "context_id": task.context_id,
+                        })),
+                    )?;
+                    if !local.state.is_terminal() && local.remote_task_id.is_some() {
+                        ensure_task_watcher(
+                            Arc::clone(&store),
+                            Arc::clone(&self.client),
+                            agent.clone(),
+                            local.task_id.clone(),
+                        );
+                    }
+                    Ok(task_report(&agent, Some(&skill), task))
+                } else if let Some(message) = &response.message {
+                    local.state = LocalTaskState::Completed;
+                    local.result_text = Some(message_parts_text(message));
+                    local.updated_at_ms = now_ms();
+                    store.save_task(&local)?;
+                    store.append_event(
+                        &local.task_id,
+                        "message",
+                        Some(local.state),
+                        Some("direct response received"),
+                        None,
+                    )?;
+                    Ok(message_report(&agent, &skill, message))
+                } else {
+                    Err(A2aError::InvalidResponse(
+                        "SendMessage response has neither task nor message".into(),
+                    ))
+                }
+            }
+            Err(err) => {
+                local.record_failure(err.to_string());
+                let _ = store.save_task(&local);
+                let _ = store.append_event(
+                    &local.task_id,
+                    "failed",
+                    Some(local.state),
+                    Some(&err.to_string()),
+                    Some(err.to_json()),
+                );
+                Err(err)
+            }
         }
     }
+}
+
+fn local_task_is_terminal(state: LocalTaskState) -> bool {
+    state.is_terminal()
+}
+
+fn existing_is_some(store: &TaskStore, task_id: &str) -> Result<bool, A2aError> {
+    Ok(store.get_task(task_id)?.is_some())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 struct A2aTaskStatusTool {
@@ -494,8 +710,8 @@ impl Tool for A2aTaskStatusTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
-        match self.run(args).await {
+    async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
+        match self.run(args, ctx).await {
             Ok(report) => Ok(success_with_presentation(
                 report.llm_text,
                 report.presentation,
@@ -506,7 +722,7 @@ impl Tool for A2aTaskStatusTool {
 }
 
 impl A2aTaskStatusTool {
-    async fn run(&self, args: Value) -> Result<ToolReport, A2aError> {
+    async fn run(&self, args: Value, ctx: &dyn ToolContext) -> Result<ToolReport, A2aError> {
         let agent_id = required_string(&args, "agent")?;
         let task_id = required_string(&args, "task_id")?;
         let history_length = args
@@ -523,6 +739,21 @@ impl A2aTaskStatusTool {
             .client
             .get_task(&agent, &task_id, history_length)
             .await?;
+        let store = TaskStore::open_in_workspace(ctx.workspace_dir())?;
+        if let Some(mut local) = store.find_by_remote_task_id(&agent_id, &task_id)? {
+            let previous = local.state;
+            local.sync_remote_task(&task);
+            store.save_task(&local)?;
+            if local.state != previous {
+                store.append_event(
+                    &local.task_id,
+                    "status",
+                    Some(local.state),
+                    Some(task.status.state.as_str()),
+                    Some(json!({"source": "a2a_task_status"})),
+                )?;
+            }
+        }
         Ok(task_report(&agent, None, &task))
     }
 }
@@ -553,8 +784,8 @@ impl Tool for A2aTaskCancelTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
-        match self.run(args).await {
+    async fn execute(&self, args: Value, ctx: &dyn ToolContext) -> anyhow::Result<ToolResult> {
+        match self.run(args, ctx).await {
             Ok(report) => Ok(success_with_presentation(
                 report.llm_text,
                 report.presentation,
@@ -565,11 +796,23 @@ impl Tool for A2aTaskCancelTool {
 }
 
 impl A2aTaskCancelTool {
-    async fn run(&self, args: Value) -> Result<ToolReport, A2aError> {
+    async fn run(&self, args: Value, ctx: &dyn ToolContext) -> Result<ToolReport, A2aError> {
         let agent_id = required_string(&args, "agent")?;
         let task_id = required_string(&args, "task_id")?;
         let agent = self.client.agent_config(&agent_id)?.clone();
         let task = self.client.cancel_task(&agent, &task_id).await?;
+        let store = TaskStore::open_in_workspace(ctx.workspace_dir())?;
+        if let Some(mut local) = store.find_by_remote_task_id(&agent_id, &task_id)? {
+            local.sync_remote_task(&task);
+            store.save_task(&local)?;
+            store.append_event(
+                &local.task_id,
+                "status",
+                Some(local.state),
+                Some(task.status.state.as_str()),
+                Some(json!({"source": "a2a_task_cancel"})),
+            )?;
+        }
         Ok(task_report(&agent, None, &task))
     }
 }
@@ -786,6 +1029,37 @@ fn render_task_markdown(
         markdown.push_str(&format!("\n_Artifacts: {}_\n", task.artifacts.len()));
     }
     markdown
+}
+
+fn approval_report(
+    agent: &A2aAgentConfig,
+    skill: Option<&str>,
+    local: &DelegatedTask,
+) -> ToolReport {
+    let agent_name = display_agent_name(agent);
+    let mut text = String::new();
+    text.push_str("A2A task needs_approval\n");
+    text.push_str(&format!("agent: {} ({agent_name})\n", local.agent_id));
+    if let Some(skill) = skill {
+        text.push_str(&format!("skill: {skill}\n"));
+    }
+    text.push_str(&format!("local_task_id: {}\n", local.task_id));
+    text.push_str(
+        "next: the local user must approve or reject this task in the A2A task UI/API before it is sent to the remote agent.\n",
+    );
+    let markdown = format!(
+        "### A2A task needs approval\n\n- **Agent**: {} (`{}`)\n- **Skill**: `{}`\n- **Local task**: `{}`\n\nApprove or reject it from the A2A task card before it is sent.\n",
+        agent_name,
+        local.agent_id,
+        skill.unwrap_or(&local.skill),
+        local.task_id,
+    );
+    ToolReport {
+        llm_text: truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS),
+        presentation: Some(ToolPresentation::new_v2(vec![ContentBlock::Markdown {
+            text: truncate_chars(&markdown, MAX_PRESENTATION_CHARS),
+        }])),
+    }
 }
 
 fn message_report(agent: &A2aAgentConfig, skill: &str, message: &Message) -> ToolReport {

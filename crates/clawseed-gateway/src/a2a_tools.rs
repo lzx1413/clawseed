@@ -90,4 +90,7 @@ pub(crate) fn sync_a2a_tools(state: &AppState, config: &Config) {
         "type": "a2a_tools_updated",
         "tool_names": tool_names,
     }));
+    if let Err(error) = crate::a2a_runtime::A2aTaskRuntime::ensure(state) {
+        tracing::warn!(%error, "A2A task runtime refresh failed");
+    }
 }

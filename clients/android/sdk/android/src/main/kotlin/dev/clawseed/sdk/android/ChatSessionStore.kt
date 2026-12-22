@@ -30,6 +30,7 @@ interface ChatSessionListener {
     fun onTurnCompleted(sessionId: String, turnId: String?, runId: String?, response: String) {}
     fun onTurnFailed(sessionId: String, turnId: String?, runId: String?, error: String) {}
     fun onBackgroundJobCompleted(sessionId: String, event: ChatEvent.BackgroundJobCompleted) {}
+    fun onA2aTaskUpdated(sessionId: String, event: ChatEvent.A2aTaskUpdated) {}
 }
 
 /**
@@ -357,6 +358,10 @@ class ChatSessionStore(
             }
             is ChatEvent.BackgroundJobCompleted -> {
                 listener?.onBackgroundJobCompleted(entry.sessionId, event)
+            }
+            is ChatEvent.A2aTaskUpdated -> {
+                listener?.onA2aTaskUpdated(entry.sessionId, event)
+                return
             }
             is ChatEvent.Connected, is ChatEvent.ToolsRegistered, is ChatEvent.ResultAcknowledged,
             is ChatEvent.ToolCallRequested -> {

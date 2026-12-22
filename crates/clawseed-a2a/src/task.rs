@@ -114,6 +114,17 @@ pub struct DelegatedTask {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub metadata: Option<Value>,
+    /// Last remote task snapshot observed for this delegation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_task: Option<Task>,
+    /// Latest extracted result/error text for card and status rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Latest streamed progress summary (bounded, display-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
 }
 
 impl DelegatedTask {
@@ -131,6 +142,10 @@ impl DelegatedTask {
             created_at_ms: now,
             updated_at_ms: now,
             metadata: None,
+            remote_task: None,
+            result_text: None,
+            last_error: None,
+            progress: None,
         }
     }
 
@@ -158,6 +173,82 @@ impl DelegatedTask {
         let next = local_state_for_remote(state);
         self.transition(next)
     }
+
+    /// Sync from an authoritative remote Task snapshot. The remote server is
+    /// the source of truth, so this tolerates jumps such as
+    /// `input_required -> completed` after a continuation request.
+    pub fn sync_remote_task(&mut self, task: &Task) {
+        self.bind_remote(task);
+        self.remote_task = Some(task.clone());
+        self.state = local_state_for_remote(task.status.state);
+        let terminal = matches!(
+            task.status.state,
+            TaskState::Completed | TaskState::Failed | TaskState::Canceled | TaskState::Rejected
+        );
+        if terminal || !task.artifacts.is_empty() {
+            let mut result = task_result_text(task);
+            if result.is_empty()
+                && let Some(message) = &task.status.message
+            {
+                result = message_parts_text(message);
+            }
+            if !result.is_empty() {
+                self.result_text = Some(result);
+            }
+        } else if task.status.state.is_interrupted() {
+            self.result_text = None;
+        }
+        if matches!(task.status.state, TaskState::Completed) {
+            self.progress = None;
+        }
+        self.updated_at_ms = now_ms();
+    }
+
+    pub fn record_failure(&mut self, message: impl Into<String>) {
+        self.last_error = Some(message.into());
+        if !self.state.is_terminal() {
+            self.state = LocalTaskState::Failed;
+        }
+        self.updated_at_ms = now_ms();
+    }
+}
+
+/// Extract display/result text from a remote task's artifacts or status.
+pub fn task_result_text(task: &Task) -> String {
+    let artifact_text = task
+        .artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let text = artifact.summary();
+            if text.trim().is_empty() {
+                return None;
+            }
+            Some(match artifact.name.as_deref() {
+                Some(name) if !name.is_empty() => format!("{name}:\n{text}"),
+                _ => text,
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !artifact_text.is_empty() {
+        return artifact_text;
+    }
+    task.status
+        .message
+        .as_ref()
+        .map(message_parts_text)
+        .unwrap_or_default()
+}
+
+/// Flatten message parts into a newline-joined string.
+pub fn message_parts_text(message: &crate::types::Message) -> String {
+    message
+        .parts
+        .iter()
+        .map(crate::types::Part::summary)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
