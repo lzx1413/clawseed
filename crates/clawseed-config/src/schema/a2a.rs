@@ -88,7 +88,7 @@ impl Default for A2aServerConfig {
 }
 
 /// One skill published by the A2A server (`[[a2a.server.skills]]`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct A2aServerSkillConfig {
     pub id: String,
     #[serde(default)]
@@ -103,6 +103,24 @@ pub struct A2aServerSkillConfig {
     pub input_modes: Vec<String>,
     #[serde(default)]
     pub output_modes: Vec<String>,
+    /// Execution handler for this skill. `None` or `local_agent` runs the
+    /// local ClawSeed agent; other handlers are reserved for future plugins.
+    #[serde(default)]
+    pub handler: Option<String>,
+    /// ClawSeed persona name resolved when this skill executes.
+    #[serde(default)]
+    pub persona: Option<String>,
+    /// Workspace-relative subdirectory (under `workspace_dir`) used as this
+    /// skill's tool workspace. Absolute paths and `..` are rejected.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Optional tool allowlist overlay for this skill. When non-empty it
+    /// narrows the effective persona/global allowlist.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Optional tool denylist additions for this skill.
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
 }
 
 fn default_timeout_secs() -> u64 {
@@ -259,6 +277,29 @@ description = "Read and write files"
         assert_eq!(parsed.server.skills.len(), 2);
         assert_eq!(parsed.server.skills[0].id, "shell");
         assert!(parsed.server.skills[1].name.is_empty());
+    }
+
+    #[test]
+    fn parses_skill_execution_profiles() {
+        let parsed: A2aConfig = toml::from_str(
+            r#"
+[[server.skills]]
+id = "code_edit"
+description = "Edit code"
+handler = "local_agent"
+persona = "coder"
+workspace = "projects/demo"
+allowed_tools = ["file_read", "file_edit"]
+denied_tools = ["shell"]
+"#,
+        )
+        .unwrap();
+        let skill = &parsed.server.skills[0];
+        assert_eq!(skill.handler.as_deref(), Some("local_agent"));
+        assert_eq!(skill.persona.as_deref(), Some("coder"));
+        assert_eq!(skill.workspace.as_deref(), Some("projects/demo"));
+        assert_eq!(skill.allowed_tools, vec!["file_read", "file_edit"]);
+        assert_eq!(skill.denied_tools, vec!["shell"]);
     }
 
     #[test]

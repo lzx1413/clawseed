@@ -147,6 +147,14 @@ description = "Windows workstation agent"
 id = "assistant"
 name = "ClawSeed Agent"
 description = "Run tasks on the Windows workstation"
+
+[[a2a.server.skills]]
+id = "code_edit"
+description = "Edit project files"
+persona = "coder"
+workspace = "projects/demo"
+allowed_tools = ["file_read", "file_edit"]
+denied_tools = ["web_search"]
 ```
 
 A2A Server 子命令通过 CLI 参数配置监听地址，并可用 CLI 覆盖

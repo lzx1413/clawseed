@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,7 +27,7 @@ use clawseed_a2a::{
 use clawseed_agent::agent::{Agent, TurnEvent};
 use clawseed_api::knowledge::LOCAL_OWNER_USER_ID;
 use clawseed_api::user_profile::UserContext;
-use clawseed_config::schema::{A2aServerConfig, Config};
+use clawseed_config::schema::{A2aServerConfig, A2aServerSkillConfig, Config};
 use futures_util::stream;
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -113,6 +113,142 @@ pub trait A2aExecutor: Send + Sync {
     }
 }
 
+/// Effective execution profile derived from an A2A server skill.
+#[derive(Debug)]
+struct ResolvedSkillProfile {
+    config: Config,
+    persona_id: Option<String>,
+    workspace_dir: Option<PathBuf>,
+}
+
+fn non_empty(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn skill_from_message(message: &Message) -> Option<String> {
+    message
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("skill"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn validate_skill_workspace_syntax(workspace: &str) -> anyhow::Result<()> {
+    let trimmed = workspace.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("[a2a.server] skill workspace must not be empty");
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        anyhow::bail!("[a2a.server] skill workspace must be relative: {trimmed}");
+    }
+    for component in path.components() {
+        if !matches!(component, Component::Normal(_)) {
+            anyhow::bail!(
+                "[a2a.server] skill workspace must stay under workspace_dir (use normal path components only): {trimmed}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn resolve_skill_workspace(config: &Config, workspace: &str) -> Result<PathBuf, String> {
+    validate_skill_workspace_syntax(workspace).map_err(|error| error.to_string())?;
+    let base = clawseed_config::resolve_workspace_dir(config);
+    std::fs::create_dir_all(&base)
+        .map_err(|error| format!("failed to create workspace dir: {error}"))?;
+    let canonical_base =
+        std::fs::canonicalize(&base).map_err(|error| format!("invalid workspace dir: {error}"))?;
+    let target = canonical_base.join(workspace.trim());
+    std::fs::create_dir_all(&target)
+        .map_err(|error| format!("failed to create skill workspace: {error}"))?;
+    let canonical_target = std::fs::canonicalize(&target)
+        .map_err(|error| format!("invalid skill workspace: {error}"))?;
+    if !canonical_target.starts_with(&canonical_base) {
+        return Err("skill workspace escapes workspace_dir".into());
+    }
+    Ok(canonical_target)
+}
+
+fn resolve_skill_profile(
+    base: &Config,
+    skill_id: Option<&str>,
+) -> Result<ResolvedSkillProfile, String> {
+    let skill = skill_id.and_then(|id| {
+        base.a2a
+            .server
+            .skills
+            .iter()
+            .find(|skill| skill.id.trim() == id.trim())
+    });
+    let mut effective = base.clone();
+    let mut persona_id = None;
+    let mut workspace_dir = None;
+    let Some(skill) = skill else {
+        return Ok(ResolvedSkillProfile {
+            config: effective,
+            persona_id,
+            workspace_dir,
+        });
+    };
+    if let Some(handler) = non_empty(&skill.handler)
+        && handler != "local_agent"
+    {
+        return Err(format!(
+            "skill '{}' uses unsupported handler '{}'",
+            skill.id, handler
+        ));
+    }
+    if let Some(persona) = non_empty(&skill.persona) {
+        if !base.agents.contains_key(persona) {
+            return Err(format!(
+                "skill '{}' references unknown persona '{}'",
+                skill.id, persona
+            ));
+        }
+        if let Some(overrides) = clawseed_agent::persona::resolve_persona(
+            base,
+            Some(persona),
+            Arc::new(clawseed_memory::none::NoneMemory::new())
+                as Arc<dyn clawseed_api::memory_traits::Memory>,
+        ) {
+            effective = overrides.config;
+        }
+        persona_id = Some(persona.to_string());
+    }
+    if !skill.allowed_tools.is_empty() {
+        if effective.agent.allowed_tools.is_empty() {
+            effective.agent.allowed_tools = skill.allowed_tools.clone();
+        } else {
+            let allowed: std::collections::HashSet<&str> =
+                skill.allowed_tools.iter().map(String::as_str).collect();
+            effective
+                .agent
+                .allowed_tools
+                .retain(|tool| allowed.contains(tool.as_str()));
+        }
+    }
+    for tool in &skill.denied_tools {
+        if !effective.agent.denied_tools.contains(tool) {
+            effective.agent.denied_tools.push(tool.clone());
+        }
+    }
+    if let Some(workspace) = non_empty(&skill.workspace) {
+        workspace_dir = Some(resolve_skill_workspace(base, workspace)?);
+    }
+    Ok(ResolvedSkillProfile {
+        config: effective,
+        persona_id,
+        workspace_dir,
+    })
+}
+
 /// Executor backed by the real ClawSeed agent runtime.
 pub struct LocalA2aExecutor {
     config: Config,
@@ -150,14 +286,23 @@ impl A2aExecutor for LocalA2aExecutor {
         if text.trim().is_empty() {
             return Err("message has no text content".into());
         }
-        let mut agent = Agent::from_config(&self.config).await.map_err(|error| {
+        let skill_id = skill_from_message(message);
+        let profile =
+            resolve_skill_profile(&self.config, skill_id.as_deref()).map_err(|error| {
+                tracing::warn!(task_id, error = %error, "A2A skill profile resolution failed");
+                error
+            })?;
+        let mut agent = Agent::from_config(&profile.config).await.map_err(|error| {
             tracing::error!(%error, task_id, "A2A task agent initialization failed");
             "agent initialization failed".to_string()
         })?;
+        if let Some(workspace_dir) = profile.workspace_dir {
+            agent.set_tool_workspace_dir(workspace_dir);
+        }
         agent.set_user_context(Some(UserContext {
             user_id: LOCAL_OWNER_USER_ID.into(),
             session_id: Some(task_id.to_string()),
-            persona_id: None,
+            persona_id: profile.persona_id,
         }));
         let (tx, mut rx) = mpsc::channel::<TurnEvent>(256);
         let forward = tokio::spawn(async move {
@@ -498,6 +643,20 @@ impl TaskRecord {
         self.inner.lock().task.clone()
     }
 
+    fn skill(&self) -> Option<String> {
+        let inner = self.inner.lock();
+        inner.task.history.iter().find_map(|message| {
+            message
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("skill"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|skill| !skill.is_empty())
+                .map(str::to_string)
+        })
+    }
+
     fn is_terminal(&self) -> bool {
         self.inner.lock().terminal
     }
@@ -685,14 +844,47 @@ pub fn build_router_with_config_and_store(
         .with_state(state)
 }
 
+fn validate_skill_config(skill: &A2aServerSkillConfig) -> anyhow::Result<()> {
+    if skill.id.trim().is_empty() {
+        anyhow::bail!("[a2a.server] skill id must not be empty");
+    }
+    if let Some(handler) = non_empty(&skill.handler)
+        && handler != "local_agent"
+    {
+        anyhow::bail!(
+            "[a2a.server] skill '{}' uses unsupported handler '{}'",
+            skill.id,
+            handler
+        );
+    }
+    if let Some(workspace) = skill.workspace.as_deref() {
+        validate_skill_workspace_syntax(workspace)?;
+    }
+    Ok(())
+}
+
 fn validate_server_config(server: &A2aServerConfig) -> anyhow::Result<()> {
     let mut ids = std::collections::HashSet::new();
     for skill in &server.skills {
-        if skill.id.trim().is_empty() {
-            anyhow::bail!("[a2a.server] skill id must not be empty");
-        }
+        validate_skill_config(skill)?;
         if !ids.insert(skill.id.trim()) {
             anyhow::bail!("[a2a.server] duplicate skill id: {}", skill.id);
+        }
+    }
+    Ok(())
+}
+
+fn validate_server_config_with_app_config(config: &Config) -> anyhow::Result<()> {
+    validate_server_config(&config.a2a.server)?;
+    for skill in &config.a2a.server.skills {
+        if let Some(persona) = non_empty(&skill.persona)
+            && !config.agents.contains_key(persona)
+        {
+            anyhow::bail!(
+                "[a2a.server] skill '{}' references unknown persona '{}'",
+                skill.id,
+                persona
+            );
         }
     }
     Ok(())
@@ -937,7 +1129,7 @@ fn parse_send_request(params: Value) -> Result<SendMessageRequest, RpcError> {
 
 fn validate_requested_skill(
     state: &A2aServerState,
-    request: &SendMessageRequest,
+    request: &mut SendMessageRequest,
 ) -> Result<(), RpcError> {
     let skill = request
         .message
@@ -951,15 +1143,26 @@ fn validate_requested_skill(
                 .as_ref()
                 .and_then(|metadata| metadata.get("skill"))
                 .and_then(Value::as_str)
-        });
-    if let Some(skill) = skill
-        && !state
-            .card
-            .skills
-            .iter()
-            .any(|declared| declared.id == skill)
+        })
+        .map(str::trim)
+        .filter(|skill| !skill.is_empty())
+        .map(str::to_string);
+    let Some(skill) = skill else {
+        return Ok(());
+    };
+    if !state
+        .card
+        .skills
+        .iter()
+        .any(|declared| declared.id == skill)
     {
         return Err(RpcError::invalid_params(format!("unknown skill: {skill}")));
+    }
+    // Normalize the selected skill onto message.metadata so executors and
+    // resumed continuation turns see the same skill id.
+    let metadata = request.message.metadata.get_or_insert_with(|| json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.insert("skill".into(), Value::String(skill));
     }
     Ok(())
 }
@@ -1013,7 +1216,7 @@ fn prepare_task(
     state: &A2aServerState,
     request: &SendMessageRequest,
 ) -> Result<(Arc<TaskRecord>, Option<Message>), RpcError> {
-    let incoming = request.message.clone();
+    let mut incoming = request.message.clone();
     if let Some(task_id) = incoming
         .task_id
         .as_deref()
@@ -1030,6 +1233,14 @@ fn prepare_task(
                 -32002,
                 format!("Task is not waiting for input ({})", current.as_str()),
             ));
+        }
+        if skill_from_message(&incoming).is_none()
+            && let Some(skill) = record.skill()
+        {
+            let metadata = incoming.metadata.get_or_insert_with(|| json!({}));
+            if let Some(object) = metadata.as_object_mut() {
+                object.insert("skill".into(), Value::String(skill));
+            }
         }
         record.push_history(incoming.clone());
         record.mark_resuming();
@@ -1156,8 +1367,8 @@ async fn handle_send_message(
     state: &Arc<A2aServerState>,
     params: Value,
 ) -> Result<RpcReply, RpcError> {
-    let request = parse_send_request(params)?;
-    validate_requested_skill(state, &request)?;
+    let mut request = parse_send_request(params)?;
+    validate_requested_skill(state, &mut request)?;
     let return_immediately = request
         .configuration
         .as_ref()
@@ -1183,8 +1394,8 @@ async fn handle_streaming_message(
     state: &Arc<A2aServerState>,
     params: Value,
 ) -> Result<RpcReply, RpcError> {
-    let request = parse_send_request(params)?;
-    validate_requested_skill(state, &request)?;
+    let mut request = parse_send_request(params)?;
+    validate_requested_skill(state, &mut request)?;
     let (record, spawn_message) = prepare_task(state, &request)?;
     let receiver = record.subscribe();
     let initial = StreamResponse {
@@ -1416,7 +1627,7 @@ fn resolve_public_url(public_url: Option<&str>, host: &str, port: u16) -> String
 /// Run the A2A HTTP server until the process is stopped.
 pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Result<()> {
     let server_config = config.a2a.server.clone();
-    validate_server_config(&server_config)?;
+    validate_server_config_with_app_config(&config)?;
     let token_env = options
         .token_env
         .as_deref()
@@ -1628,6 +1839,7 @@ mod tests {
                 examples: Vec::new(),
                 input_modes: Vec::new(),
                 output_modes: Vec::new(),
+                ..Default::default()
             }],
         };
         validate_server_config(&config).unwrap();
@@ -1656,6 +1868,7 @@ mod tests {
             examples: Vec::new(),
             input_modes: Vec::new(),
             output_modes: Vec::new(),
+            ..Default::default()
         };
         let mut config = A2aServerConfig::default();
         config.skills.push(skill(" "));
@@ -1680,11 +1893,157 @@ mod tests {
             store: None,
             token: None,
         };
-        let valid = SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "hi", "req");
-        validate_requested_skill(&state, &valid).unwrap();
-        let invalid = SendMessageRequest::for_skill("missing", "hi", "req");
-        let error = validate_requested_skill(&state, &invalid).unwrap_err();
+        let mut valid = SendMessageRequest::for_skill(CLAWSEED_A2A_SKILL_ID, "hi", "req");
+        validate_requested_skill(&state, &mut valid).unwrap();
+        let mut invalid = SendMessageRequest::for_skill("missing", "hi", "req");
+        let error = validate_requested_skill(&state, &mut invalid).unwrap_err();
         assert_eq!(error.code, -32602);
+    }
+
+    #[test]
+    fn server_config_rejects_bad_handler_and_workspace() {
+        use clawseed_config::schema::A2aServerSkillConfig;
+
+        let bad_handler = A2aServerConfig {
+            skills: vec![A2aServerSkillConfig {
+                id: "bad-handler".into(),
+                handler: Some("plugin_x".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_server_config(&bad_handler).is_err());
+
+        let escape = A2aServerConfig {
+            skills: vec![A2aServerSkillConfig {
+                id: "escape".into(),
+                workspace: Some("../outside".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_server_config(&escape).is_err());
+
+        let absolute = A2aServerConfig {
+            skills: vec![A2aServerSkillConfig {
+                id: "absolute".into(),
+                workspace: Some("/tmp/outside".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_server_config(&absolute).is_err());
+    }
+
+    #[test]
+    fn skill_profile_applies_persona_tool_overrides_and_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config: Config = toml::from_str(
+            r#"
+[agents.coder]
+system_prompt = "You are the coder persona"
+allowed_tools = ["file_read", "file_edit", "shell"]
+denied_tools = ["shell"]
+
+[[a2a.server.skills]]
+id = "code_edit"
+persona = "coder"
+workspace = "projects/demo"
+allowed_tools = ["file_read", "file_edit"]
+denied_tools = ["web_search"]
+"#,
+        )
+        .unwrap();
+        config.workspace_dir = tmp.path().to_path_buf();
+
+        let profile = resolve_skill_profile(&config, Some("code_edit")).unwrap();
+        assert_eq!(profile.persona_id.as_deref(), Some("coder"));
+        assert_eq!(
+            profile.config.agent.system_prompt.as_deref(),
+            Some("You are the coder persona")
+        );
+        assert_eq!(
+            profile.config.agent.allowed_tools,
+            vec!["file_read", "file_edit"]
+        );
+        assert!(
+            profile
+                .config
+                .agent
+                .denied_tools
+                .contains(&"shell".to_string())
+        );
+        assert!(
+            profile
+                .config
+                .agent
+                .denied_tools
+                .contains(&"web_search".to_string())
+        );
+        let expected_ws = std::fs::canonicalize(tmp.path())
+            .unwrap()
+            .join("projects/demo");
+        assert_eq!(profile.workspace_dir.unwrap(), expected_ws);
+
+        // Unknown skill id falls back to the base config.
+        let base = resolve_skill_profile(&config, Some("unknown")).unwrap();
+        assert!(base.persona_id.is_none());
+        assert!(base.workspace_dir.is_none());
+        assert!(base.config.agent.allowed_tools.is_empty());
+
+        // Missing persona is rejected at runtime as well.
+        config.a2a.server.skills[0].persona = Some("ghost".into());
+        let error = resolve_skill_profile(&config, Some("code_edit")).unwrap_err();
+        assert!(error.contains("unknown persona"));
+    }
+
+    #[test]
+    fn server_config_validates_persona_references_at_startup() {
+        let mut config = Config::default();
+        config.a2a.server.skills.push(A2aServerSkillConfig {
+            id: "code".into(),
+            persona: Some("missing".into()),
+            ..Default::default()
+        });
+        assert!(validate_server_config_with_app_config(&config).is_err());
+        config.agents.insert(
+            "coder".into(),
+            clawseed_config::schema::AgentEntryConfig::default(),
+        );
+        config.a2a.server.skills[0].persona = Some("coder".into());
+        validate_server_config_with_app_config(&config).unwrap();
+    }
+
+    #[test]
+    fn continuation_inherits_original_skill_metadata() {
+        let state = A2aServerState {
+            executor: Arc::new(EchoExecutor),
+            card: build_card(
+                "http://127.0.0.1:18080/a2a".into(),
+                &A2aServerConfig::default(),
+                false,
+            ),
+            tasks: RwLock::new(HashMap::new()),
+            request_ids: RwLock::new(HashMap::new()),
+            store: None,
+            token: None,
+        };
+        let first = SendMessageRequest::for_skill("coder", "first", "req-skill-1");
+        let record = create_task(&state, &first);
+        record.update_status(TaskState::InputRequired, None);
+        let mut continuation = SendMessageRequest::for_skill("assistant", "answer", "req-skill-2")
+            .for_task(&record.task_id, record.snapshot().context_id.as_deref());
+        continuation.message.metadata = None;
+        let (_, message) = prepare_task(&state, &continuation).unwrap();
+        let message = message.expect("continuation spawns a new execution");
+        assert_eq!(
+            message
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("skill"))
+                .and_then(Value::as_str),
+            Some("coder")
+        );
     }
 
     struct CountingExecutor {

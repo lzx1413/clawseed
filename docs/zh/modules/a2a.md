@@ -81,6 +81,16 @@ description = "Local ClawSeed agent runtime exposed over A2A"
 id = "assistant"
 name = "ClawSeed Agent"
 description = "Run a task with the local ClawSeed agent."
+
+[[a2a.server.skills]]
+id = "code_edit"
+name = "Code Editing"
+description = "Edit files in the project workspace"
+handler = "local_agent"             # 可选；目前仅支持 local_agent
+persona = "coder"                   # 执行时解析 ClawSeed Persona
+workspace = "projects/demo"         # 工作区相对目录（禁止绝对路径/..）
+allowed_tools = ["file_read", "file_edit"]  # 可选工具白名单收窄
+denied_tools = ["web_search"]               # 可选追加拒绝工具
 ```
 
 - `agent_card_url` 可以是完整的 `.json` Agent Card 地址，也可以填写基础 URL，
@@ -90,7 +100,13 @@ description = "Run a task with the local ClawSeed agent."
   中声明的全部 skill。
 - `[a2a.server]` 配置 `a2a-serve` 发布的 Agent Card：`name`、`description`、可选
   `public_url`/`token_env`，以及可选的 `[[a2a.server.skills]]` 列表。skills 为空时
-  发布默认 `assistant` skill；启动时会拒绝空 id 或重复 id。
+  发布默认 `assistant` skill；启动时会拒绝空 id/重复 id、不支持的 `handler`、不安全
+  workspace 以及引用未知 Persona。
+- Skill 执行画像：每个 A2A skill 可解析 ClawSeed `persona`、工作区相对的 `workspace`
+  子目录，以及 `allowed_tools` / `denied_tools` 覆盖。服务端会把选中的 skill 归一化到
+  `message.metadata.skill`（继续轮次继承原 skill），创建本地 Agent 前解析画像；Card
+  未声明的 skill 返回 JSON-RPC `-32602`。skill `allowed_tools` 会收窄已有 persona/
+  全局白名单，`denied_tools` 为追加拒绝。
 
 ## Agent Card
 
@@ -339,8 +355,9 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 M2 已收口：持久化任务存储、长任务跟踪、交互式继续、流式进度、绑定审批、任务结果回聊天、
 Android 任务卡片与通知均已实现。剩余 M3 工作：
 
-- 可在 `[a2a.server].skills` 配置多个 skill，但仍全部路由到同一本地 Agent 执行器，
-  尚无按 skill 分派 handler。
+- 已支持按 skill 路由到 persona/workspace/工具画像（`local_agent`）；额外
+  handler（插件/外部执行器）以及按 skill 的配额/超时仍属后续 M3.1 工作。服务端并发
+  上限、请求体限制、ListTasks 分页、指标和优雅关闭仍是 M3.1 待完成项。
 - `input-required` / `auth-required` 继续流程已通过协议、REST 与 Android UI 打通，
   但 `auth-required` 只用已有鉴权档案重试；尚未实现交互式 OAuth/凭证刷新。
 - 服务端未声明 push notifications（`capabilities.pushNotifications = false`）；

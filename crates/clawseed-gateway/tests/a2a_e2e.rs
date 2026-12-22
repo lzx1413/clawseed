@@ -16,7 +16,7 @@ use clawseed_a2a::{A2aClient, SendMessageConfiguration, SendMessageRequest, type
 use clawseed_config::schema::{A2aAgentConfig, A2aConfig, Config, ModelProviderConfig};
 use clawseed_gateway::a2a_server::{
     A2aExecutionOutput, A2aExecutor, CLAWSEED_A2A_SKILL_ID, LocalA2aExecutor, build_router,
-    message_text,
+    build_router_with_config, message_text,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -396,4 +396,154 @@ async fn bearer_token_is_enforced_on_rpc_endpoint() {
     assert_eq!(authorized.status(), 200);
     let value: Value = authorized.json().await.unwrap();
     assert!(value["result"]["tasks"].is_array());
+}
+
+async fn system_echo_provider(body: String) -> impl IntoResponse {
+    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_stream = parsed["stream"].as_bool().unwrap_or(false);
+    let system_text = parsed["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages.iter().find_map(|message| {
+                if message["role"].as_str() == Some("system") {
+                    message["content"].as_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default();
+    let content = format!(
+        "SYSTEM_ECHO: {}",
+        system_text.chars().take(160).collect::<String>()
+    );
+    if is_stream {
+        let chunks = [
+            json!({
+                "id": "chatcmpl-skill",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": null}]
+            }),
+            json!({
+                "id": "chatcmpl-skill",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+            }),
+        ];
+        let sse = chunks
+            .iter()
+            .map(|chunk| format!("data: {chunk}\n\n"))
+            .collect::<Vec<_>>()
+            .join("")
+            + "data: [DONE]\n\n";
+        (
+            axum::http::StatusCode::OK,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/event-stream".to_string(),
+            )],
+            sse,
+        )
+            .into_response()
+    } else {
+        axum::Json(json!({
+            "id": "chatcmpl-skill",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        }))
+        .into_response()
+    }
+}
+
+async fn start_system_echo_provider() -> std::net::SocketAddr {
+    let app = Router::new().route("/v1/chat/completions", post(system_echo_provider));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    addr
+}
+
+#[tokio::test]
+async fn local_executor_routes_skill_to_persona_workspace_and_tools() {
+    use clawseed_config::schema::{A2aServerSkillConfig, AgentEntryConfig};
+
+    let provider_addr = start_system_echo_provider().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config_with_mock_provider(provider_addr, workspace.path());
+    config.providers.models.get_mut("openai").unwrap().base_url =
+        Some(format!("http://{provider_addr}/v1"));
+    config.agents.insert(
+        "coder".into(),
+        AgentEntryConfig {
+            system_prompt: Some("PERSONA_CODER_TOKEN".into()),
+            ..Default::default()
+        },
+    );
+    config.a2a.server.skills = vec![A2aServerSkillConfig {
+        id: "coder".into(),
+        name: "Coder".into(),
+        description: "Coding skill".into(),
+        persona: Some("coder".into()),
+        workspace: Some("skill_workspace".into()),
+        allowed_tools: vec!["file_read".into()],
+        ..Default::default()
+    }];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_config = config.a2a.server.clone();
+    let executor = Arc::new(LocalA2aExecutor::new(config));
+    let app =
+        build_router_with_config(executor, format!("http://{addr}/a2a"), None, &server_config);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = A2aClient::new(A2aConfig {
+        enabled: true,
+        allow_private_hosts: vec!["127.0.0.1".into()],
+        agents: vec![A2aAgentConfig {
+            id: "local".into(),
+            name: "Local".into(),
+            agent_card_url: format!("http://{addr}"),
+            allowed_skills: vec!["coder".into()],
+            max_task_secs: 5,
+            ..A2aAgentConfig::default()
+        }],
+        ..A2aConfig::default()
+    })
+    .unwrap();
+    let agent = client.agent_config("local").unwrap().clone();
+
+    let response = client
+        .send_message(
+            &agent,
+            SendMessageRequest::for_skill("coder", "write code", "req-skill"),
+        )
+        .await
+        .unwrap();
+    let task = response.task.unwrap();
+    assert_eq!(task.status.state, TaskState::Completed);
+    let text = task.artifacts[0].summary();
+    assert!(
+        text.contains("PERSONA_CODER_TOKEN"),
+        "expected persona system prompt in provider request, got: {text}"
+    );
+    assert!(workspace.path().join("skill_workspace").is_dir());
+
+    // The custom skill card does not declare `assistant`.
+    let unknown = client
+        .send_message(
+            &agent,
+            SendMessageRequest::for_skill("assistant", "wrong skill", "req-wrong"),
+        )
+        .await;
+    assert!(unknown.is_err());
 }

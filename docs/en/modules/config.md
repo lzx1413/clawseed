@@ -148,6 +148,14 @@ description = "Windows workstation agent"
 id = "assistant"
 name = "ClawSeed Agent"
 description = "Run tasks on the Windows workstation"
+
+[[a2a.server.skills]]
+id = "code_edit"
+description = "Edit project files"
+persona = "coder"
+workspace = "projects/demo"
+allowed_tools = ["file_read", "file_edit"]
+denied_tools = ["web_search"]
 ```
 
 The A2A server subcommand takes its bind address and optional overrides from

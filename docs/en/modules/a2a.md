@@ -82,6 +82,16 @@ description = "Local ClawSeed agent runtime exposed over A2A"
 id = "assistant"
 name = "ClawSeed Agent"
 description = "Run a task with the local ClawSeed agent."
+
+[[a2a.server.skills]]
+id = "code_edit"
+name = "Code Editing"
+description = "Edit files in the project workspace"
+handler = "local_agent"             # optional; only local_agent is currently supported
+persona = "coder"                   # resolve ClawSeed persona on execution
+workspace = "projects/demo"         # workspace-relative tool workspace (no absolute/..)
+allowed_tools = ["file_read", "file_edit"]  # optional allowlist overlay/null
+denied_tools = ["web_search"]               # optional denylist additions
 ```
 
 - `agent_card_url` may be a full Agent Card URL ending in `.json`, or a base
@@ -93,7 +103,15 @@ description = "Run a task with the local ClawSeed agent."
 - `[a2a.server]` configures the Agent Card published by `a2a-serve`: `name`,
   `description`, optional `public_url`/`token_env`, and an optional
   `[[a2a.server.skills]]` list. An empty skills list publishes the default
-  `assistant` skill; duplicate or empty skill ids are rejected at startup.
+  `assistant` skill; duplicate or empty skill ids, unsupported `handler`
+  values, unsafe workspaces, and unknown personas are rejected at startup.
+- Skill execution profiles: each A2A skill can resolve a ClawSeed `persona`,
+  a workspace-relative `workspace` directory, and tool `allowed_tools` /
+  `denied_tools` overlays. The selected skill is normalized onto
+  `message.metadata.skill` (and inherited by continuation turns), resolved
+  before creating the local agent, and resolved skill IDs not declared on the
+  Card return JSON-RPC `-32602`. Skill `allowed_tools` narrows an existing
+  persona/global allowlist; `denied_tools` are additive.
 
 ## Agent Card
 
@@ -377,9 +395,11 @@ M2 is closed with durable task stores, long-task tracking, interactive
 continuation, streaming progress, bound approvals, task results returning to
 chat, and Android task cards/notifications. Remaining M3 work:
 
-- Multiple server skills can be declared in `[a2a.server].skills`, but they
-  all route to the same local agent executor; there is no per-skill handler
-  routing yet.
+- Skills now route to per-skill persona/workspace/tool execution profiles
+  with `local_agent`; additional handlers (plugins/external) and per-skill
+  quotas/timeouts remain future M3.1 work. Server concurrency limits, request
+  body limits, ListTasks pagination, metrics, and graceful shutdown are still
+  pending M3.1 follow-up.
 - `input-required` / `auth-required` continuation is protocol-complete and
   exposed through REST/Android, but `auth-required` only retries with the
   existing auth profile; interactive OAuth/credential refresh is not yet
