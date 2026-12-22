@@ -9,6 +9,10 @@ Skip the Windows-specific unit tests.
 Create a clean release folder and zip under dist/ with README, sample config,
 and SHA256SUMS.txt.
 
+.PARAMETER Version
+Optional release version override (for example from a git tag v0.7.6). Used
+for artifact/Setup filenames; defaults to the binary's --version output.
+
 .EXAMPLE
 ./tools/build-windows.ps1
 
@@ -17,7 +21,8 @@ and SHA256SUMS.txt.
 #>
 param(
     [switch]$SkipTests,
-    [switch]$Package
+    [switch]$Package,
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,11 +46,17 @@ $exe = $exeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $exe) {
     throw "Expected Windows binary not found: $($exeCandidates -join ', ')"
 }
-$version = (& $exe --version | Out-String).Trim()
+$exeVersion = (& $exe --version | Out-String).Trim()
+$version = if ($Version.Trim()) {
+    $Version.Trim() -replace '^[vV]', ''
+} else {
+    ($exeVersion -replace '^clawseed\s+', '').Trim()
+}
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host ""
 Write-Host "Artifact: $exe"
-Write-Host "Version : $version"
+Write-Host "Version : $exeVersion"
+Write-Host "PackageV: $version"
 Write-Host "SHA256  : $hash"
 
 if ($Package) {
