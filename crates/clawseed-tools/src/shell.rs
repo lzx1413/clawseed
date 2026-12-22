@@ -102,24 +102,26 @@ impl CommandExecutor for HostShellExecutor {
     async fn execute(&self, request: CommandRequest<'_>) -> anyhow::Result<CommandOutput> {
         #[cfg(unix)]
         {
-            crate::platform::unix::run_shell_command(
+            crate::platform::unix::run_shell_command_with_progress(
                 request.command,
                 request.workspace,
                 request.timeout,
                 request.max_output_bytes,
                 request.cancel_rx,
+                request.progress,
             )
             .await
         }
         #[cfg(windows)]
         {
-            crate::platform::windows::run_shell_command(
+            crate::platform::windows::run_shell_command_with_progress(
                 request.command,
                 request.workspace,
                 request.timeout,
                 request.max_output_bytes,
                 request.cancel_rx,
                 request.shell_backend,
+                request.progress,
             )
             .await
         }

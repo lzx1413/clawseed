@@ -105,6 +105,12 @@ pub enum TurnEvent {
         presentation: Option<clawseed_api::tool::ToolPresentation>,
         media: Vec<clawseed_api::media::MediaRef>,
     },
+    /// Cumulative output snapshot from a still-running tool.
+    ToolProgress {
+        id: String,
+        name: String,
+        output: String,
+    },
     DebugPrompt {
         messages_json: String,
         /// Estimated total input tokens for this provider request, including

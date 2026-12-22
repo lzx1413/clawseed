@@ -2,12 +2,14 @@
 //! bounded output capture.
 
 use crate::command::{CommandOutput, CommandTermination};
+use clawseed_api::tool_context::ToolProgressReporter;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
+#[allow(dead_code)]
 pub(crate) async fn run_shell_command(
     command: &str,
     workspace: &Path,
@@ -15,29 +17,70 @@ pub(crate) async fn run_shell_command(
     max_output_bytes: usize,
     cancel_rx: Option<watch::Receiver<bool>>,
 ) -> anyhow::Result<CommandOutput> {
+    run_shell_command_with_progress(
+        command,
+        workspace,
+        timeout,
+        max_output_bytes,
+        cancel_rx,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_shell_command_with_progress(
+    command: &str,
+    workspace: &Path,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancel_rx: Option<watch::Receiver<bool>>,
+    progress: Option<ToolProgressReporter>,
+) -> anyhow::Result<CommandOutput> {
     use tokio::process::Command;
 
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(workspace);
-    run_command(cmd, timeout, max_output_bytes, cancel_rx).await
+    run_command_with_progress(cmd, timeout, max_output_bytes, cancel_rx, progress).await
 }
 
 /// Run a prepared Unix command with the same timeout, cancellation, bounded
 /// output, and process-group cleanup semantics used by the host shell tool.
+#[allow(dead_code)]
 pub(crate) async fn run_command(
     cmd: tokio::process::Command,
     timeout: Duration,
     max_output_bytes: usize,
     cancel_rx: Option<watch::Receiver<bool>>,
 ) -> anyhow::Result<CommandOutput> {
-    run_command_with_cleanup(cmd, timeout, max_output_bytes, cancel_rx, false).await
+    run_command_with_progress(cmd, timeout, max_output_bytes, cancel_rx, None).await
 }
 
+pub(crate) async fn run_command_with_progress(
+    cmd: tokio::process::Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancel_rx: Option<watch::Receiver<bool>>,
+    progress: Option<ToolProgressReporter>,
+) -> anyhow::Result<CommandOutput> {
+    run_command_with_cleanup(cmd, timeout, max_output_bytes, cancel_rx, false, progress).await
+}
+
+#[allow(dead_code)]
 pub(crate) async fn run_proot_command(
+    cmd: tokio::process::Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancel_rx: Option<watch::Receiver<bool>>,
+) -> anyhow::Result<CommandOutput> {
+    run_proot_command_with_progress(cmd, timeout, max_output_bytes, cancel_rx, None).await
+}
+
+pub(crate) async fn run_proot_command_with_progress(
     mut cmd: tokio::process::Command,
     timeout: Duration,
     max_output_bytes: usize,
     cancel_rx: Option<watch::Receiver<bool>>,
+    progress: Option<ToolProgressReporter>,
 ) -> anyhow::Result<CommandOutput> {
     // ART blocks SIGQUIT for its signal catcher. Child executables inherit the
     // mask; PRoot then cannot receive our cancellation signal unless unblocked.
@@ -55,7 +98,7 @@ pub(crate) async fn run_proot_command(
             Ok(())
         });
     }
-    run_command_with_cleanup(cmd, timeout, max_output_bytes, cancel_rx, true).await
+    run_command_with_cleanup(cmd, timeout, max_output_bytes, cancel_rx, true, progress).await
 }
 
 async fn run_command_with_cleanup(
@@ -64,6 +107,7 @@ async fn run_command_with_cleanup(
     max_output_bytes: usize,
     mut cancel_rx: Option<watch::Receiver<bool>>,
     proot: bool,
+    progress: Option<ToolProgressReporter>,
 ) -> anyhow::Result<CommandOutput> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -92,8 +136,17 @@ async fn run_command_with_cleanup(
     let process_group = child.id().expect("spawned command has a PID");
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
-    let mut stdout_task = tokio::spawn(read_bounded(stdout, max_output_bytes));
-    let mut stderr_task = tokio::spawn(read_bounded(stderr, max_output_bytes));
+    let progress = progress.map(crate::platform::ShellProgress::new);
+    let mut stdout_task = tokio::spawn(read_bounded_with_progress(
+        stdout,
+        max_output_bytes,
+        progress.clone(),
+    ));
+    let mut stderr_task = tokio::spawn(read_bounded_with_progress(
+        stderr,
+        max_output_bytes,
+        progress,
+    ));
 
     enum WaitOutcome {
         Exited(std::io::Result<std::process::ExitStatus>),
@@ -209,9 +262,18 @@ pub(crate) async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) async fn read_bounded<R: AsyncRead + Unpin>(
+    reader: R,
+    max_output_bytes: usize,
+) -> std::io::Result<String> {
+    read_bounded_with_progress(reader, max_output_bytes, None).await
+}
+
+async fn read_bounded_with_progress<R: AsyncRead + Unpin>(
     mut reader: R,
     max_output_bytes: usize,
+    progress: Option<crate::platform::ShellProgress>,
 ) -> std::io::Result<String> {
     let mut kept = Vec::with_capacity(max_output_bytes.min(64 * 1024));
     let mut buffer = [0_u8; 8192];
@@ -220,6 +282,11 @@ pub(crate) async fn read_bounded<R: AsyncRead + Unpin>(
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
             break;
+        }
+        if let Some(progress) = &progress {
+            progress
+                .push(&String::from_utf8_lossy(&buffer[..read]))
+                .await;
         }
         let remaining = max_output_bytes.saturating_sub(kept.len());
         let to_keep = remaining.min(read);

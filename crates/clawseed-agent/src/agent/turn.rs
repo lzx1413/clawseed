@@ -113,7 +113,7 @@ fn agent_stop_reason(reason: clawseed_api::provider::StopReason) -> AgentStopRea
 }
 
 #[derive(Default)]
-struct TurnEventSink {
+pub(super) struct TurnEventSink {
     tx: Option<tokio::sync::mpsc::Sender<TurnEvent>>,
 }
 
@@ -126,7 +126,7 @@ impl TurnEventSink {
         Self { tx: Some(tx) }
     }
 
-    fn sender(&self) -> Option<&tokio::sync::mpsc::Sender<TurnEvent>> {
+    pub(super) fn sender(&self) -> Option<&tokio::sync::mpsc::Sender<TurnEvent>> {
         self.tx.as_ref()
     }
 
@@ -1084,7 +1084,9 @@ impl Agent {
                 .await;
             }
 
-            let mut results = self.execute_tools(&calls, cancel_token.as_ref()).await;
+            let mut results = self
+                .execute_tools(&calls, cancel_token.as_ref(), sink)
+                .await;
             if cancellation_requested(&cancel_token) {
                 // Cancellation after tools started: roll back the turn's
                 // assistant/tool history and skip skill side effects.

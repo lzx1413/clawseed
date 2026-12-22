@@ -16,6 +16,7 @@ pub struct AgentToolContext {
     tool_call_id: Option<String>,
     media_admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
     plugin_reload_hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
+    progress_reporter: Option<clawseed_api::tool_context::ToolProgressReporter>,
 }
 
 impl AgentToolContext {
@@ -42,6 +43,15 @@ impl AgentToolContext {
         hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
     ) -> Self {
         self.plugin_reload_hook = hook;
+        self
+    }
+
+    /// Bind an optional progress callback for long-running tool execution.
+    pub fn with_progress_reporter(
+        mut self,
+        reporter: Option<clawseed_api::tool_context::ToolProgressReporter>,
+    ) -> Self {
+        self.progress_reporter = reporter;
         self
     }
 
@@ -82,6 +92,7 @@ impl AgentToolContext {
             tool_call_id,
             media_admitter: None,
             plugin_reload_hook: None,
+            progress_reporter: None,
         }
     }
 }
@@ -135,6 +146,10 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
         &self,
     ) -> Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>> {
         self.plugin_reload_hook.clone()
+    }
+
+    fn progress_reporter(&self) -> Option<clawseed_api::tool_context::ToolProgressReporter> {
+        self.progress_reporter.clone()
     }
 }
 

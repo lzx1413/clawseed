@@ -9,6 +9,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::command::{CommandOutput, CommandTermination};
+use clawseed_api::tool_context::ToolProgressReporter;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -321,6 +322,7 @@ pub(crate) fn command_for_script(
 }
 
 /// Run a workspace command via the resolved Windows shell.
+#[allow(dead_code)]
 pub(crate) async fn run_shell_command(
     command: &str,
     workspace: &Path,
@@ -329,6 +331,28 @@ pub(crate) async fn run_shell_command(
     cancel_rx: Option<watch::Receiver<bool>>,
     shell_backend: Option<&str>,
 ) -> anyhow::Result<CommandOutput> {
+    run_shell_command_with_progress(
+        command,
+        workspace,
+        timeout,
+        max_output_bytes,
+        cancel_rx,
+        shell_backend,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_shell_command_with_progress(
+    command: &str,
+    workspace: &Path,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancel_rx: Option<watch::Receiver<bool>>,
+    shell_backend: Option<&str>,
+    progress: Option<ToolProgressReporter>,
+) -> anyhow::Result<CommandOutput> {
     let shell = resolve_shell_with_backend(shell_backend);
     let cmd = prepare_command(&shell, command, workspace);
     tracing::debug!(
@@ -336,7 +360,7 @@ pub(crate) async fn run_shell_command(
         program = %shell.program.display(),
         "running Windows host shell command"
     );
-    execute_command(cmd, timeout, max_output_bytes, cancel_rx).await
+    execute_command(cmd, timeout, max_output_bytes, cancel_rx, progress).await
 }
 
 async fn execute_command(
@@ -344,6 +368,7 @@ async fn execute_command(
     timeout: Duration,
     max_output_bytes: usize,
     mut cancel_rx: Option<watch::Receiver<bool>>,
+    progress: Option<ToolProgressReporter>,
 ) -> anyhow::Result<CommandOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     cmd.stdin(Stdio::null())
@@ -354,8 +379,17 @@ async fn execute_command(
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
-    let mut stdout_task = tokio::spawn(read_bounded(stdout, max_output_bytes));
-    let mut stderr_task = tokio::spawn(read_bounded(stderr, max_output_bytes));
+    let progress = progress.map(crate::platform::ShellProgress::new);
+    let mut stdout_task = tokio::spawn(read_bounded_with_progress(
+        stdout,
+        max_output_bytes,
+        progress.clone(),
+    ));
+    let mut stderr_task = tokio::spawn(read_bounded_with_progress(
+        stderr,
+        max_output_bytes,
+        progress,
+    ));
 
     enum WaitOutcome {
         Exited(std::io::Result<std::process::ExitStatus>),
@@ -467,9 +501,18 @@ async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
     }
 }
 
+#[allow(dead_code)]
 async fn read_bounded<R: AsyncRead + Unpin>(
+    reader: R,
+    max_output_bytes: usize,
+) -> std::io::Result<String> {
+    read_bounded_with_progress(reader, max_output_bytes, None).await
+}
+
+async fn read_bounded_with_progress<R: AsyncRead + Unpin>(
     mut reader: R,
     max_output_bytes: usize,
+    progress: Option<crate::platform::ShellProgress>,
 ) -> std::io::Result<String> {
     let mut kept = Vec::with_capacity(max_output_bytes.min(64 * 1024));
     let mut buffer = [0_u8; 8192];
@@ -478,6 +521,11 @@ async fn read_bounded<R: AsyncRead + Unpin>(
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
             break;
+        }
+        if let Some(progress) = &progress {
+            progress
+                .push(&String::from_utf8_lossy(&buffer[..read]))
+                .await;
         }
         let remaining = max_output_bytes.saturating_sub(kept.len());
         let to_keep = remaining.min(read);

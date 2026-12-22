@@ -2467,3 +2467,49 @@ async fn session_load_replay_includes_image_attachments() {
         client.messages
     );
 }
+
+#[tokio::test]
+async fn long_running_shell_emits_progress_output_before_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"command": "printf first; sleep 0.4; printf second"});
+    let base_url =
+        start_mock_openai_script(tool_server_responses_with_args("shell", &args, "call_prog"))
+            .await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, updates, _) =
+        run_prompt_with_permissions(&mut client, &sid, Some("allow_once")).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let progress = updates.iter().find(|update| {
+        let value = &update["params"]["update"];
+        value["sessionUpdate"] == "tool_call_update"
+            && value["status"] == "in_progress"
+            && value["content"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["content"]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("first"))
+                })
+            })
+    });
+    assert!(
+        progress.is_some(),
+        "missing in-progress output update: {updates:?}"
+    );
+    let completed = updates
+        .iter()
+        .find(|update| {
+            let value = &update["params"]["update"];
+            value["sessionUpdate"] == "tool_call_update" && value["status"] == "completed"
+        })
+        .expect("completed update missing");
+    assert_eq!(completed["params"]["update"]["rawOutput"], "firstsecond");
+}

@@ -440,6 +440,7 @@ impl BackgroundJobManager {
             Some(cancel_rx),
             runtime_dir,
             &mounts,
+            None,
         )
         .await;
 

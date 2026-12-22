@@ -2128,6 +2128,17 @@ fn map_turn_event(
             }
             Some(call)
         }
+        TurnEvent::ToolProgress { id, output, .. } => {
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": "in_progress"
+            });
+            if let Some(text) = tool_text_content(output) {
+                update["content"] = json!([text]);
+            }
+            Some(update)
+        }
         TurnEvent::ToolResult {
             id,
             output,

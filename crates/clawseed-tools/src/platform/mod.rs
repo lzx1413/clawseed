@@ -82,3 +82,53 @@ pub(crate) fn command_runtime_with_shell(shell_backend: Option<String>) -> Arc<C
         CommandRuntime::new(executors, CommandBackend::host()).with_shell_backend(shell_backend),
     )
 }
+
+/// Shared throttled progress buffer for shell stdout/stderr streaming.
+#[derive(Clone)]
+pub(crate) struct ShellProgress {
+    reporter: clawseed_api::tool_context::ToolProgressReporter,
+    state: std::sync::Arc<tokio::sync::Mutex<ShellProgressState>>,
+}
+
+struct ShellProgressState {
+    text: String,
+    last_emit: Option<std::time::Instant>,
+}
+
+const MAX_SHELL_PROGRESS_BYTES: usize = 64 * 1024;
+const SHELL_PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl ShellProgress {
+    pub(crate) fn new(reporter: clawseed_api::tool_context::ToolProgressReporter) -> Self {
+        Self {
+            reporter,
+            state: std::sync::Arc::new(tokio::sync::Mutex::new(ShellProgressState {
+                text: String::new(),
+                last_emit: None,
+            })),
+        }
+    }
+
+    pub(crate) async fn push(&self, chunk: &str) {
+        let mut state = self.state.lock().await;
+        if state.text.len() >= MAX_SHELL_PROGRESS_BYTES {
+            return;
+        }
+        let remaining = MAX_SHELL_PROGRESS_BYTES - state.text.len();
+        let mut cut = chunk.len().min(remaining);
+        while cut > 0 && !chunk.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        state.text.push_str(&chunk[..cut]);
+        let now = std::time::Instant::now();
+        if state
+            .last_emit
+            .is_none_or(|last| now.duration_since(last) >= SHELL_PROGRESS_INTERVAL)
+        {
+            state.last_emit = Some(now);
+            let snapshot = state.text.clone();
+            drop(state);
+            (self.reporter)(snapshot);
+        }
+    }
+}

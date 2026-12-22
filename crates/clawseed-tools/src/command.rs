@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use clawseed_api::tool::ToolResult;
-use clawseed_api::tool_context::{BindMount, ToolContext};
+use clawseed_api::tool_context::{BindMount, ToolContext, ToolProgressReporter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
@@ -89,6 +89,8 @@ pub struct CommandRequest<'a> {
     pub mounts: &'a [BindMount],
     /// Configured host shell backend (`[shell].backend`) for Windows adapters.
     pub shell_backend: Option<&'a str>,
+    /// Optional cumulative progress reporter for long-running commands.
+    pub progress: Option<ToolProgressReporter>,
 }
 
 /// Concrete execution backend adapter (host shell, container runtime, etc.).
@@ -304,6 +306,7 @@ pub(crate) async fn execute_sync(
         None,
         runtime_dir,
         ctx.bind_mounts(),
+        ctx.progress_reporter(),
     )
     .await
     {
@@ -333,6 +336,7 @@ pub(crate) async fn execute_sync(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_workspace_command(
     runtime: &CommandRuntime,
     command: &str,
@@ -341,6 +345,7 @@ pub(crate) async fn run_workspace_command(
     cancel_rx: Option<watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
     mounts: &[BindMount],
+    progress: Option<ToolProgressReporter>,
 ) -> anyhow::Result<CommandOutput> {
     if cancel_rx.as_ref().is_some_and(|cancel| *cancel.borrow()) {
         return Ok(CommandOutput {
@@ -367,6 +372,7 @@ pub(crate) async fn run_workspace_command(
                 runtime_dir,
                 mounts,
                 shell_backend: runtime.shell_backend(),
+                progress,
             },
         )
         .await
@@ -488,6 +494,7 @@ mod tests {
                 Some(receiver),
                 None,
                 &[],
+                None,
             )
             .await
             .unwrap();

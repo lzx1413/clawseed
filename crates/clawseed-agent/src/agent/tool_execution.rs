@@ -1,6 +1,8 @@
 //! Hook resolution and tool execution for agent turns.
 
 use super::Agent;
+use super::TurnEvent;
+use super::turn::TurnEventSink;
 use crate::context::AgentToolContext;
 use crate::dispatcher::{ParsedToolCall, ToolExecutionResult};
 use crate::observer::ObserverEvent;
@@ -79,7 +81,11 @@ impl Agent {
     }
 
     /// Build the tool context for a single tool execution.
-    fn build_tool_context(&self, tool_call_id: Option<String>) -> AgentToolContext {
+    fn build_tool_context(
+        &self,
+        tool_call_id: Option<String>,
+        progress_reporter: Option<clawseed_api::tool_context::ToolProgressReporter>,
+    ) -> AgentToolContext {
         AgentToolContext::new(
             self.effective_tool_workspace().to_path_buf(),
             self.user_context.clone(),
@@ -102,9 +108,31 @@ impl Agent {
         )
         .with_media_admitter(self.media_admitter.clone())
         .with_plugin_reload_hook(self.plugin_reload_hook.clone())
+        .with_progress_reporter(progress_reporter)
     }
 
-    async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {
+    fn progress_reporter(
+        sink: &TurnEventSink,
+        tool_call_id: Option<String>,
+        tool_name: &str,
+    ) -> Option<clawseed_api::tool_context::ToolProgressReporter> {
+        let tx = sink.sender()?.clone();
+        let id = tool_call_id.unwrap_or_default();
+        let name = tool_name.to_string();
+        Some(std::sync::Arc::new(move |output: String| {
+            let _ = tx.try_send(TurnEvent::ToolProgress {
+                id: id.clone(),
+                name: name.clone(),
+                output,
+            });
+        }))
+    }
+
+    async fn execute_tool_call(
+        &self,
+        call: &ParsedToolCall,
+        sink: &TurnEventSink,
+    ) -> ToolExecutionResult {
         let start = Instant::now();
 
         if let Some(error) = &call.argument_error {
@@ -152,7 +180,10 @@ impl Agent {
         }
 
         // Execute the tool
-        let ctx = self.build_tool_context(call.tool_call_id.clone());
+        let ctx = self.build_tool_context(
+            call.tool_call_id.clone(),
+            Self::progress_reporter(sink, call.tool_call_id.clone(), &tool_name),
+        );
         let (result, success, presentation, media) =
             if let Some(tool) = self.tool_registry.get_tool(&tool_name) {
                 match tool.execute(tool_args.clone(), &ctx).await {
@@ -228,6 +259,7 @@ impl Agent {
         &self,
         calls: &[ParsedToolCall],
         cancel_token: Option<&CancellationToken>,
+        sink: &TurnEventSink,
     ) -> Vec<ToolExecutionResult> {
         if cancellation_requested(cancel_token) {
             return Vec::new();
@@ -236,7 +268,7 @@ impl Agent {
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
                 let Some(result) =
-                    await_cancellable(self.execute_tool_call(call), cancel_token).await
+                    await_cancellable(self.execute_tool_call(call, sink), cancel_token).await
                 else {
                     return Vec::new();
                 };
@@ -256,7 +288,7 @@ impl Agent {
             let mut results = Vec::with_capacity(resolved.len());
             for call in &resolved {
                 let Some(result) =
-                    await_cancellable(self.execute_resolved_tool(call), cancel_token).await
+                    await_cancellable(self.execute_resolved_tool(call, sink), cancel_token).await
                 else {
                     return Vec::new();
                 };
@@ -266,7 +298,7 @@ impl Agent {
         }
         let futures: Vec<_> = resolved
             .iter()
-            .map(|call| self.execute_resolved_tool(call))
+            .map(|call| self.execute_resolved_tool(call, sink))
             .collect();
         let joined = futures_util::future::join_all(futures);
         await_cancellable(joined, cancel_token)
@@ -331,7 +363,11 @@ impl Agent {
     }
 
     /// Execute a single resolved tool call (no before-hooks, they already ran).
-    async fn execute_resolved_tool(&self, resolved: &ResolvedToolCall) -> ToolExecutionResult {
+    async fn execute_resolved_tool(
+        &self,
+        resolved: &ResolvedToolCall,
+        sink: &TurnEventSink,
+    ) -> ToolExecutionResult {
         if let Some(error) = &resolved.argument_error {
             return ToolExecutionResult {
                 name: resolved.name.clone(),
@@ -365,7 +401,10 @@ impl Agent {
         }
 
         let start = Instant::now();
-        let ctx = self.build_tool_context(resolved.tool_call_id.clone());
+        let ctx = self.build_tool_context(
+            resolved.tool_call_id.clone(),
+            Self::progress_reporter(sink, resolved.tool_call_id.clone(), &resolved.name),
+        );
         let (result, success, presentation, media) =
             if let Some(tool) = self.tool_registry.get_tool(&resolved.name) {
                 match tool.execute(resolved.args.clone(), &ctx).await {

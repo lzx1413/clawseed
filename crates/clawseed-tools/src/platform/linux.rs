@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::command::{CommandExecutor, CommandOutput, CommandRequest, CommandTermination};
+use clawseed_api::tool_context::ToolProgressReporter;
 
 const RUNTIME_DIR_ENV: &str = "CLAWSEED_PROOT_RUNTIME_DIR";
 const BACKEND_ENV: &str = "CLAWSEED_LINUX_BACKEND";
@@ -892,6 +893,7 @@ impl CommandExecutor for LinuxCommandExecutor {
                 request.cancel_rx,
                 request.runtime_dir,
                 request.mounts,
+                request.progress,
             )
             .await
         }
@@ -905,6 +907,7 @@ impl CommandExecutor for LinuxCommandExecutor {
 
 /// Shared Linux backend for shell, background jobs, and the legacy alias.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_linux_command(
     command: &str,
     workspace: &Path,
@@ -913,6 +916,7 @@ pub(crate) async fn run_linux_command(
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     runtime_dir: Option<PathBuf>,
     mounts: &[clawseed_api::tool_context::BindMount],
+    progress: Option<ToolProgressReporter>,
 ) -> anyhow::Result<CommandOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     let stopped = |termination| CommandOutput {
@@ -1032,9 +1036,23 @@ pub(crate) async fn run_linux_command(
         return Ok(stopped(CommandTermination::TimedOut));
     }
     let result = if backend == RuntimeBackend::Proot {
-        crate::platform::unix::run_proot_command(cmd, remaining, max_output_bytes, cancel_rx).await
+        crate::platform::unix::run_proot_command_with_progress(
+            cmd,
+            remaining,
+            max_output_bytes,
+            cancel_rx,
+            progress,
+        )
+        .await
     } else {
-        crate::platform::unix::run_command(cmd, remaining, max_output_bytes, cancel_rx).await
+        crate::platform::unix::run_command_with_progress(
+            cmd,
+            remaining,
+            max_output_bytes,
+            cancel_rx,
+            progress,
+        )
+        .await
     };
     match result {
         Ok(result) => Ok(result),
@@ -1282,6 +1300,7 @@ pub(crate) mod tests {
             Some(receiver),
             Some(PathBuf::from("/missing")),
             &[],
+            None,
         );
         let cancel = async {
             tokio::task::yield_now().await;
@@ -1298,6 +1317,7 @@ pub(crate) mod tests {
             None,
             Some(PathBuf::from("/missing")),
             &[],
+            None,
         )
         .await
         .unwrap();

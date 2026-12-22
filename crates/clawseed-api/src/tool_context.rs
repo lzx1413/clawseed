@@ -17,6 +17,11 @@ pub struct BindMount {
     pub guest: String,
 }
 
+/// Callback used by long-running tools to publish cumulative UI progress.
+/// The string is a snapshot of output so far (each update should extend the
+/// previous snapshot) and is advisory: final results still come from ToolResult.
+pub type ToolProgressReporter = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
 /// Core trait for tool execution context.
 pub trait ToolContext: Send + Sync {
     /// The workspace directory for file operations.
@@ -84,6 +89,12 @@ pub trait ToolContext: Send + Sync {
     fn plugin_reload_hook(
         &self,
     ) -> Option<std::sync::Arc<dyn crate::plugin_reload::PluginReloadHook>> {
+        None
+    }
+
+    /// Optional progress reporter for long-running tools. Updates are advisory
+    /// and must be cumulative output snapshots.
+    fn progress_reporter(&self) -> Option<ToolProgressReporter> {
         None
     }
 }

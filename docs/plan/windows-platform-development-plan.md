@@ -58,7 +58,7 @@ dsh-Go Windows UI
 | ACP 图片输入与媒体准入 | 已实现 | `initialize` 声明 `promptCapabilities.image=true`；解析 ACP `image` block 并准入会话媒体；ACP 绑定本地 `MediaAdmitter`，`read_image`/`media_read` 可用；DeepSeek 默认支持 vision，工具媒体映射到 `tool_call_update` |
 | ACP 结构化会话恢复 | 已实现 | `session/resume` 持久化并逐字节恢复 provider-visible 完整历史（系统提示、enriched user 内容与动态上下文标记、assistant tool_calls/tool results、media/attachment 引用）；旧版纯文本 transcript 保持兼容 |
 | ACP stopReason 与结构化错误 | 已实现 | 支持 `end_turn`/`cancelled`/`max_tokens`/`max_turn_requests`/`refusal`；Provider 错误按鉴权/限流/上下文/网络/模型分类并脱敏返回 ACP error.data.kind + 可读 message |
-| ACP 权限与工具事件增强 | 已实现 | 权限支持 `allow_once`/`allow_always`/`reject_once`/`reject_always` 及会话级记忆；工具事件包含 `in_progress`、`locations`、text/image `content` 与 file diff |
+| ACP 权限与工具事件增强 | 已实现 | 权限支持 `allow_once`/`allow_always`/`reject_once`/`reject_always` 及会话级记忆；工具事件包含 `in_progress`、`locations`、text/image `content` 与 file diff；shell 长耗时命令按 250ms 节流推送累计输出快照 |
 | ACP 会话与内容块扩展 | 已实现 | `session/load` 历史与图片附件回放、`session/list`/`session/delete`、`config_option_update`/`session_info_update` 通知、`resource`/embeddedContext 文本与图片 blob 输入；`loadSession=true` |
 | ACP MCP Client | 已实现（默认关闭） | `[acp].allow_client_mcp=true` 时连接客户端 `mcpServers`（stdio JSON-RPC `initialize`/`tools/list`/`tools/call`），注册为 `mcp__<server>__<tool>` 并走现有工具审批 gate；会话/子进程 drop 自动终止 |
 | ACP 客户端 fs/terminal 桥接 | 已实现（默认关闭） | `[acp].allow_client_fs=true` + 客户端 `fs.readTextFile/writeTextFile` 能力时，`file_read`/`file_write`/`file_edit` 通过 `fs/*` 请求执行（read 支持 offset/limit 行切片）；`[acp].allow_client_terminal=true` + `terminal` 能力时 `shell` 通过 `terminal/create`/`wait_for_exit`/`output`/`release` 执行；均保留服务端路径策略与审批 gate |
