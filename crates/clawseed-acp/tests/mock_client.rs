@@ -251,6 +251,13 @@ async fn fake_cli_initializes_and_runs_session_lifecycle() {
         )
         .await;
     assert_eq!(bad["error"]["code"], -32602);
+    let bad_mcp = client
+        .request(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [{ "name": "missing-command" }] }),
+        )
+        .await;
+    assert_eq!(bad_mcp["error"]["code"], -32602);
     let created = client.request("session/new", json!({
         "cwd": cwd,
         "mcpServers": [{ "name": "peer", "command": "node", "args": ["peer.js"], "env": [] }]

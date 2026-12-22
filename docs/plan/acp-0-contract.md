@@ -29,7 +29,7 @@
 - 取消有两层：基线 **`session/cancel` 通知**（按 `sessionId` 取消当前 prompt turn）和协议级 **`$/cancel_request` 通知**（按 `requestId` 取消请求）；`session/prompt` 被取消时**必须**以 `stopReason: "cancelled"` 响应，而不是错误。
 - 权限请求的字段、四种 `PermissionOptionKind`、两种 `outcome` 均已锁定；ACP-1 只提供 `allow_once` / `reject_once`。
 - 错误码：`-32700/-32600/-32601/-32602/-32603/-32800/-32000/-32002`；请求在初始化前到达返回 `-32600`；未知会话返回 `-32002` 且 `data.sessionId`。
-- `session/new`/`session/resume` 的 `mcpServers` 是必填数组；当前决策为**先不支持 MCP**：接受任意数组（包括非空）并记录警告、忽略连接请求，MCP Client 作为后续独立工作项。
+- `session/new`/`session/resume`/`session/load` 的 `mcpServers` 是必填数组；当 `[acp].allow_client_mcp = true` 时连接 stdio MCP servers 并注册 `mcp__<server>__<tool>`，默认关闭（保留警告忽略）。
 - `session/update` 变体以官方 schema 为准；ACP-1 仅发送基线/已实现子集，且 capability 门控的变体在客户端未声明能力时**不得发送**。
 - `ContentBlock` 基线必须支持 `text` 与 `resource_link`；`image`/`audio`/`embeddedContext` 通过 `promptCapabilities` 声明，本规划首期全部为 `false`。
 

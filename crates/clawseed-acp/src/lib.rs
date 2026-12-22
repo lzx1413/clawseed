@@ -4,6 +4,7 @@
 //! session/new, session/close, session/prompt, session/update, session/cancel,
 //! $/cancel_request and session/request_permission.
 
+mod mcp;
 mod media;
 
 use base64::Engine as _;
@@ -662,20 +663,12 @@ fn parse_cwd(params: &serde_json::Map<String, Value>) -> Result<PathBuf, RpcErro
 
 fn parse_mcp_servers(
     params: &serde_json::Map<String, Value>,
-    method: &str,
-) -> Result<(), RpcError> {
+    _method: &str,
+) -> Result<Vec<mcp::McpServerSpec>, RpcError> {
     let mcp_servers = params
         .get("mcpServers")
-        .and_then(Value::as_array)
         .ok_or_else(|| RpcError::invalid_params("mcpServers must be an array"))?;
-    if !mcp_servers.is_empty() {
-        tracing::warn!(
-            count = mcp_servers.len(),
-            method,
-            "ACP request received mcpServers; MCP client is not implemented, ignoring"
-        );
-    }
-    Ok(())
+    mcp::parse_server_specs(mcp_servers).map_err(RpcError::invalid_params)
 }
 
 fn reject_unsupported_session_fields(
@@ -794,6 +787,7 @@ async fn build_session(
     session_id: String,
     cwd: PathBuf,
     persisted: Option<&PersistedSession>,
+    mcp_servers: &[mcp::McpServerSpec],
 ) -> Result<Arc<Session>, RpcError> {
     let mut agent = Agent::from_config(&state.config).await.map_err(|error| {
         tracing::error!(%error, "failed to create ACP session agent");
@@ -854,6 +848,38 @@ async fn build_session(
         timeout: Duration::from_secs(state.config.acp.permission_timeout_secs),
     });
     agent.set_approval_gate(gate);
+    if !mcp_servers.is_empty() {
+        if state.config.acp.allow_client_mcp {
+            let mut mcp_tools: Vec<Box<dyn clawseed_api::tool::Tool>> = Vec::new();
+            for spec in mcp_servers {
+                match mcp::connect_stdio(spec, &cwd).await {
+                    Ok((_client, mut tools)) => {
+                        tracing::info!(
+                            server = %spec.name,
+                            tools = tools.len(),
+                            "connected ACP MCP server"
+                        );
+                        mcp_tools.append(&mut tools);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            server = %spec.name,
+                            "failed to connect ACP MCP server"
+                        );
+                    }
+                }
+            }
+            if !mcp_tools.is_empty() {
+                agent.sync_remote_tools(mcp_tools, format!("acp-mcp:{session_id}"));
+            }
+        } else {
+            tracing::warn!(
+                count = mcp_servers.len(),
+                "ACP request received mcpServers; set [acp].allow_client_mcp = true to enable MCP tools"
+            );
+        }
+    }
     let current_model = default_model_name(&state.config);
     let context_window_tokens = agent.context_window_tokens();
     Ok(Arc::new(Session {
@@ -872,7 +898,7 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
         return Err(RpcError::invalid_params("Invalid session/new params"));
     };
     let cwd = parse_cwd(params)?;
-    parse_mcp_servers(params, "session/new")?;
+    let mcp_servers = parse_mcp_servers(params, "session/new")?;
     reject_unsupported_session_fields(params, "session/new")?;
 
     let mut sessions = state.sessions.lock().await;
@@ -880,7 +906,7 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
         return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
     }
     let session_id = format!("sess_{}", Uuid::new_v4().simple());
-    let session = build_session(state, session_id.clone(), cwd.clone(), None).await?;
+    let session = build_session(state, session_id.clone(), cwd.clone(), None, &mcp_servers).await?;
     save_persisted_session(
         state,
         &PersistedSession {
@@ -915,7 +941,7 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
         return Err(RpcError::invalid_params("Invalid sessionId"));
     }
     let cwd = parse_cwd(params)?;
-    parse_mcp_servers(params, "session/resume")?;
+    let mcp_servers = parse_mcp_servers(params, "session/resume")?;
     reject_unsupported_session_fields(params, "session/resume")?;
 
     let persisted = load_persisted_session(state, &session_id).ok_or_else(|| {
@@ -930,7 +956,14 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
     if sessions.len() >= state.config.acp.max_concurrent_sessions {
         return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
     }
-    let session = build_session(state, session_id.clone(), cwd.clone(), Some(&persisted)).await?;
+    let session = build_session(
+        state,
+        session_id.clone(),
+        cwd.clone(),
+        Some(&persisted),
+        &mcp_servers,
+    )
+    .await?;
     let mut updated = persisted;
     updated.cwd = cwd.to_string_lossy().into_owned();
     save_persisted_session(state, &updated);
@@ -957,7 +990,7 @@ async fn handle_session_load(state: &Arc<ServerState>, params: Value) -> Result<
         return Err(RpcError::invalid_params("Invalid sessionId"));
     }
     let cwd = parse_cwd(params)?;
-    parse_mcp_servers(params, "session/load")?;
+    let mcp_servers = parse_mcp_servers(params, "session/load")?;
     reject_unsupported_session_fields(params, "session/load")?;
 
     let persisted = load_persisted_session(state, &session_id).ok_or_else(|| {
@@ -971,7 +1004,14 @@ async fn handle_session_load(state: &Arc<ServerState>, params: Value) -> Result<
     if sessions.len() >= state.config.acp.max_concurrent_sessions {
         return Err(RpcError::new(ERR_SESSION_LIMIT, "Session limit exceeded"));
     }
-    let session = build_session(state, session_id.clone(), cwd.clone(), Some(&persisted)).await?;
+    let session = build_session(
+        state,
+        session_id.clone(),
+        cwd.clone(),
+        Some(&persisted),
+        &mcp_servers,
+    )
+    .await?;
     let mut updated = persisted;
     updated.cwd = cwd.to_string_lossy().into_owned();
     save_persisted_session(state, &updated);

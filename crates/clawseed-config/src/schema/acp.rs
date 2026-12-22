@@ -20,6 +20,11 @@ pub struct AcpConfig {
     /// Reserved for ACP-2 client terminal capability.
     #[serde(default)]
     pub allow_client_terminal: bool,
+    /// Allow connecting stdio MCP servers provided by the ACP client.
+    /// Disabled by default: spawning client-supplied commands bypasses the
+    /// normal tool approval flow.
+    #[serde(default)]
+    pub allow_client_mcp: bool,
 }
 
 fn default_true() -> bool {
@@ -42,6 +47,7 @@ impl Default for AcpConfig {
             permission_timeout_secs: default_permission_timeout_secs(),
             allow_client_fs: false,
             allow_client_terminal: false,
+            allow_client_mcp: false,
         }
     }
 }
