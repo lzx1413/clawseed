@@ -11,7 +11,7 @@
 - [ ] 发布基于干净工作区：`git status --short` 无未提交改动。
 - [ ] 发布提交已记录在 `CHANGELOG` 或 release notes 中，当前 commit SHA 明确。
 - [ ] 版本号与 `clawseed --version` 输出一致。
-- [ ] 远程 `main` 与发布 tag（如 `v0.7.x`）一致。
+- [ ] 远程 `main` 与 Windows 发布 tag（`windows-vX.Y.Z`，与 Android 的 `v*` 独立）一致。
 - [ ] `Cargo.lock` 已提交，Windows 构建使用 `--locked`。
 - [ ] 发布产物文件名包含版本与目标平台，例如 `clawseed-windows-x64-acp-vX.Y.Z.zip`。
 

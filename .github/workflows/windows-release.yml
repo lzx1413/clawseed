@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - 'v*'
+      - 'windows-v*'
 
 permissions:
   contents: write
@@ -40,8 +40,11 @@ jobs:
         id: meta
         shell: bash
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == [vV]* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == windows-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#windows-v}"
+            VERSION="${VERSION#v}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == windows-V* ]]; then
+            VERSION="${GITHUB_REF_NAME#windows-V}"
             VERSION="${VERSION#V}"
           else
             VERSION=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
