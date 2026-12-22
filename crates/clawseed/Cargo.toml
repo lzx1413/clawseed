@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 description = "ClawSeed - Android AI agent framework"
 publish = false
+build = "build.rs"
 
 [[bin]]
 name = "clawseed"
@@ -31,3 +32,6 @@ acp = ["dep:clawseed-acp"]
 android = ["clawseed-agent/android", "clawseed-gateway/android"]
 local-embedding = ["clawseed-agent/local-embedding", "clawseed-gateway/local-embedding"]
 rag-pdf = ["clawseed-agent/rag-pdf", "clawseed-gateway/rag-pdf"]
+
+[build-dependencies]
+embed-resource = "3"

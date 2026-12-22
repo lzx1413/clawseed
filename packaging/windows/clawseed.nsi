@@ -37,6 +37,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "ClawSeed"
 
+!define MUI_ICON "..\..\assets\clawseed.ico"
+!define MUI_UNICON "..\..\assets\clawseed.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README-Windows.txt"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Show setup and dsh-Go configuration instructions"
