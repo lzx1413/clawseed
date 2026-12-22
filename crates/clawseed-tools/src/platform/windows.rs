@@ -9,6 +9,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::command::{CommandOutput, CommandTermination};
+#[cfg(windows)]
 use crate::windows_job::JobObject;
 use clawseed_api::tool_context::ToolProgressReporter;
 use std::path::{Path, PathBuf};
@@ -380,12 +381,7 @@ async fn execute_command(
     let mut child = cmd.spawn()?;
     // Best-effort Job Object so the whole child tree is terminated when this
     // command finishes, times out, is cancelled, or the ACP process exits.
-    let job = JobObject::new_kill_on_close().ok();
-    if let Some(job) = &job {
-        if let Some(handle) = child.raw_handle() {
-            let _ = job.assign_process(handle);
-        }
-    }
+    let job = attach_job(&child);
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
     let progress = progress.map(crate::platform::ShellProgress::new);
@@ -429,20 +425,12 @@ async fn execute_command(
             (CommandTermination::Exited, status.code())
         }
         WaitOutcome::TimedOut => {
-            if let Some(job) = &job {
-                let _ = job.terminate(1);
-            } else {
-                terminate_tree(&mut child).await;
-            }
+            terminate_process_tree(&job, &mut child).await;
             let status = child.wait().await?;
             (CommandTermination::TimedOut, status.code())
         }
         WaitOutcome::Cancelled => {
-            if let Some(job) = &job {
-                let _ = job.terminate(1);
-            } else {
-                terminate_tree(&mut child).await;
-            }
+            terminate_process_tree(&job, &mut child).await;
             let status = child.wait().await?;
             (CommandTermination::Cancelled, status.code())
         }
@@ -460,11 +448,7 @@ async fn execute_command(
     let (stdout, stderr) = match drained {
         Ok((stdout, stderr)) => (stdout??, stderr??),
         Err(_) => {
-            if let Some(job) = &job {
-                let _ = job.terminate(1);
-            } else {
-                terminate_tree(&mut child).await;
-            }
+            terminate_process_tree(&job, &mut child).await;
             stdout_task.abort();
             stderr_task.abort();
             return Ok(CommandOutput {
@@ -485,6 +469,36 @@ async fn execute_command(
         stdout,
         stderr,
     })
+}
+
+#[cfg(windows)]
+type ProcessJob = Option<JobObject>;
+
+#[cfg(not(windows))]
+type ProcessJob = ();
+
+#[cfg(windows)]
+fn attach_job(child: &tokio::process::Child) -> ProcessJob {
+    let job = JobObject::new_kill_on_close().ok()?;
+    if let Some(handle) = child.raw_handle() {
+        let _ = job.assign_process(handle);
+    }
+    Some(job)
+}
+
+#[cfg(not(windows))]
+fn attach_job(_child: &tokio::process::Child) -> ProcessJob {}
+
+async fn terminate_process_tree(job: &ProcessJob, child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(job) = job {
+        if job.terminate(1).is_ok() {
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = job;
+    terminate_tree(child).await;
 }
 
 async fn terminate_tree(child: &mut tokio::process::Child) {
