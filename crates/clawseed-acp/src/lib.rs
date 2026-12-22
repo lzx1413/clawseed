@@ -193,6 +193,9 @@ struct PersistedSession {
     history: Vec<ConversationMessage>,
     #[serde(default)]
     compaction: Option<ContextCompaction>,
+    /// Auto-generated conversation title for session/list and session_info_update.
+    #[serde(default)]
+    title: Option<String>,
     /// RFC3339 timestamp of the last persisted update, used by session/list.
     #[serde(default)]
     updated_at: String,
@@ -1097,6 +1100,7 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
             messages: Vec::new(),
             history: Vec::new(),
             compaction: None,
+            title: None,
             updated_at: String::new(),
         },
     );
@@ -1221,7 +1225,7 @@ async fn handle_session_load(state: &Arc<ServerState>, params: Value) -> Result<
         .clone();
     let config_options =
         config_options_for(&state.config, &current_model, current_effort.as_deref());
-    replay_session_history(state, &session_id, &updated, &cwd);
+    replay_session_history(state, &session_id, &updated, &cwd, &session.media);
     sessions.insert(session_id, session);
     Ok(json!({ "configOptions": config_options }))
 }
@@ -1259,6 +1263,7 @@ fn replay_session_history(
     session_id: &str,
     persisted: &PersistedSession,
     workspace: &std::path::Path,
+    media: &AcpMediaStore,
 ) {
     let send = |update: Value| {
         state.send_notification(
@@ -1294,6 +1299,23 @@ fn replay_session_history(
                         send(json!({
                             "sessionUpdate": "user_message_chunk",
                             "content": { "type": "text", "text": text }
+                        }));
+                    }
+                    for attachment in &chat.attachments {
+                        let Ok((mut file, resolved)) = media.resolve(&attachment.id) else {
+                            continue;
+                        };
+                        let mut bytes = Vec::new();
+                        if file.read_to_end(&mut bytes).is_err() {
+                            continue;
+                        }
+                        send(json!({
+                            "sessionUpdate": "user_message_chunk",
+                            "content": {
+                                "type": "image",
+                                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                                "mimeType": resolved.mime
+                            }
                         }));
                     }
                 }
@@ -1403,16 +1425,18 @@ async fn handle_session_list(state: &Arc<ServerState>, params: Value) -> Result<
             } else {
                 persisted.updated_at.clone()
             };
-            let title = persisted
-                .messages
-                .iter()
-                .find(|message| message.role == "user")
-                .map(|message| {
-                    let trimmed = message.content.trim();
-                    let chars: String = trimmed.chars().take(80).collect();
-                    chars
-                })
-                .filter(|title| !title.is_empty());
+            let title = persisted.title.clone().or_else(|| {
+                persisted
+                    .messages
+                    .iter()
+                    .find(|message| message.role == "user")
+                    .map(|message| {
+                        let trimmed = message.content.trim();
+                        let chars: String = trimmed.chars().take(80).collect();
+                        chars
+                    })
+                    .filter(|title| !title.is_empty())
+            });
             rows.push((
                 updated_at.clone(),
                 json!({
@@ -1822,8 +1846,18 @@ async fn handle_session_prompt(
                 messages: Vec::new(),
                 history: Vec::new(),
                 compaction: None,
+                title: None,
                 updated_at: String::new(),
             });
+        let mut new_title = None;
+        if persisted.title.is_none() && !text.trim().is_empty() {
+            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title: String = normalized.chars().take(80).collect();
+            if !title.is_empty() {
+                persisted.title = Some(title.clone());
+                new_title = Some(title);
+            }
+        }
         persisted.messages.push(PersistedMessage {
             role: "user".to_string(),
             content: text,
@@ -1837,6 +1871,18 @@ async fn handle_session_prompt(
         persisted.history = history;
         persisted.compaction = compaction;
         save_persisted_session(state, &persisted);
+        if let Some(title) = new_title {
+            state.send_notification(
+                "session/update",
+                json!({
+                    "sessionId": session.id,
+                    "update": {
+                        "sessionUpdate": "session_info_update",
+                        "title": title
+                    }
+                }),
+            );
+        }
     }
     outcome
 }

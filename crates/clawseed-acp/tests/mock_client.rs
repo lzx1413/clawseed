@@ -1840,6 +1840,15 @@ async fn session_list_load_replays_history_and_delete_removes_it() {
         )
         .await;
     assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert!(
+        client.messages.iter().any(|message| {
+            message["method"] == "session/update"
+                && message["params"]["update"]["sessionUpdate"] == "session_info_update"
+                && message["params"]["update"]["title"] == "first question"
+        }),
+        "missing session_info_update: {:?}",
+        client.messages
+    );
     client
         .request("session/close", json!({ "sessionId": sid }))
         .await;
@@ -2349,4 +2358,112 @@ async fn thought_level_config_option_controls_reasoning_effort() {
         )
         .await;
     assert_eq!(bad["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn client_file_read_bridge_supports_offset_and_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "remote.txt", "offset": 1, "limit": 1});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_read",
+        &args,
+        "call_ro",
+    ))
+    .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.acp.allow_client_fs = true;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": false
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, updates, _requests) = run_prompt_with_client_requests(
+        &mut client,
+        &sid,
+        "read lines",
+        |method, _| match method {
+            "fs/read_text_file" => Some(json!({"content": "one\ntwo\nthree\n"})),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let completed = updates
+        .iter()
+        .find(|update| {
+            let value = &update["params"]["update"];
+            value["sessionUpdate"] == "tool_call_update" && value["status"] == "completed"
+        })
+        .expect("completed update missing");
+    assert_eq!(completed["params"]["update"]["rawOutput"], "two\n");
+}
+
+#[tokio::test]
+async fn session_load_replay_includes_image_attachments() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let base_url =
+        start_mock_openai_script(vec![vec![sse_text("saw image"), sse_finish("stop")]]).await;
+    let config = mock_deepseek_vision_config(temp.path(), &base_url);
+    let mut client = start_server_with_config(config).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(test_png_bytes());
+    let response = client
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [
+                    { "type": "text", "text": "describe shot" },
+                    { "type": "image", "data": encoded, "mimeType": "image/png" }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    client
+        .request("session/close", json!({ "sessionId": sid }))
+        .await;
+    client.messages.clear();
+    let loaded = client
+        .request(
+            "session/load",
+            json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
+        )
+        .await;
+    assert!(loaded["result"].is_object(), "{loaded}");
+    assert!(
+        client.messages.iter().any(|message| {
+            let content = &message["params"]["update"]["content"];
+            message["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+                && content["type"] == "image"
+                && content["mimeType"] == "image/png"
+                && content["data"]
+                    .as_str()
+                    .is_some_and(|data| !data.is_empty())
+        }),
+        "replay missing image chunk: {:?}",
+        client.messages
+    );
 }

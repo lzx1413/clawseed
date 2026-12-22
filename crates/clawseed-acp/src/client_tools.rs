@@ -227,10 +227,25 @@ impl Tool for ClientFileReadTool {
                 "Client fs/read_text_file response missing content",
             ));
         };
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|value| value as usize);
+        let output = if offset == 0 && limit.is_none() {
+            content.to_string()
+        } else {
+            let lines: Vec<&str> = content.split_inclusive('\n').collect();
+            let start = offset.min(lines.len());
+            let end = limit
+                .map(|limit| start.saturating_add(limit).min(lines.len()))
+                .unwrap_or(lines.len());
+            lines[start..end].concat()
+        };
         Ok(ToolResult {
             media: Vec::new(),
             success: true,
-            output: content.to_string(),
+            output,
             error: None,
             presentation: None,
         })

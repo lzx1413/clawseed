@@ -59,9 +59,9 @@ dsh-Go Windows UI
 | ACP 结构化会话恢复 | 已实现 | `session/resume` 持久化并逐字节恢复 provider-visible 完整历史（系统提示、enriched user 内容与动态上下文标记、assistant tool_calls/tool results、media/attachment 引用）；旧版纯文本 transcript 保持兼容 |
 | ACP stopReason 与结构化错误 | 已实现 | 支持 `end_turn`/`cancelled`/`max_tokens`/`max_turn_requests`/`refusal`；Provider 错误按鉴权/限流/上下文/网络/模型分类并脱敏返回 ACP error.data.kind + 可读 message |
 | ACP 权限与工具事件增强 | 已实现 | 权限支持 `allow_once`/`allow_always`/`reject_once`/`reject_always` 及会话级记忆；工具事件包含 `in_progress`、`locations`、text/image `content` 与 file diff |
-| ACP 会话与内容块扩展 | 已实现 | `session/load` 历史回放、`session/list`/`session/delete`、`config_option_update` 通知、`resource`/embeddedContext 文本与图片 blob 输入；`loadSession=true` |
+| ACP 会话与内容块扩展 | 已实现 | `session/load` 历史与图片附件回放、`session/list`/`session/delete`、`config_option_update`/`session_info_update` 通知、`resource`/embeddedContext 文本与图片 blob 输入；`loadSession=true` |
 | ACP MCP Client | 已实现（默认关闭） | `[acp].allow_client_mcp=true` 时连接客户端 `mcpServers`（stdio JSON-RPC `initialize`/`tools/list`/`tools/call`），注册为 `mcp__<server>__<tool>` 并走现有工具审批 gate；会话/子进程 drop 自动终止 |
-| ACP 客户端 fs/terminal 桥接 | 已实现（默认关闭） | `[acp].allow_client_fs=true` + 客户端 `fs.readTextFile/writeTextFile` 能力时，`file_read`/`file_write`/`file_edit` 通过 `fs/*` 请求执行；`[acp].allow_client_terminal=true` + `terminal` 能力时 `shell` 通过 `terminal/create`/`wait_for_exit`/`output`/`release` 执行；均保留服务端路径策略与审批 gate |
+| ACP 客户端 fs/terminal 桥接 | 已实现（默认关闭） | `[acp].allow_client_fs=true` + 客户端 `fs.readTextFile/writeTextFile` 能力时，`file_read`/`file_write`/`file_edit` 通过 `fs/*` 请求执行（read 支持 offset/limit 行切片）；`[acp].allow_client_terminal=true` + `terminal` 能力时 `shell` 通过 `terminal/create`/`wait_for_exit`/`output`/`release` 执行；均保留服务端路径策略与审批 gate |
 | Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
 | `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |
