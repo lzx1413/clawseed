@@ -218,7 +218,7 @@ Implications:
 
 **Shared components**: `AppState` holds `Arc<dyn Provider>`, `Arc<dyn Memory>`, `Arc<dyn Observer>`, `model: String`, `temperature: f64`, and `shared_builtin_tools: Arc<[Arc<dyn Tool>]>`. Gateway connections use `from_config_with_shared_components()` to reuse these, avoiding per-connection provider (HTTP connection pools), memory (SQLite connections), and BuiltIn tool duplication. The shared `Arc<dyn Tool>` instances are registered into each agent's per-connection `DefaultToolRegistry` (with connection-specific filters) via `register_all_arc()`, so each agent still has its own registry with independent filtering while sharing the underlying tool objects. HookRunner remains per-connection (SecurityPolicy rate limits and remote tools must be isolated). Config updates via `/api/config` do **not** rebuild shared components — restart the gateway for provider/model/temperature/memory/BuiltIn-tool changes to take effect.
 
-## MCP Status
+## MCP Status {#mcp-status}
 
 MCP is implemented as an outbound client in `crates/clawseed-agent/src/mcp/` and configured under `[mcp]` (`McpServerConfig`). Supported transports are `stdio` (newline-delimited JSON-RPC 2.0 with child-process lifecycle management) and `streamable-http` (JSON or SSE responses, `Mcp-Session-Id` passthrough). The client performs the `initialize` / `notifications/initialized` handshake, paginates `tools/list`, and forwards `tools/call`.
 

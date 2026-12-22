@@ -18,7 +18,7 @@ Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工�
 
 ## MCP 工具
 
-`[mcp]` 配置的外部 MCP server 由 `clawseed-agent` 通过 `stdio` 或 `streamable-http` 连接。发现的工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`，与内置工具一样经过 Hook、审批与安全策略。图片内容会准入会话媒体而不是以 base64 嵌入；文本输出上限 256 KiB。声明 `resources` 或 `prompts` 的 server 还会获得按能力注册的 `list_resources` / `read_resource` / `list_resource_templates` 和 `list_prompts` / `get_prompt` 工具。`deferred_loading` 会用 `tool_search` 替代直接暴露 MCP 工具，按需激活匹配工具。Android 上 stdio server 在 Linux 运行时内启动，桌面/CLI 使用宿主进程。详见[MCP 状态](../architecture.md#mcp-状态)。
+`[mcp]` 配置的外部 MCP server 由 `clawseed-agent` 通过 `stdio` 或 `streamable-http` 连接。发现的工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`，与内置工具一样经过 Hook、审批与安全策略。图片内容会准入会话媒体而不是以 base64 嵌入；文本输出上限 256 KiB。声明 `resources` 或 `prompts` 的 server 还会获得按能力注册的 `list_resources` / `read_resource` / `list_resource_templates` 和 `list_prompts` / `get_prompt` 工具。`deferred_loading` 会用 `tool_search` 替代直接暴露 MCP 工具，按需激活匹配工具。Android 上 stdio server 在 Linux 运行时内启动，桌面/CLI 使用宿主进程。详见[MCP 状态](../architecture.md#mcp-status)。
 
 ## 工具清单
 

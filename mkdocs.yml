@@ -14,6 +14,7 @@ exclude_docs: |
   android-background-long-running-tasks-plan.md
   android-background-reconnect-design.md
   android-webdav-backup-plan.md
+  plan/*.md
 
 theme:
   name: material

@@ -218,7 +218,7 @@ let specs = registry.tool_specs();  // 带缓存的 ToolSpec 列表
 
 **共享组件**：`AppState` 持有 `Arc<dyn Provider>`、`Arc<dyn Memory>`、`Arc<dyn Observer>`、`model: String`、`temperature: f64` 和 `shared_builtin_tools: Arc<[Arc<dyn Tool>]>`。网关连接通过 `from_config_with_shared_components()` 复用这些组件，避免每连接重复创建 provider（HTTP 连接池）、memory（SQLite 连接）和 BuiltIn 工具。共享的 `Arc<dyn Tool>` 实例通过 `register_all_arc()` 注册到每个 Agent 的连接级 `DefaultToolRegistry`（带连接专属过滤器），因此每个 Agent 仍拥有自己的注册表和独立过滤，同时共享底层工具对象。HookRunner 保持每连接独立（SecurityPolicy 速率限制和远程工具需要隔离）。通过 `/api/config` 的配置更新**不会**重建共享组件——需重启网关才能使 provider/model/temperature/memory/BuiltIn 工具变更生效。
 
-## MCP 状态
+## MCP 状态 {#mcp-status}
 
 MCP 以出站客户端形式实现于 `crates/clawseed-agent/src/mcp/`，通过 `[mcp]`（`McpServerConfig`）配置。支持 `stdio`（按行分隔 JSON-RPC 2.0，管理子进程生命周期）与 `streamable-http`（JSON 或 SSE 响应，透传 `Mcp-Session-Id`）两种 transport。客户端执行 `initialize` / `notifications/initialized` 握手，分页调用 `tools/list`，并转发 `tools/call`。
 

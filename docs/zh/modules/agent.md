@@ -27,7 +27,7 @@ Agent 是一个**注册中心**，通过 `ToolRegistry` trait 统一管理所有
 
 **双 workspace 字段**：`workspace_dir` 是内部数据锚点（memory、skills、SOUL.md、identity、会话 DB），`tool_workspace_dir` 是本会话的工具工作目录。`set_tool_workspace_dir()` 由网关在会话绑定成功后调用，`effective_tool_workspace()` 返回生效目录（未设置时回落锚点）。工具执行上下文用生效目录构造，而 skills / knowledge / 人格 / 记忆的读取路径不变。详见[多 Workspace 与路径策略](workspaces.md)。
 
-> **MCP 说明：** MCP 客户端支持位于 `crates/clawseed-agent/src/mcp/`（`McpRegistry`、`McpClient`、`McpToolWrapper`）。配置的 server 通过 `stdio` 或 `streamable-http` 连接，工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`。每次调用仍经过 Agent 注册表、Hook、审批与 `SecurityPolicy`。详见[架构概览：MCP 状态](../architecture.md#mcp-状态)。
+> **MCP 说明：** MCP 客户端支持位于 `crates/clawseed-agent/src/mcp/`（`McpRegistry`、`McpClient`、`McpToolWrapper`）。配置的 server 通过 `stdio` 或 `streamable-http` 连接，工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`。每次调用仍经过 Agent 注册表、Hook、审批与 `SecurityPolicy`。详见[架构概览：MCP 状态](../architecture.md#mcp-status)。
 
 > **provider 字段说明：** `provider` 字段是 `Arc<dyn Provider>` 而非 `Box`。这使网关连接可以跨所有 WebSocket/webhook 会话共享同一个 provider 实例（及其 HTTP 连接池）。`AgentBuilder.provider()` 接受 `Box<dyn Provider>` 并包装为 `Arc`；`shared_provider()` 直接接受 `Arc<dyn Provider>`，供网关使用。
 
