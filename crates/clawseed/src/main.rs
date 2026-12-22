@@ -214,7 +214,8 @@ async fn run_chat(
                     }
                     TurnEvent::DebugPrompt { .. }
                     | TurnEvent::Metrics(_)
-                    | TurnEvent::ChunkReset => {}
+                    | TurnEvent::ChunkReset
+                    | TurnEvent::ToolProgress { .. } => {}
                 }
             }
             if in_thinking {

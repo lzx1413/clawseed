@@ -1213,6 +1213,10 @@ impl SessionActor {
                     json!({"type": "tool_call", "id": id, "name": name, "args": args}),
                 );
             }
+            TurnEvent::ToolProgress { .. } => {
+                // Live cumulative tool output is currently surfaced by the ACP
+                // adapter; gateway clients receive the final ToolResult.
+            }
             TurnEvent::ToolResult {
                 id,
                 name,
