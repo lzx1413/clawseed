@@ -1,6 +1,13 @@
 ClawSeed Windows x64 ACP package
 ================================
 
+If you installed with ClawSeed-Setup-<version>-x64.exe, files are installed
+per-user under:
+  %LOCALAPPDATA%\Programs\ClawSeed\clawseed.exe
+and a sample %USERPROFILE%\.clawseed\clawseed.toml is created on first
+install only if you do not already have one (existing config is never
+overwritten). Uninstall from Windows Settings > Apps.
+
 Contents
 --------
   clawseed.exe            ClawSeed runtime with ACP stdio server
@@ -15,17 +22,20 @@ Quick start (dsh-Go on Windows)
 
 2. Configure credentials (choose one method):
 
-   A. dsh-Go model channel (recommended when using dsh-Go):
-      Configure your model channel in dsh-Go and bind it to the custom ACP
-      agent. dsh-Go injects OPENAI_* / ANTHROPIC_* / GEMINI_* environment
-      variables into the agent process; ClawSeed picks them up automatically.
+   A. dsh-Go model channel (recommended: use the model you configured in dsh-Go):
+      In dsh-Go configure your model channel (for example DeepSeek), add
+      ClawSeed as a Custom ACP Agent, and bind/assign that channel to the
+      ClawSeed agent. dsh-Go injects the channel's OPENAI_* / ANTHROPIC_* /
+      GEMINI_* environment variables (key, base URL, model, context suffix)
+      into the agent process; ClawSeed automatically uses that model/channel.
+      You do NOT need to put an API key in clawseed.toml for this flow.
       Precedence: CLAWSEED_* > dsh-Go env > clawseed.toml.
 
-   B. Environment variable + sample config:
-      Copy clawseed.toml.example to:
-        %USERPROFILE%\.clawseed\clawseed.toml
-      Set DEEPSEEK_API_KEY (or CLAWSEED_API_KEY) in your user environment.
-      Do not commit or share files that contain real API keys.
+   B. Environment variable + sample config (fallback when not using dsh-Go channel):
+      Use the installed %USERPROFILE%\.clawseed\clawseed.toml (or copy
+      clawseed.toml.example there) and set DEEPSEEK_API_KEY (or
+      CLAWSEED_API_KEY) in your user environment. Do not commit or share files
+      that contain real API keys.
 
    C. Explicit config file:
       Put your clawseed.toml in a private folder and pass --config:
@@ -33,9 +43,12 @@ Quick start (dsh-Go on Windows)
 
 3. Add ClawSeed as a Custom ACP Agent in dsh-Go:
      Label:   ClawSeed
-     Command: C:\Tools\clawseed\clawseed.exe
+     Command: (installer) %LOCALAPPDATA%\Programs\ClawSeed\clawseed.exe
+              (zip)       C:\Tools\clawseed\clawseed.exe
      Args:    acp
-     (or Args: acp --config C:\Private\clawseed.toml)
+     Then bind/select the model channel you configured in dsh-Go for this
+     custom agent so dsh-Go injects OPENAI_* / ANTHROPIC_* / GEMINI_* env.
+     (or Args: acp --config C:\Private\clawseed.toml for explicit config)
 
 4. Start a new conversation and test:
    - normal text streaming

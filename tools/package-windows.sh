@@ -40,6 +40,13 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
 PY
 
 echo "Package: $ZIP_PATH"
+if [[ "${BUILD_INSTALLER:-1}" != "0" ]]; then
+  if command -v makensis >/dev/null 2>&1 || [[ -x /tmp/nsisroot/usr/bin/makensis ]] || [[ -x "/mnt/c/Program Files (x86)/NSIS/makensis.exe" ]]; then
+    VERSION="$VERSION" tools/build-windows-installer.sh "$EXE"
+  else
+    echo "NSIS makensis not found; skipped Setup EXE (set MAKENSIS or run tools/build-windows-installer.sh)" >&2
+  fi
+fi
 echo "Contents:"
 ls -lh "$PKG_DIR"
 echo "SHA256: $(sha256sum "$ZIP_PATH" | awk '{print $1}')"

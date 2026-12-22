@@ -146,14 +146,22 @@ jobs:
         run: cargo test --locked -p clawseed-tools --lib platform::windows
       - name: Build ACP binary
         run: cargo build --release --locked --no-default-features --features acp,rag-pdf
-      - name: Package Windows ACP artifact
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+      - name: Package Windows ACP artifact and Setup EXE
         shell: pwsh
         run: ./tools/build-windows.ps1 -SkipTests -Package
-      - name: Upload Windows ACP artifact
+      - name: Upload Windows ACP artifacts
         uses: actions/upload-artifact@v4
         with:
           name: clawseed-windows-x64-acp
-          path: dist/clawseed-windows-x64-acp-*.zip
+          path: |
+            dist/clawseed-windows-x64-acp-*.zip
+            dist/ClawSeed-Setup-*.exe
 
   # ── Required gate ────────────────────────────────────────────────
   gate:

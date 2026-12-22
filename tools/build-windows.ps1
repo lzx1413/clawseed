@@ -80,4 +80,35 @@ if ($Package) {
     Write-Host ""
     Write-Host "Package: $zipPath"
     Write-Host "ZipSHA : $zipHash"
+
+    $makensis = $null
+    $makensisCommand = Get-Command makensis -ErrorAction SilentlyContinue
+    if ($makensisCommand) {
+        $makensis = $makensisCommand.Source
+    } else {
+        foreach ($candidate in @(
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+        )) {
+            if (Test-Path $candidate) { $makensis = $candidate; break }
+        }
+    }
+    if ($makensis) {
+        $versionParts = @($versionTag -split '[^0-9]+' | Where-Object { $_ -ne '' })
+        while ($versionParts.Count -lt 4) { $versionParts += "0" }
+        $version4 = ($versionParts[0..3] -join ".")
+        $setupPath = Join-Path $distRoot "ClawSeed-Setup-$versionTag-x64.exe"
+        Push-Location (Join-Path $repoRoot "packaging\windows")
+        try {
+            & $makensis "/DVERSION=$versionTag" "/DVERSION4=$version4" "/DBINARY=$(Join-Path $packageDir 'clawseed.exe')" "/DOUTFILE=$setupPath" "clawseed.nsi" | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "NSIS build failed with exit code $LASTEXITCODE" }
+        } finally {
+            Pop-Location
+        }
+        $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "Setup  : $setupPath"
+        Write-Host "SetupSHA: $setupHash"
+    } else {
+        Write-Warning "makensis (NSIS 3.x) not found; skipped building Setup EXE"
+    }
 }
