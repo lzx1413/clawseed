@@ -44,6 +44,12 @@ and their release notes remain available in
   (`ui/settings/ChatGptSignIn.kt`).
 - **Unified reasoning effort** (2.4.0) adjusts reasoning effort with a slider whose levels
   adapt to each model (`ui/components/ReasoningEffortSlider.kt`).
+- **MCP servers**: Settings → Tools and capabilities → MCP Servers manages external
+  MCP servers (Streamable HTTP or stdio) through the gateway `/api/mcp/*` API,
+  including add/edit/delete, enable, reconnect, connection status, discovered tool
+  counts, and sanitized errors. Secret values are write-only. Android currently
+  supports Streamable HTTP; stdio is rejected with an explicit error and an HTTP
+  suggestion until a long-running process channel is added to the Linux runtime.
 - **In-app embedding model download** (2.4.0): the APK no longer bundles an embedding
   model. On first use the app downloads `gte-multilingual-base` (~340MB) from ModelScope
   with SHA-256 verification and resumable transfers

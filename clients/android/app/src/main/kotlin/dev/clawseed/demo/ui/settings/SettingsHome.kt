@@ -131,12 +131,15 @@ internal fun ModelAndChatGroup(state: SettingsUiState, onOpen: (Int) -> Unit) {
 }
 
 @Composable
-internal fun ToolsGroup(state: SettingsUiState, onTools: () -> Unit, onSkills: () -> Unit, onSearch: () -> Unit) {
+internal fun ToolsGroup(state: SettingsUiState, onTools: () -> Unit, onSkills: () -> Unit, onMcp: () -> Unit, onSearch: () -> Unit) {
     val tint = MaterialTheme.colorScheme.primary
     GroupCard(R.string.settings_group_tools) {
         Entry(R.string.settings_tool_management, Icons.Default.Build, tint,
             stringResource(R.string.settings_tool_management_desc, state.nonPluginTools.size, state.plugins.size), onTools)
         Entry(R.string.settings_skill_management, Icons.Default.Star, tint, state.skills.size.toString(), onSkills)
+        Entry(R.string.settings_mcp_servers, Icons.Default.Settings, tint,
+            stringResource(R.string.settings_mcp_servers_desc, state.mcpServers.size,
+                state.mcpServers.count { it.status == "connected" }), onMcp)
         Entry(R.string.settings_search_engine, Icons.Default.Search, tint, when (state.searchEngine) {
             "deepseek" -> "DeepSeek Search"
             "tavily" -> "Tavily"

@@ -5,6 +5,8 @@
 //! per connection; responses are matched by JSON-RPC id and late or unrelated
 //! messages are ignored.
 
+#![cfg_attr(feature = "android", allow(dead_code, unused_imports))]
+
 use clawseed_config::schema::{McpServerConfig, McpTransport};
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -514,6 +516,25 @@ impl McpClient {
 }
 
 pub async fn connect_stdio(
+    config: &McpServerConfig,
+    cwd_override: Option<&Path>,
+) -> anyhow::Result<(Arc<McpClient>, Vec<McpToolDef>)> {
+    #[cfg(feature = "android")]
+    {
+        let _ = cwd_override;
+        anyhow::bail!(
+            "MCP server '{}' uses stdio transport, which is not yet available on Android; use streamable-http instead",
+            config.name
+        );
+    }
+    #[cfg(not(feature = "android"))]
+    {
+        connect_stdio_host(config, cwd_override).await
+    }
+}
+
+#[cfg(not(feature = "android"))]
+async fn connect_stdio_host(
     config: &McpServerConfig,
     cwd_override: Option<&Path>,
 ) -> anyhow::Result<(Arc<McpClient>, Vec<McpToolDef>)> {

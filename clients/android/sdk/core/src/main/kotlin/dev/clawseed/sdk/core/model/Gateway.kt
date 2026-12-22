@@ -68,6 +68,58 @@ data class ToolInfo(
     val source: String? = null,
 )
 
+/** One configured MCP server as reported by the gateway. */
+@Serializable
+data class McpServerInfo(
+    val name: String = "",
+    val enabled: Boolean = true,
+    val transport: String = "stdio",
+    val command: String? = null,
+    val args: List<String> = emptyList(),
+    val cwd: String? = null,
+    val url: String? = null,
+    @SerialName("env_configured") val envConfigured: Boolean = false,
+    @SerialName("headers_configured") val headersConfigured: Boolean = false,
+    @SerialName("configured_env") val configuredEnv: List<String> = emptyList(),
+    @SerialName("configured_headers") val configuredHeaders: List<String> = emptyList(),
+    @SerialName("tool_call_timeout_ms") val toolCallTimeoutMs: Long = 60_000,
+    @SerialName("fail_on_startup_error") val failOnStartupError: Boolean = false,
+    val status: String? = null,
+    @SerialName("tool_count") val toolCount: Int = 0,
+    @SerialName("last_error") val lastError: String? = null,
+)
+
+@Serializable
+data class McpServerList(
+    val enabled: Boolean = false,
+    @SerialName("deferred_loading") val deferredLoading: Boolean = false,
+    val servers: List<McpServerInfo> = emptyList(),
+)
+
+@Serializable
+data class McpReconnectConfig(
+    val enabled: Boolean = true,
+    @SerialName("initial_delay_ms") val initialDelayMs: Long = 1_000,
+    @SerialName("max_delay_ms") val maxDelayMs: Long = 30_000,
+)
+
+/** Create/update payload for an MCP server; null fields are omitted. */
+@Serializable
+data class McpServerInput(
+    val name: String? = null,
+    val enabled: Boolean? = null,
+    val transport: String? = null,
+    val command: String? = null,
+    val args: List<String>? = null,
+    val env: Map<String, String>? = null,
+    val cwd: String? = null,
+    val url: String? = null,
+    val headers: Map<String, String>? = null,
+    @SerialName("tool_call_timeout_ms") val toolCallTimeoutMs: Long? = null,
+    @SerialName("fail_on_startup_error") val failOnStartupError: Boolean? = null,
+    val reconnect: McpReconnectConfig? = null,
+)
+
 /** Discovered local Linux runtime plugin and its current load status. */
 @Serializable
 data class PluginInfo(

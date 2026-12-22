@@ -48,6 +48,9 @@ import dev.clawseed.sdk.core.model.PluginConfigPatch
 import dev.clawseed.sdk.core.model.PluginConfigState
 import dev.clawseed.sdk.core.model.PluginCatalog
 import dev.clawseed.sdk.core.model.PluginInfo
+import dev.clawseed.sdk.core.model.McpServerInfo
+import dev.clawseed.sdk.core.model.McpServerInput
+import dev.clawseed.sdk.core.model.McpServerList
 import dev.clawseed.sdk.core.model.ProfileImportStrategy
 import dev.clawseed.sdk.core.model.WebhookResponse
 import dev.clawseed.sdk.core.model.WorkspaceInfo
@@ -932,6 +935,90 @@ class GatewayClient(
             .delete()
             .build()
         return execute(req).mapCatching { json.decodeFromString<PluginConfigState>(it) }
+    }
+
+    /** Lists configured MCP servers with connection state and tool counts. */
+    suspend fun mcpServers(): Result<McpServerList> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$baseUrl/api/mcp/servers").addAuth().build()
+            val body = execute(req).getOrThrow()
+            json.decodeFromString<McpServerList>(body)
+        }
+    }
+
+    /** Adds one MCP server; the gateway persists config and connects it. */
+    suspend fun createMcpServer(input: McpServerInput): Result<McpServerInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(McpServerInput.serializer(), input)
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            parseMcpServer(body)
+        }
+    }
+
+    /** Updates an MCP server; omitted fields keep their stored values. */
+    suspend fun updateMcpServer(name: String, input: McpServerInput): Result<McpServerInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(McpServerInput.serializer(), input)
+            val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded")
+                .addAuth()
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            parseMcpServer(body)
+        }
+    }
+
+    /** Deletes an MCP server and disconnects its tools. */
+    suspend fun deleteMcpServer(name: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val req = Request.Builder()
+            .url("$baseUrl/api/mcp/servers/$encoded")
+            .addAuth()
+            .delete()
+            .build()
+        execute(req).map {}
+    }
+
+    /** Reconnects an MCP server and returns its refreshed status. */
+    suspend fun reconnectMcpServer(name: String): Result<McpServerInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/reconnect")
+                .addAuth()
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            parseMcpServer(body)
+        }
+    }
+
+    /** Reconnects all configured MCP servers. */
+    suspend fun reloadMcpServers(): Result<List<McpServerInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/reload")
+                .addAuth()
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            val element = json.parseToJsonElement(body).jsonObject
+            val servers = element["servers"]?.jsonArray ?: return@runCatching emptyList()
+            servers.map { json.decodeFromJsonElement(McpServerInfo.serializer(), it) }
+        }
+    }
+
+    private fun parseMcpServer(body: String): McpServerInfo {
+        val element = json.parseToJsonElement(body).jsonObject
+        val server = element["server"] ?: error("missing server in response")
+        return json.decodeFromJsonElement(McpServerInfo.serializer(), server)
     }
 
     /** Lists the skills currently available in the gateway runtime. */

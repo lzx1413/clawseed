@@ -118,6 +118,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onManageSkills: () -> Unit = {},
     onManageTools: () -> Unit = {},
+    onManageMcp: () -> Unit = {},
     localStore: LocalStore? = null,
 ) {
     val viewModel: SettingsViewModel = viewModel()
@@ -405,7 +406,7 @@ fun SettingsScreen(
                 item { ClawSeedPageTitle(stringResource(R.string.settings_title), scrollOffsetPx = { settingsListState.pageScrollOffsetPx() }) }
                 item { SettingsModelSummary(uiState, onOpen = { page = it }) }
                 item { ModelAndChatGroup(uiState, onOpen = { page = it }) }
-                item { ToolsGroup(uiState, onManageTools, onManageSkills, onSearch = { page = R.string.settings_search_engine }) }
+                item { ToolsGroup(uiState, onManageTools, onManageSkills, onManageMcp, onSearch = { page = R.string.settings_search_engine }) }
                 if (localStore != null) {
                     item { AppearanceAndVoiceGroup(localStore, onVoice = { page = R.string.settings_voice }) }
                 }

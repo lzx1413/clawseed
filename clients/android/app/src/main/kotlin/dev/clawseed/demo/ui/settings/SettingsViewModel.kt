@@ -17,6 +17,8 @@ import dev.clawseed.sdk.core.model.GatewayStatus
 import dev.clawseed.sdk.core.model.SkillInfo
 import dev.clawseed.sdk.core.model.ToolInfo
 import dev.clawseed.sdk.core.model.PluginInfo
+import dev.clawseed.sdk.core.model.McpServerInfo
+import dev.clawseed.sdk.core.model.McpServerInput
 import dev.clawseed.sdk.embedded.GatewayConfigManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -49,6 +51,9 @@ data class SettingsUiState(
     val status: GatewayStatus? = null,
     val tools: List<ToolInfo> = emptyList(),
     val plugins: List<PluginInfo> = emptyList(),
+    val mcpServers: List<McpServerInfo> = emptyList(),
+    val mcpEnabled: Boolean = false,
+    val isMcpBusy: Boolean = false,
     val skills: List<SkillInfo> = emptyList(),
     val configToml: String = "",
     val configDraft: String? = null,
@@ -171,6 +176,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val toolsResult = client().tools()
             val pluginsResult = client().pluginCatalog()
             val pluginCatalog = pluginsResult.getOrElse { dev.clawseed.sdk.core.model.PluginCatalog() }
+            val mcpResult = client().mcpServers()
+            val mcpList = mcpResult.getOrElse { dev.clawseed.sdk.core.model.McpServerList() }
             val skillsResult = client().skills()
             val configResult = client().config()
             val personalityResult = client().personality()
@@ -206,6 +213,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 status = status,
                 tools = toolsResult.getOrElse { emptyList() },
                 plugins = pluginCatalog.plugins,
+                mcpServers = mcpList.servers,
+                mcpEnabled = mcpList.enabled,
                 skills = skillsResult.getOrElse { emptyList() },
                 configToml = toml,
                 isLoading = false,
@@ -1013,6 +1022,101 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
         }
+    }
+
+    fun refreshMcpServers() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isMcpBusy = true, error = null)
+            client().mcpServers()
+                .onSuccess { list ->
+                    _uiState.value = _uiState.value.copy(
+                        isMcpBusy = false,
+                        mcpServers = list.servers,
+                        mcpEnabled = list.enabled,
+                    )
+                }
+                .onFailure { error ->
+                    _uiState.value = _uiState.value.copy(isMcpBusy = false, error = mcpError(error))
+                }
+        }
+    }
+
+    fun saveMcpServer(originalName: String?, input: McpServerInput) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isMcpBusy = true, error = null, successMessage = null)
+            val result = if (originalName == null) {
+                client().createMcpServer(input)
+            } else {
+                client().updateMcpServer(originalName, input)
+            }
+            result
+                .onSuccess {
+                    val list = client().mcpServers().getOrElse {
+                        dev.clawseed.sdk.core.model.McpServerList()
+                    }
+                    val toolsResult = client().tools()
+                    _uiState.value = _uiState.value.copy(
+                        isMcpBusy = false,
+                        mcpServers = list.servers,
+                        mcpEnabled = list.enabled,
+                        tools = toolsResult.getOrElse { _uiState.value.tools },
+                        successMessage = getApplication<Application>().getString(R.string.settings_mcp_saved),
+                    )
+                }
+                .onFailure { error ->
+                    _uiState.value = _uiState.value.copy(isMcpBusy = false, error = mcpError(error))
+                }
+        }
+    }
+
+    fun deleteMcpServer(name: String) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isMcpBusy = true, error = null, successMessage = null)
+            client().deleteMcpServer(name)
+                .onSuccess {
+                    val list = client().mcpServers().getOrElse {
+                        dev.clawseed.sdk.core.model.McpServerList()
+                    }
+                    val toolsResult = client().tools()
+                    _uiState.value = _uiState.value.copy(
+                        isMcpBusy = false,
+                        mcpServers = list.servers,
+                        mcpEnabled = list.enabled,
+                        tools = toolsResult.getOrElse { _uiState.value.tools },
+                        successMessage = getApplication<Application>().getString(R.string.settings_mcp_deleted),
+                    )
+                }
+                .onFailure { error ->
+                    _uiState.value = _uiState.value.copy(isMcpBusy = false, error = mcpError(error))
+                }
+        }
+    }
+
+    fun reconnectMcpServer(name: String) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isMcpBusy = true, error = null)
+            client().reconnectMcpServer(name)
+                .onSuccess {
+                    val list = client().mcpServers().getOrElse {
+                        dev.clawseed.sdk.core.model.McpServerList()
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        isMcpBusy = false,
+                        mcpServers = list.servers,
+                        mcpEnabled = list.enabled,
+                    )
+                }
+                .onFailure { error ->
+                    _uiState.value = _uiState.value.copy(isMcpBusy = false, error = mcpError(error))
+                }
+        }
+    }
+
+    private fun mcpError(error: Throwable): String {
+        val app = getApplication<Application>()
+        val message = error.message.orEmpty()
+        return if (message.isBlank()) app.getString(R.string.settings_mcp_failed)
+        else app.getString(R.string.settings_save_failed, message.take(200))
     }
 
     fun deletePlugin(pluginId: String) {

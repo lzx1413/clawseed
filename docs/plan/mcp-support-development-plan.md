@@ -1,6 +1,6 @@
 # ClawSeed MCP（Model Context Protocol）支持开发计划
 
-> 状态：P1（核心运行时 + Gateway）已实现，P2/P3 待实施
+> 状态：P1（核心运行时 + Gateway）与 P2 Android 管理 UI 已实现；Android stdio 长驻进程通道与 P3 待实施
 > 日期：2026-12-22
 > 范围：`clawseed-config`、`clawseed-agent`、`clawseed-acp`、`clawseed-gateway`、Android 客户端
 > 参考项目：本地 `work_dirs/dsh-Go`（DeepSeek Harness 手机应用）

@@ -22,6 +22,7 @@ import dev.clawseed.demo.ui.settings.AboutScreen
 import dev.clawseed.demo.ui.settings.SettingsScreen
 import dev.clawseed.demo.ui.settings.SkillManagementScreen
 import dev.clawseed.demo.ui.settings.ToolManagementScreen
+import dev.clawseed.demo.ui.settings.McpServersScreen
 
 object Routes {
     const val CHAT = "chat"
@@ -32,6 +33,7 @@ object Routes {
     const val MEMORY_MANAGEMENT = "user_profile" // Preserve saved navigation stacks across upgrades.
     const val SKILL_MANAGEMENT = "skill_management"
     const val TOOL_MANAGEMENT = "tool_management"
+    const val MCP_SERVERS = "mcp_servers"
     const val PERSONA_NAME_ARG = "name"
     const val PERSONA_DETAIL = "personas/{$PERSONA_NAME_ARG}"
 
@@ -89,6 +91,7 @@ fun ClawseedNavHost(
                 onBack = { navController.popBackStack() },
                 onManageSkills = { navController.navigate(Routes.SKILL_MANAGEMENT) },
                 onManageTools = { navController.navigate(Routes.TOOL_MANAGEMENT) },
+                onManageMcp = { navController.navigate(Routes.MCP_SERVERS) },
                 localStore = localStore,
             ) }
         }
@@ -97,6 +100,9 @@ fun ClawseedNavHost(
         }
         composable(Routes.TOOL_MANAGEMENT) {
             AppPageBackdrop { ToolManagementScreen(onBack = { navController.popBackStack() }) }
+        }
+        composable(Routes.MCP_SERVERS) {
+            AppPageBackdrop { McpServersScreen(onBack = { navController.popBackStack() }) }
         }
         composable(Routes.MEMORY_MANAGEMENT) {
             AppPageBackdrop { MemoryManagementScreen(onBack = { navController.popBackStack() }) }

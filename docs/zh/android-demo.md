@@ -36,6 +36,10 @@ Android 端体现了 ClawSeed 的动静结合模型：Rust Gateway、Agent、记
   `chatgpt-subscription` 渠道并拉取可用模型（`ui/settings/ChatGptSignIn.kt`）。
 - **推理强度统一控制**（2.4.0）用滑块按模型适配的档位统一调节推理强度
   （`ui/components/ReasoningEffortSlider.kt`）。
+- **MCP 服务器**：设置 → 工具与能力 → MCP 服务器通过 Gateway 的 `/api/mcp/*` 接口管理外部
+  MCP 服务器（Streamable HTTP 或 stdio），支持添加/编辑/删除、启用、重连、连接状态、发现的
+  工具数量与脱敏错误信息；密钥只写不读。Android 当前支持 Streamable HTTP；stdio 会返回明确
+  错误并提示改用 HTTP，待 Linux 运行时提供长驻进程通道后再支持。
 - **embedding 模型应用内下载**（2.4.0）APK 不再内置 embedding 模型；首次使用时在应用内从
   ModelScope 下载 `gte-multilingual-base`（约 340MB），带 SHA-256 校验与断点续传
   （`sdk/embedded/EmbeddingModelDownloader.kt`）。
