@@ -4,7 +4,7 @@
 >
 > 版本：v0.1 · 2026-12-20
 >
-> 关联文档：[ACP 实施规划](acp-development-plan.md)、[ACP-0 协议契约](acp-0-contract.md)、[个人 Agent A2A 架构](personal-agent-a2a-architecture.md)、[架构总览](../zh/architecture.md)、[Tools 模块](../zh/modules/tools.md)、[Config 模块](../zh/modules/config.md)
+> 关联文档：[Windows 发版验收清单](windows-release-acceptance-checklist.md)、[ACP 实施规划](acp-development-plan.md)、[ACP-0 协议契约](acp-0-contract.md)、[个人 Agent A2A 架构](personal-agent-a2a-architecture.md)、[架构总览](../zh/architecture.md)、[Tools 模块](../zh/modules/tools.md)、[Config 模块](../zh/modules/config.md)
 
 ## 1. 背景与目标
 
