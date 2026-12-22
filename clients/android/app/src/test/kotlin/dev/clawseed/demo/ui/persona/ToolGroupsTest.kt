@@ -51,4 +51,40 @@ class ToolGroupsTest {
         assertEquals("allowed 2 tools", personaSummary(persona, tools))
         assertEquals("allowed 3 tools", personaSummary(persona))
     }
+    @Test fun liveToolNamesExpandsServerWildcardPatterns() {
+        val tools = listOf(
+            ToolInfo(name = "file_read"),
+            ToolInfo(name = "mcp__docs__search", sourceType = "mcp", source = "docs"),
+            ToolInfo(name = "mcp__docs__write", sourceType = "mcp", source = "docs"),
+            ToolInfo(name = "mcp__other__search", sourceType = "mcp", source = "other"),
+        )
+        assertEquals(
+            listOf("file_read", "mcp__docs__search", "mcp__docs__write"),
+            liveToolNames(listOf("file_read", "mcp__docs__*"), tools),
+        )
+    }
+
+    @Test fun mcpServerToggleUsesOneWildcardPatternPerServer() {
+        val docs = listOf(
+            ToolInfo(name = "mcp__docs__search", sourceType = "mcp", source = "docs"),
+            ToolInfo(name = "mcp__docs__write", sourceType = "mcp", source = "docs"),
+        )
+        val enabled = toggleMcpServer(setOf("file_read"), "docs", true)
+        assertEquals(setOf("file_read", "mcp__docs__*"), enabled)
+        assertTrue(mcpServerEnabled(docs, enabled))
+        assertTrue(toolAllowed("mcp__docs__search", enabled))
+        assertTrue(toolAllowed("mcp__docs__write", enabled))
+
+        val migrated = toggleMcpServer(
+            setOf("file_read", "mcp__docs__search", "mcp__docs__write"),
+            "docs",
+            true,
+        )
+        assertEquals(setOf("file_read", "mcp__docs__*"), migrated)
+
+        val disabled = toggleMcpServer(enabled, "docs", false)
+        assertEquals(setOf("file_read"), disabled)
+        assertTrue(!mcpServerEnabled(docs, disabled))
+    }
+
 }

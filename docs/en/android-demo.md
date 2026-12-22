@@ -48,8 +48,9 @@ and their release notes remain available in
   MCP servers (Streamable HTTP or stdio) through the gateway `/api/mcp/*` API,
   including add/edit/delete, reconnect, connection status, discovered tool
   counts, and sanitized errors. Tool availability is controlled per persona
-  (persona tool access groups MCP tools by server with a server-level switch and
-  individual tool switches); the Settings MCP pages are read-only for tools. A
+  (persona tool access groups MCP tools by server and enables or disables each
+  whole server through a `mcp__<server>__*` pattern); the Settings MCP pages are
+  read-only for tools. A
   per-server detail page browses tools, resources (with bounded inline text
   preview), resource templates, and prompts (with an argument form and rendered
   preview); results stay inside the detail page and are not inserted into the

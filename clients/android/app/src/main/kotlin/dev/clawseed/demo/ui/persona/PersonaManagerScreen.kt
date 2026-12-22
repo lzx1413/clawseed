@@ -945,14 +945,15 @@ private fun PersonaEditor(
                     onToggle = { tool ->
                         onChoice { it.copy(allowedTools = it.allowedTools.toggle(tool)) }
                     },
-                    onToggleMany = { names, enabled ->
+                    onToggleMcpServer = { server, enabled ->
                         onChoice {
-                            val updated = if (enabled) {
-                                it.allowedTools + names
-                            } else {
-                                it.allowedTools - names.toSet()
-                            }
-                            it.copy(allowedTools = updated)
+                            it.copy(
+                                allowedTools = toggleMcpServer(
+                                    it.allowedTools,
+                                    server,
+                                    enabled,
+                                ),
+                            )
                         }
                     },
                 )
@@ -1028,7 +1029,7 @@ private fun ToolSelector(
     tools: List<ToolInfo>,
     allowed: Set<String>,
     onToggle: (String) -> Unit,
-    onToggleMany: (List<String>, Boolean) -> Unit,
+    onToggleMcpServer: (String, Boolean) -> Unit,
 ) {
     if (tools.isEmpty()) {
         Text(
@@ -1053,10 +1054,7 @@ private fun ToolSelector(
                         .groupBy { it.source?.takeIf(String::isNotBlank) ?: "MCP" }
                         .toSortedMap()
                         .forEach { (server, serverTools) ->
-                            var serverToolsExpanded by rememberSaveable(server) {
-                                mutableStateOf(false)
-                            }
-                            val enabledCount = serverTools.count { it.name in allowed }
+                            val enabledCount = serverTools.count { toolAllowed(it.name, allowed) }
                             dev.clawseed.demo.ui.components.ClawSeedCard(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1071,34 +1069,11 @@ private fun ToolSelector(
                                             enabledCount,
                                             serverTools.size,
                                         ),
-                                        checked = serverTools.isNotEmpty() && enabledCount == serverTools.size,
+                                        checked = mcpServerEnabled(serverTools, allowed),
                                         onCheckedChange = { enabled ->
-                                            onToggleMany(serverTools.map { it.name }, enabled)
+                                            onToggleMcpServer(server, enabled)
                                         },
                                     )
-                                    ClawSeedTextButton(
-                                        onClick = { serverToolsExpanded = !serverToolsExpanded },
-                                    ) {
-                                        Text(
-                                            if (serverToolsExpanded) {
-                                                stringResource(R.string.settings_mcp_hide_tools)
-                                            } else {
-                                                stringResource(
-                                                    R.string.settings_mcp_show_tools,
-                                                    serverTools.size,
-                                                )
-                                            }
-                                        )
-                                    }
-                                    if (serverToolsExpanded) {
-                                        serverTools.forEach { tool ->
-                                            PersonaToolCard(
-                                                tool = tool,
-                                                enabled = tool.name in allowed,
-                                                onToggle = { onToggle(tool.name) },
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }

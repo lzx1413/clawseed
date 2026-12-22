@@ -421,6 +421,37 @@ mod tests {
     }
 
     #[test]
+    fn allowed_tool_glob_can_gate_a_whole_mcp_server() {
+        let registry = DefaultToolRegistry::with_filters(
+            vec!["mcp__docs__*".into()],
+            vec![],
+            std::collections::HashMap::new(),
+        );
+        for name in [
+            "mcp__docs__search",
+            "mcp__docs__write",
+            "mcp__other__search",
+        ] {
+            registry.register(
+                Box::new(MockTool::new(name)),
+                ToolSource::Mcp {
+                    server: if name.contains("docs") {
+                        "docs".into()
+                    } else {
+                        "other".into()
+                    },
+                },
+            );
+        }
+        let names: Vec<String> = registry
+            .tool_specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(names, vec!["mcp__docs__search", "mcp__docs__write"]);
+    }
+
+    #[test]
     fn mcp_filters_match_short_names_and_do_not_allow_bypass() {
         let mut filters = std::collections::HashMap::new();
         filters.insert("docs".to_string(), vec!["search_*".to_string()]);

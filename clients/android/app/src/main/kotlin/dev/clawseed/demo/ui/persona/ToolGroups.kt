@@ -33,9 +33,43 @@ internal fun groupToolNames(names: List<String>): Map<ToolGroup, List<String>> =
  * catalog means the tools could not be loaded: keep the stored selection rather
  * than claiming the persona has no tools at all.
  */
+internal fun globMatchesTool(pattern: String, name: String): Boolean {
+    if (!pattern.contains('*')) return pattern == name
+    val regex = Regex("^" + pattern.split('*').joinToString(".*") { Regex.escape(it) } + "$")
+    return regex.matches(name)
+}
+
+internal fun toolAllowed(name: String, allowed: Set<String>): Boolean =
+    name in allowed || allowed.any { it.contains('*') && globMatchesTool(it, name) }
+
+internal fun mcpServerEnabled(tools: List<ToolInfo>, allowed: Set<String>): Boolean =
+    tools.isNotEmpty() && tools.all { toolAllowed(it.name, allowed) }
+
+internal fun toggleMcpServer(
+    allowed: Set<String>,
+    server: String,
+    enabled: Boolean,
+): Set<String> {
+    val pattern = "mcp__${server}__*"
+    val prefix = "mcp__${server}__"
+    val updated = allowed.filterTo(mutableSetOf()) { it != pattern && !it.startsWith(prefix) }
+    if (enabled) updated.add(pattern)
+    return updated
+}
+
 internal fun liveToolNames(names: Collection<String>, tools: List<ToolInfo>): List<String> {
     if (tools.isEmpty()) return names.toList()
     if ("*" in names) return tools.map { it.name }
-    val live = tools.mapTo(HashSet()) { it.name }
-    return names.filter { it in live }
+    val out = mutableListOf<String>()
+    val seen = HashSet<String>()
+    for (pattern in names) {
+        if (pattern.contains('*')) {
+            tools.forEach { tool ->
+                if (globMatchesTool(pattern, tool.name) && seen.add(tool.name)) out += tool.name
+            }
+        } else if (tools.any { it.name == pattern } && seen.add(pattern)) {
+            out += pattern
+        }
+    }
+    return out
 }
