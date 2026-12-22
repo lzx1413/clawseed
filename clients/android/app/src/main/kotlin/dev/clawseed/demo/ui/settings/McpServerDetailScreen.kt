@@ -50,7 +50,6 @@ import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
-import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.client.GatewayClient
@@ -191,20 +190,6 @@ class McpServerDetailViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun toggleTool(toolName: String, enabled: Boolean) {
-        val name = serverName
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(busy = true, error = null)
-            client().toggleMcpTool(name, toolName, enabled)
-                .onSuccess { updated ->
-                    _uiState.value = _uiState.value.copy(busy = false, server = updated)
-                }
-                .onFailure { error ->
-                    _uiState.value = _uiState.value.copy(busy = false, error = errorMessage(error))
-                }
-        }
-    }
-
     fun readResource(resource: McpResourceInfo) {
         val name = serverName
         viewModelScope.launch {
@@ -325,19 +310,29 @@ fun McpServerDetailScreen(serverName: String, onBack: () -> Unit) {
                 if (server.tools.isEmpty()) {
                     item { EmptyHint(stringResource(R.string.settings_mcp_no_tools)) }
                 } else {
+                    item {
+                        EmptyHint(stringResource(R.string.settings_mcp_tools_persona_hint))
+                    }
                     items(server.tools, key = { "tool:${it.name}" }) { tool ->
                         val prefix = "mcp__${server.name}__"
                         ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                                SettingsSwitchRow(
-                                    title = tool.name.removePrefix(prefix),
-                                    subtitle = tool.description.takeIf { it.isNotBlank() }?.take(240),
-                                    checked = tool.enabled,
-                                    onCheckedChange = { enabled ->
-                                        viewModel.toggleTool(tool.name, enabled)
-                                    },
-                                    enabled = !state.busy,
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    tool.name.removePrefix(prefix),
+                                    style = MaterialTheme.typography.titleSmall,
                                 )
+                                tool.description.takeIf { it.isNotBlank() }?.let { description ->
+                                    Text(
+                                        description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

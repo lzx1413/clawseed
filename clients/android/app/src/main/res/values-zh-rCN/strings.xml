@@ -528,6 +528,8 @@
     <string name="settings_tool_group_plugin">Linux 插件</string>
     <string name="settings_tool_group_mcp">MCP</string>
     <string name="settings_tool_group_other">其他</string>
+    <string name="settings_mcp_tools_persona_hint">工具是否可用由各分身配置。</string>
+    <string name="persona_tools_mcp_server_summary">MCP 服务器 · 已启用 %1$d / %2$d 个工具</string>
     <string name="settings_mcp_details">详情</string>
     <string name="settings_mcp_detail_title">MCP 服务器详情</string>
     <string name="settings_mcp_tools_section">工具</string>

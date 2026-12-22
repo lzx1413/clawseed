@@ -528,6 +528,8 @@
     <string name="settings_tool_group_plugin">Linux Plugins</string>
     <string name="settings_tool_group_mcp">MCP</string>
     <string name="settings_tool_group_other">Other</string>
+    <string name="settings_mcp_tools_persona_hint">Tool availability is configured per persona.</string>
+    <string name="persona_tools_mcp_server_summary">MCP server · %1$d of %2$d tools enabled</string>
     <string name="settings_mcp_details">Details</string>
     <string name="settings_mcp_detail_title">MCP Server</string>
     <string name="settings_mcp_tools_section">Tools</string>

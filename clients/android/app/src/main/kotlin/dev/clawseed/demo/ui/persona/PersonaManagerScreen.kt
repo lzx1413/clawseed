@@ -73,6 +73,7 @@ import androidx.compose.material3.Text
 import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
 import dev.clawseed.demo.ui.components.pageScrollOffsetPx
+import dev.clawseed.demo.ui.settings.ToolSourceGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -944,6 +945,16 @@ private fun PersonaEditor(
                     onToggle = { tool ->
                         onChoice { it.copy(allowedTools = it.allowedTools.toggle(tool)) }
                     },
+                    onToggleMany = { names, enabled ->
+                        onChoice {
+                            val updated = if (enabled) {
+                                it.allowedTools + names
+                            } else {
+                                it.allowedTools - names.toSet()
+                            }
+                            it.copy(allowedTools = updated)
+                        }
+                    },
                 )
             }
         }
@@ -1017,6 +1028,7 @@ private fun ToolSelector(
     tools: List<ToolInfo>,
     allowed: Set<String>,
     onToggle: (String) -> Unit,
+    onToggleMany: (List<String>, Boolean) -> Unit,
 ) {
     if (tools.isEmpty()) {
         Text(
@@ -1036,12 +1048,68 @@ private fun ToolSelector(
                 onToggle = { expanded = !expanded },
             )
             if (expanded) {
-                members.forEach { tool ->
-                    PersonaToolCard(
-                        tool = tool,
-                        enabled = tool.name in allowed,
-                        onToggle = { onToggle(tool.name) },
-                    )
+                if (group == ToolSourceGroup.MCP) {
+                    members
+                        .groupBy { it.source?.takeIf(String::isNotBlank) ?: "MCP" }
+                        .toSortedMap()
+                        .forEach { (server, serverTools) ->
+                            var serverToolsExpanded by rememberSaveable(server) {
+                                mutableStateOf(false)
+                            }
+                            val enabledCount = serverTools.count { it.name in allowed }
+                            dev.clawseed.demo.ui.components.ClawSeedCard(
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    dev.clawseed.demo.ui.components.SettingsSwitchRow(
+                                        title = server,
+                                        subtitle = stringResource(
+                                            R.string.persona_tools_mcp_server_summary,
+                                            enabledCount,
+                                            serverTools.size,
+                                        ),
+                                        checked = serverTools.isNotEmpty() && enabledCount == serverTools.size,
+                                        onCheckedChange = { enabled ->
+                                            onToggleMany(serverTools.map { it.name }, enabled)
+                                        },
+                                    )
+                                    ClawSeedTextButton(
+                                        onClick = { serverToolsExpanded = !serverToolsExpanded },
+                                    ) {
+                                        Text(
+                                            if (serverToolsExpanded) {
+                                                stringResource(R.string.settings_mcp_hide_tools)
+                                            } else {
+                                                stringResource(
+                                                    R.string.settings_mcp_show_tools,
+                                                    serverTools.size,
+                                                )
+                                            }
+                                        )
+                                    }
+                                    if (serverToolsExpanded) {
+                                        serverTools.forEach { tool ->
+                                            PersonaToolCard(
+                                                tool = tool,
+                                                enabled = tool.name in allowed,
+                                                onToggle = { onToggle(tool.name) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                } else {
+                    members.forEach { tool ->
+                        PersonaToolCard(
+                            tool = tool,
+                            enabled = tool.name in allowed,
+                            onToggle = { onToggle(tool.name) },
+                        )
+                    }
                 }
             }
         }

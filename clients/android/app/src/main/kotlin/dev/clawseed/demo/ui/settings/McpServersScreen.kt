@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.ClawSeedBarIconButton
+import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.demo.ui.components.ClawSeedCard
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
@@ -52,7 +53,6 @@ import dev.clawseed.demo.ui.components.ClawSeedPageTitle
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
-import dev.clawseed.demo.ui.components.SettingsSwitchRow
 import dev.clawseed.demo.ui.components.pageScrollOffsetPx
 import dev.clawseed.sdk.core.model.McpServerInfo
 import dev.clawseed.sdk.core.model.McpServerInput
@@ -227,12 +227,6 @@ fun McpServersScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit = {}) {
                     McpServerCard(
                         server = server,
                         busy = state.isMcpBusy,
-                        onToggle = { enabled ->
-                            viewModel.saveMcpServer(server.name, McpServerInput(enabled = enabled))
-                        },
-                        onToggleTool = { toolName, enabled ->
-                            viewModel.toggleMcpTool(server.name, toolName, enabled)
-                        },
                         onDetails = { onOpenDetail(server.name) },
                         onEdit = { editor = McpEditorState.edit(server) },
                         onReconnect = { viewModel.reconnectMcpServer(server.name) },
@@ -282,22 +276,18 @@ fun McpServersScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit = {}) {
 private fun McpServerCard(
     server: McpServerInfo,
     busy: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onToggleTool: (String, Boolean) -> Unit,
     onDetails: () -> Unit,
     onEdit: () -> Unit,
     onReconnect: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    var showTools by remember(server.name) { mutableStateOf(false) }
     ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsSwitchRow(
-                title = server.name,
-                subtitle = "${mcpTransportLabel(server.transport)} · ${mcpStatusLabel(server.status)}",
-                checked = server.enabled,
-                onCheckedChange = onToggle,
-                enabled = !busy,
+            Text(server.name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "${mcpTransportLabel(server.transport)} · ${mcpStatusLabel(server.status)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val toolCount = stringResource(R.string.settings_mcp_tool_count, server.toolCount)
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -321,27 +311,6 @@ private fun McpServerCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                }
-            }
-            if (server.tools.isNotEmpty()) {
-                ClawSeedTextButton(onClick = { showTools = !showTools }, enabled = !busy) {
-                    Text(
-                        if (showTools) stringResource(R.string.settings_mcp_hide_tools)
-                        else stringResource(R.string.settings_mcp_show_tools, server.toolCount)
-                    )
-                }
-                if (showTools) {
-                    server.tools.forEach { tool ->
-                        val prefix = "mcp__${server.name}__"
-                        val label = tool.name.removePrefix(prefix)
-                        SettingsSwitchRow(
-                            title = label,
-                            subtitle = tool.description.takeIf { it.isNotBlank() }?.take(120),
-                            checked = tool.enabled,
-                            onCheckedChange = { enabled -> onToggleTool(tool.name, enabled) },
-                            enabled = !busy,
-                        )
-                    }
                 }
             }
             server.lastError?.takeIf { it.isNotBlank() }?.let { error ->
@@ -503,12 +472,6 @@ private fun McpServerEditor(
             enabled = isNew && !busy,
             singleLine = true,
             label = { Text(stringResource(R.string.settings_mcp_name)) },
-        )
-        SettingsSwitchRow(
-            title = stringResource(R.string.settings_mcp_enabled),
-            checked = enabled,
-            onCheckedChange = { enabled = it },
-            enabled = !busy,
         )
         Text(
             stringResource(R.string.settings_mcp_transport),

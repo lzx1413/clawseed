@@ -46,15 +46,17 @@ and their release notes remain available in
   adapt to each model (`ui/components/ReasoningEffortSlider.kt`).
 - **MCP servers**: Settings → Tools and capabilities → MCP Servers manages external
   MCP servers (Streamable HTTP or stdio) through the gateway `/api/mcp/*` API,
-  including add/edit/delete, enable, reconnect, connection status, discovered tool
-  counts, per-tool enable switches, and sanitized errors. A per-server detail
-  page browses tools, resources (with bounded inline text preview), resource
-  templates, and prompts (with an argument form and rendered preview); results
-  stay inside the detail page and are not inserted into the chat screen. Secret
-  values are write-only. On Android, Streamable HTTP works directly and stdio
-  servers run inside the installed Linux runtime through a dedicated
-  long-running process lane; if the runtime is unavailable the server reports a
-  `runtime-not-ready` error.
+  including add/edit/delete, reconnect, connection status, discovered tool
+  counts, and sanitized errors. Tool availability is controlled per persona
+  (persona tool access groups MCP tools by server with a server-level switch and
+  individual tool switches); the Settings MCP pages are read-only for tools. A
+  per-server detail page browses tools, resources (with bounded inline text
+  preview), resource templates, and prompts (with an argument form and rendered
+  preview); results stay inside the detail page and are not inserted into the
+  chat screen. Secret values are write-only. On Android, Streamable HTTP works
+  directly and stdio servers run inside the installed Linux runtime through a
+  dedicated long-running process lane; if the runtime is unavailable the server
+  reports a `runtime-not-ready` error.
 - **In-app embedding model download** (2.4.0): the APK no longer bundles an embedding
   model. On first use the app downloads `gte-multilingual-base` (~340MB) from ModelScope
   with SHA-256 verification and resumable transfers
