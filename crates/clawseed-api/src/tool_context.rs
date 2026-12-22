@@ -4,6 +4,7 @@
 //! that tools may need during execution.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::user_profile::UserContext;
 
@@ -15,6 +16,24 @@ pub struct BindMount {
     pub host: PathBuf,
     /// Path exposed inside the target runtime.
     pub guest: String,
+}
+
+/// Human-in-the-loop approval prompt requested by a tool through its context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolApprovalPrompt {
+    pub tool_name: String,
+    pub summary: String,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub tool_call_id: Option<String>,
+}
+
+/// Interactive approval requester exposed to tools that pause for user consent.
+#[async_trait::async_trait]
+pub trait ToolApprovalRequester: Send + Sync {
+    /// Returns true when the local user approved the action, false when they
+    /// declined. Err means the interactive prompt is currently unavailable.
+    async fn request_approval(&self, prompt: ToolApprovalPrompt) -> Result<bool, String>;
 }
 
 /// Core trait for tool execution context.
@@ -55,6 +74,11 @@ pub trait ToolContext: Send + Sync {
 
     /// Identifier of the agent turn currently executing this tool.
     fn turn_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Interactive approval requester bound to the current session, if any.
+    fn approval_requester(&self) -> Option<Arc<dyn ToolApprovalRequester>> {
         None
     }
 

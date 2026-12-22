@@ -344,6 +344,11 @@ pub enum SessionCommand {
         agent: Box<Agent>,
         result: Result<String, String>,
     },
+    InjectTaskResult {
+        task_id: String,
+        content: String,
+        presentation: ToolPresentation,
+    },
 }
 
 /// Handle to a running per-session actor.
@@ -529,6 +534,22 @@ impl SessionRuntime {
         let _ = self.send(SessionCommand::RemoteToolsRemoved { connection_id });
     }
 
+    /// Inject an externally generated assistant notice (background A2A task
+    /// result/action-needed card) into this session. Applied immediately when
+    /// idle, or queued until the active turn settles.
+    pub fn inject_task_result(
+        &self,
+        task_id: String,
+        content: String,
+        presentation: ToolPresentation,
+    ) {
+        let _ = self.send(SessionCommand::InjectTaskResult {
+            task_id,
+            content,
+            presentation,
+        });
+    }
+
     pub async fn snapshot(&self) -> Option<SessionRuntimeSnapshot> {
         let (reply_tx, reply_rx) = oneshot::channel();
         if !self.send(SessionCommand::Snapshot { reply: reply_tx }) {
@@ -549,6 +570,12 @@ impl SessionRuntime {
 struct PendingQuestion {
     request: AskUserRequest,
     response_tx: Option<oneshot::Sender<AskUserResponse>>,
+}
+
+struct PendingTaskResult {
+    task_id: String,
+    content: String,
+    presentation: ToolPresentation,
 }
 
 struct LiveTurn {
@@ -615,6 +642,7 @@ struct SessionActor {
     subscriber_capacity: usize,
     snapshot_chunk_bytes: usize,
     delete_waiter: Option<oneshot::Sender<DeleteOutcome>>,
+    pending_task_results: VecDeque<PendingTaskResult>,
     tools_epoch_seen: u64,
     deleting_flag: bool,
     exiting: bool,
@@ -666,6 +694,7 @@ impl SessionActor {
             subscriber_capacity,
             snapshot_chunk_bytes,
             delete_waiter: None,
+            pending_task_results: VecDeque::new(),
             tools_epoch_seen,
             deleting_flag: false,
             exiting: false,
@@ -854,6 +883,7 @@ impl SessionActor {
                 self.deleting_flag = true;
                 self.deleting.store(true, Ordering::Release);
                 self.status = "deleting".to_string();
+                self.pending_task_results.clear();
                 if let Some(turn) = &mut self.turn {
                     turn.cancel_token.cancel();
                     if let Some(mut pending) = turn.pending_question.take()
@@ -882,8 +912,92 @@ impl SessionActor {
                 result,
             } => {
                 self.handle_turn_finished(turn_id, *agent, result).await;
+                self.flush_pending_task_results();
+            }
+            SessionCommand::InjectTaskResult {
+                task_id,
+                content,
+                presentation,
+            } => {
+                self.queue_or_apply_task_result(PendingTaskResult {
+                    task_id,
+                    content,
+                    presentation,
+                });
             }
         }
+    }
+
+    fn queue_or_apply_task_result(&mut self, item: PendingTaskResult) {
+        if self.deleting_flag
+            || self.deleting.load(Ordering::Acquire)
+            || self.turn.is_some()
+            || self.status == "running"
+            || self.agent.is_none()
+        {
+            if !self.deleting_flag {
+                self.pending_task_results.push_back(item);
+            }
+            return;
+        }
+        self.apply_task_result_injection(item);
+    }
+
+    fn flush_pending_task_results(&mut self) {
+        if self.deleting_flag
+            || self.deleting.load(Ordering::Acquire)
+            || self.turn.is_some()
+            || self.status == "running"
+            || self.agent.is_none()
+        {
+            return;
+        }
+        let pending: Vec<PendingTaskResult> = self.pending_task_results.drain(..).collect();
+        for item in pending {
+            self.apply_task_result_injection(item);
+        }
+    }
+
+    fn apply_task_result_injection(&mut self, item: PendingTaskResult) {
+        if self.deleting_flag || self.deleting.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(agent) = self.agent.as_mut() else {
+            return;
+        };
+        agent.append_injected_assistant(&item.content);
+        let mut history_version = self.history_version;
+        if let Some(backend) = &self.state.session_backend {
+            let synthetic_turn = format!("a2a-{}", item.task_id);
+            let commit = AssistantTurnCommit {
+                turn_id: &synthetic_turn,
+                content: &item.content,
+                status: "complete",
+                placeholder_saved: false,
+                metrics: None,
+                presentation: Some(&item.presentation),
+                timeline: None,
+                enriched_user_content: None,
+                compaction: None,
+            };
+            match backend.commit_assistant_turn(&self.info.session_key, &commit) {
+                Ok(version) => history_version = version,
+                Err(error) => {
+                    warn!(%error, task_id = %item.task_id, "failed to persist injected A2A task result");
+                }
+            }
+        }
+        self.history_version = history_version;
+        self.publish_event(
+            None,
+            json!({
+                "type": "a2a_task_result",
+                "session_id": self.info.session_id,
+                "task_id": item.task_id,
+                "content": item.content,
+                "presentation": item.presentation,
+            }),
+        );
     }
 
     fn check_can_start(&self) -> Result<(), CommandError> {

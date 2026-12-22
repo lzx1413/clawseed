@@ -229,13 +229,29 @@ runs `turn_streamed` with the task cancellation token.
   history, and returns the same task id. Continued tasks reject terminal or
   actively working tasks with `-32002`.
 - **Local approval pause**: `a2a_call` with `require_approval: true` creates
-  the local task in `needs_approval` and returns without contacting the remote
-  agent. The task gets an `ApprovalInfo` record with a one-time `nonce`,
-  human-readable `action_summary`, and 15-minute expiry; approval/rejection
-  requires the matching nonce, records `decided_at_ms`/`decision`/`reason`,
-  and is appended to the task event log. Expired approvals transition to
-  `expired`. Approved tasks are sent remotely with the stored original
-  message/configuration; rejected tasks never contact the remote agent.
+  the local task in `needs_approval`. The task gets an `ApprovalInfo` record
+  with a one-time `nonce`, human-readable `action_summary`, and 15-minute
+  expiry; approval/rejection requires the matching nonce, records
+  `decided_at_ms`/`decision`/`reason`, and is appended to the task event log.
+  Expired approvals transition to `expired`. Approved tasks are sent remotely
+  with the stored original message/configuration; rejected tasks never contact
+  the remote agent. When the gateway session has an interactive requester
+  (WebSocket chat), `a2a_call` asks the user through the existing `ask_user`
+  confirm UI: approve continues the send in the same tool call, decline marks
+  the task rejected and returns `policy_denied` without contacting the remote
+  agent; if prompting is unavailable the task stays paused for the task
+  card/API approval flow.
+- **Task results return to chat**: metadata records `session_id`, `turn_id`,
+  and `tool_call_id`. Background tasks (`return_immediately = true` or
+  `require_approval = true`) inject a one-time, truncated assistant notice
+  with a v2 Markdown card into the associated session when reaching
+  `waiting_input`, `needs_auth`, or a terminal state. Injection is deduped in
+  SQLite (`a2a_task_injections`) across watcher retries/restarts, appended as
+  a tail assistant message without rewriting earlier history, and published as
+  `a2a_task_result` (plus `a2a_task_update`) only to that session's WebSocket
+  subscribers; Android refreshes session history to render the card.
+  Synchronous tool calls are not re-injected because the tool result is
+  already returned to the model in the same turn.
 - **Streaming progress**: `A2aExecutor::execute_streaming` receives an
   `mpsc::Sender<A2aTaskProgress>`; `LocalA2aExecutor` maps `TurnEvent` chunks
   to throttled text progress and tool calls/results to structured progress.
@@ -357,9 +373,9 @@ Without valid credentials the A2A task returns `TASK_STATE_FAILED`.
 
 ## Current Limitations
 
-The M2 milestone adds durable task stores, long-task tracking, interactive
-continuation, streaming progress, local approval binding, retention cleanup,
-and Android task cards, with these remaining gaps:
+M2 is closed with durable task stores, long-task tracking, interactive
+continuation, streaming progress, bound approvals, task results returning to
+chat, and Android task cards/notifications. Remaining M3 work:
 
 - Multiple server skills can be declared in `[a2a.server].skills`, but they
   all route to the same local agent executor; there is no per-skill handler
@@ -370,15 +386,12 @@ and Android task cards, with these remaining gaps:
   implemented.
 - Server push notifications are not advertised (`capabilities.pushNotifications
   = false`); completion updates are delivered via SSE/subscription, gateway
-  events, REST polling, and local Android notifications.
-- Local task metadata records `session_id`/`turn_id`, but completed/action-needed
-  task events are not yet automatically injected as new chat messages; the
-  model queries via `a2a_task_status`, while users see task cards/notifications
-  and REST events.
-- Gateway local approvals are opt-in (`require_approval`) and bound with a
-  nonce/expiry/audit event; integrating them with the gateway `ToolApprovalGate`
-  / `ask_user` UI, hardware-backed approval binding, and a tamper-evident audit
-  log remains M3 work.
+  events, REST polling, injected session history, and local Android
+  notifications.
+- Gateway interactive approval is bridged through the session `ask_user`
+  confirm UI; CLI/ACP `ToolApprovalGate` remains a separate path, and
+  hardware-backed approval binding plus a tamper-evident audit log remain M3
+  work.
 - Auth supports Bearer/API-Key only; no OAuth/mTLS/token exchange yet.
 - Agent Card signing is not yet implemented.
 - Only the JSON-RPC binding is implemented (REST/gRPC are future work).

@@ -16,6 +16,8 @@ pub struct AgentToolContext {
     tool_call_id: Option<String>,
     media_admitter: Option<std::sync::Arc<dyn clawseed_api::media::MediaAdmitter>>,
     plugin_reload_hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
+    approval_requester:
+        Option<std::sync::Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>>,
 }
 
 impl AgentToolContext {
@@ -42,6 +44,15 @@ impl AgentToolContext {
         hook: Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
     ) -> Self {
         self.plugin_reload_hook = hook;
+        self
+    }
+
+    /// Bind interactive approval prompting for consent-gated tools.
+    pub fn with_approval_requester(
+        mut self,
+        requester: Option<std::sync::Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>>,
+    ) -> Self {
+        self.approval_requester = requester;
         self
     }
 
@@ -82,6 +93,7 @@ impl AgentToolContext {
             tool_call_id,
             media_admitter: None,
             plugin_reload_hook: None,
+            approval_requester: None,
         }
     }
 }
@@ -135,6 +147,12 @@ impl clawseed_api::tool_context::ToolContext for AgentToolContext {
         &self,
     ) -> Option<std::sync::Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>> {
         self.plugin_reload_hook.clone()
+    }
+
+    fn approval_requester(
+        &self,
+    ) -> Option<std::sync::Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>> {
+        self.approval_requester.clone()
     }
 }
 

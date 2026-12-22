@@ -888,6 +888,15 @@ impl Agent {
             .push(ConversationMessage::Chat(ChatMessage::assistant(content)));
     }
 
+    /// Append an externally injected assistant-role notice (for example a
+    /// background A2A task result) to the in-memory transcript. The message is
+    /// appended at the tail only so earlier provider prompt prefixes stay
+    /// cache-stable; callers are responsible for persisting the same content.
+    pub fn append_injected_assistant(&mut self, content: &str) {
+        self.history
+            .push(ConversationMessage::Chat(ChatMessage::assistant(content)));
+    }
+
     /// Hydrate the agent with prior chat messages.
     pub fn seed_history(&mut self, messages: &[ChatMessage]) {
         self.clear_prompt_calibration();

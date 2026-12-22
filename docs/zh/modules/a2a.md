@@ -218,10 +218,20 @@ REST API 在运行时管理远端 Agent：
   `context_id` 恢复任务、追加历史并返回同一任务 id；对终态或仍在执行的任务
   继续发送会返回 `-32002`。
 - **本地审批暂停**：带 `require_approval: true` 的 `a2a_call` 会创建
-  `needs_approval` 状态的本地任务并立即返回，不联系远端；任务附带 `ApprovalInfo`
-  审批记录（一次性 `nonce`、可读 `action_summary`、15 分钟过期时间）。批准/拒绝
-  必须匹配 nonce，并记录 `decided_at_ms`/`decision`/`reason` 及追加事件；过期后转为
-  `expired`。批准按保存的原始消息与配置发送，拒绝不会联系远端。
+  `needs_approval` 状态的本地任务；任务附带 `ApprovalInfo` 审批记录（一次性
+  `nonce`、可读 `action_summary`、15 分钟过期时间）。批准/拒绝必须匹配 nonce，并记录
+  `decided_at_ms`/`decision`/`reason` 及追加事件；过期后转为 `expired`。批准按保存的
+  原始消息与配置发送，拒绝不会联系远端。如果 Gateway 会话绑定了交互式审批器
+  （WebSocket 聊天），`a2a_call` 会通过现有 `ask_user` confirm UI 询问用户：批准则
+  在同一次工具调用内继续发送；拒绝则将任务标记为 rejected、返回 `policy_denied`
+  且不联系远端；无法弹出交互时保持暂停，由任务卡片/API 审批流程处理。
+- **任务结果回到聊天**：metadata 记录 `session_id`、`turn_id`、`tool_call_id`。
+  后台任务（`return_immediately = true` 或 `require_approval = true`）在进入
+  `waiting_input`、`needs_auth` 或终态时，会向关联会话注入一次、有界的 assistant
+  通知和 v2 Markdown 卡片。注入通过 SQLite（`a2a_task_injections`）在观察器重试/重启
+  间去重，以尾部 assistant 消息追加，不改写历史前缀，并只向该会话的 WebSocket 订阅者
+  发布 `a2a_task_result`（以及 `a2a_task_update`）；Android 收到后刷新会话历史并渲染
+  卡片。同步工具调用不会重复注入，因为工具结果已在同一轮返回给模型。
 - **流式进度**：`A2aExecutor::execute_streaming` 接收
   `mpsc::Sender<A2aTaskProgress>`；`LocalA2aExecutor` 将 `TurnEvent` 文本增量
   节流为文本进度，并将工具调用/结果映射为结构化进度。服务端以
@@ -326,21 +336,18 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 
 ## 当前限制
 
-M2 里程碑已加入持久化任务存储、长任务跟踪、交互式继续、流式进度、本地审批绑定、
-保留期清理和 Android 任务卡片，仍有以下限制：
+M2 已收口：持久化任务存储、长任务跟踪、交互式继续、流式进度、绑定审批、任务结果回聊天、
+Android 任务卡片与通知均已实现。剩余 M3 工作：
 
 - 可在 `[a2a.server].skills` 配置多个 skill，但仍全部路由到同一本地 Agent 执行器，
   尚无按 skill 分派 handler。
 - `input-required` / `auth-required` 继续流程已通过协议、REST 与 Android UI 打通，
   但 `auth-required` 只用已有鉴权档案重试；尚未实现交互式 OAuth/凭证刷新。
 - 服务端未声明 push notifications（`capabilities.pushNotifications = false`）；
-  完成更新通过 SSE/subscription、Gateway 事件、REST 轮询和 Android 本地通知传递。
-- 本地任务 metadata 已记录 `session_id`/`turn_id`，但完成/需操作任务事件尚未自动注入
-  为新聊天消息；模型通过 `a2a_task_status` 查询，用户通过任务卡片/通知和 REST 事件
-  查看。
-- Gateway 本地审批为可选（`require_approval`），已带 nonce/过期/审计事件；接入
-  Gateway `ToolApprovalGate` / `ask_user` UI、硬件密钥绑定和防篡改审计日志仍属于
-  M3 工作。
+  完成更新通过 SSE/subscription、Gateway 事件、注入会话历史、REST 轮询和 Android 本地
+  通知传递。
+- Gateway 交互式审批已通过会话 `ask_user` confirm UI 桥接；CLI/ACP 的
+  `ToolApprovalGate` 仍是独立路径，硬件密钥审批绑定和防篡改审计日志仍属于 M3。
 - 鉴权仅支持 Bearer/API Key，尚未支持 OAuth/mTLS/token exchange。
 - Agent Card 签名尚未实现。
 - 仅实现 JSON-RPC 绑定（REST/gRPC 为后续工作）。

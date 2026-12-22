@@ -4,18 +4,21 @@ use std::sync::Arc;
 
 use clawseed_a2a::{
     A2aClient, A2aError, DelegatedTask, LocalTaskState, SendMessageConfiguration,
-    SendMessageRequest, TaskEvent, TaskStore, ensure_task_watcher, register_event_callback,
+    SendMessageRequest, TaskEvent, TaskStore, ensure_task_watcher, message_parts_text,
+    register_event_callback,
 };
-use serde_json::json;
+use clawseed_api::tool::{ContentBlock, ToolPresentation};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::session_backend::AssistantTurnCommit;
 
 /// Shared runtime view over the workspace A2A task store and current client.
 pub struct A2aTaskRuntime {
     pub store: Arc<TaskStore>,
     client: Arc<A2aClient>,
-    event_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
+    state: AppState,
 }
 
 impl A2aTaskRuntime {
@@ -25,32 +28,39 @@ impl A2aTaskRuntime {
         let config = state.config.lock().clone();
         let store = Arc::new(TaskStore::open_in_workspace(&config.workspace_dir)?);
         let client = Arc::new(A2aClient::new(config.a2a.clone())?);
-        let event_tx = state.event_tx.clone();
+        let callback_state = state.clone();
+        let callback_store = Arc::clone(&store);
         register_event_callback(
             store.path(),
             Arc::new(move |task: &DelegatedTask, event: &TaskEvent| {
-                let _ = event_tx.send(json!({
+                let session_id = task_session_id(task);
+                let _ = callback_state.event_tx.send(json!({
                     "type": "a2a_task_update",
                     "task": task,
                     "event": event,
+                    "session_id": session_id,
                 }));
+                maybe_inject_session(&callback_state, &callback_store, task, event);
             }),
         );
         let runtime = Arc::new(Self {
             store,
             client,
-            event_tx: state.event_tx.clone(),
+            state: state.clone(),
         });
         runtime.recover_watchers();
         Ok(runtime)
     }
 
     fn emit(&self, task: &DelegatedTask, event: &TaskEvent) {
-        let _ = self.event_tx.send(json!({
+        let session_id = task_session_id(task);
+        let _ = self.state.event_tx.send(json!({
             "type": "a2a_task_update",
             "task": task,
             "event": event,
+            "session_id": session_id,
         }));
+        maybe_inject_session(&self.state, &self.store, task, event);
     }
 
     /// Ensure watchers exist for every non-terminal persisted task.
@@ -464,4 +474,266 @@ fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn task_session_id(task: &DelegatedTask) -> Option<String> {
+    task.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn injection_state_key(task: &DelegatedTask, event: &TaskEvent) -> Option<LocalTaskState> {
+    let metadata = task.metadata.as_ref();
+    let background = metadata
+        .and_then(|meta| meta.get("return_immediately"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || metadata
+            .and_then(|meta| meta.get("require_approval"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if !background {
+        return None;
+    }
+    let state = event.state.unwrap_or(task.state);
+    match state {
+        LocalTaskState::WaitingInput
+        | LocalTaskState::NeedsAuth
+        | LocalTaskState::Completed
+        | LocalTaskState::Failed
+        | LocalTaskState::Canceled
+        | LocalTaskState::Rejected
+        | LocalTaskState::Expired => Some(state),
+        _ => None,
+    }
+}
+
+fn state_display(state: LocalTaskState) -> &'static str {
+    match state {
+        LocalTaskState::WaitingInput => "needs input",
+        LocalTaskState::NeedsAuth => "needs authentication",
+        LocalTaskState::Completed => "completed",
+        LocalTaskState::Failed => "failed",
+        LocalTaskState::Canceled => "canceled",
+        LocalTaskState::Rejected => "rejected",
+        LocalTaskState::Expired => "expired",
+        _ => "updated",
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str("...[truncated]");
+    out
+}
+
+fn build_task_injection(task: &DelegatedTask, state: LocalTaskState) -> (String, ToolPresentation) {
+    let state_text = state_display(state);
+    let task_ref = task
+        .remote_task_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&task.task_id);
+    let prompt = task
+        .remote_task
+        .as_ref()
+        .and_then(|remote| remote.status.message.as_ref())
+        .map(message_parts_text)
+        .unwrap_or_default();
+    let mut content = format!(
+        "A2A task update: {state_text}\nAgent: {}\nSkill: {}\nTask: {task_ref}\n",
+        task.agent_id, task.skill
+    );
+    if matches!(
+        state,
+        LocalTaskState::WaitingInput | LocalTaskState::NeedsAuth
+    ) && !prompt.trim().is_empty()
+    {
+        content.push_str(&format!(
+            "Remote request: {}\n",
+            truncate_chars(prompt.trim(), 500)
+        ));
+    }
+    if let Some(result) = task
+        .result_text
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        content.push_str(&format!("Result: {}\n", truncate_chars(result.trim(), 700)));
+    }
+    if let Some(error) = task
+        .last_error
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        content.push_str(&format!("Error: {}\n", truncate_chars(error.trim(), 400)));
+    }
+    let content = truncate_chars(content.trim_end(), 1400);
+
+    let mut markdown = format!(
+        "### A2A task {state_text}\n\n- **Agent**: `{}`\n- **Skill**: `{}`\n- **Task**: `{task_ref}`\n",
+        task.agent_id, task.skill
+    );
+    if matches!(
+        state,
+        LocalTaskState::WaitingInput | LocalTaskState::NeedsAuth
+    ) && !prompt.trim().is_empty()
+    {
+        markdown.push_str(&format!(
+            "\n**Remote request**\n\n{}\n",
+            truncate_chars(prompt.trim(), 500)
+        ));
+    }
+    if let Some(result) = task
+        .result_text
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        markdown.push_str(&format!(
+            "\n**Result**\n\n{}\n",
+            truncate_chars(result.trim(), 700)
+        ));
+    }
+    if let Some(error) = task
+        .last_error
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        markdown.push_str(&format!(
+            "\n**Error**\n\n{}\n",
+            truncate_chars(error.trim(), 400)
+        ));
+    }
+    let markdown = truncate_chars(&markdown, 1800);
+    let presentation = ToolPresentation::new_v2(vec![ContentBlock::Markdown { text: markdown }]);
+    (content, presentation)
+}
+
+pub(crate) fn maybe_inject_session(
+    state: &AppState,
+    store: &TaskStore,
+    task: &DelegatedTask,
+    event: &TaskEvent,
+) {
+    let Some(session_id) = task_session_id(task) else {
+        return;
+    };
+    let Some(injection_state) = injection_state_key(task, event) else {
+        return;
+    };
+    let key = format!("session-state:{injection_state}");
+    match store.claim_injection(&task.task_id, &key) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, task_id = %task.task_id, "failed to claim A2A session injection");
+            return;
+        }
+    }
+    let (content, presentation) = build_task_injection(task, injection_state);
+    let session_key = format!("gw_{session_id}");
+    if let Some(runtime) = state.session_runtimes.get(&session_key) {
+        runtime.inject_task_result(task.task_id.clone(), content, presentation);
+        return;
+    }
+    let Some(backend) = &state.session_backend else {
+        return;
+    };
+    let synthetic_turn = format!("a2a-{}", task.task_id);
+    let commit = AssistantTurnCommit {
+        turn_id: &synthetic_turn,
+        content: &content,
+        status: "complete",
+        placeholder_saved: false,
+        metrics: None,
+        presentation: Some(&presentation),
+        timeline: None,
+        enriched_user_content: None,
+        compaction: None,
+    };
+    if let Err(error) = backend.commit_assistant_turn(&session_key, &commit) {
+        tracing::warn!(%error, %session_key, task_id = %task.task_id, "failed to inject A2A task result into persisted session");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clawseed_a2a::TaskEvent;
+    use clawseed_a2a::types::{Message, Part, Task, TaskState, TaskStatus};
+
+    fn event(state: LocalTaskState) -> TaskEvent {
+        TaskEvent {
+            seq: 1,
+            task_id: "task-1".into(),
+            kind: "status".into(),
+            state: Some(state),
+            message: None,
+            data: None,
+            created_at_ms: 1,
+        }
+    }
+
+    fn task(state: LocalTaskState, background: bool) -> DelegatedTask {
+        let mut task = DelegatedTask::new("agent-1", "assistant");
+        task.task_id = "task-1".into();
+        task.remote_task_id = Some("remote-1".into());
+        task.state = state;
+        task.metadata = Some(json!({
+            "session_id": "sess-1",
+            "return_immediately": background,
+            "require_approval": false,
+        }));
+        task
+    }
+
+    #[test]
+    fn injection_selection_requires_background_task_and_actionable_state() {
+        let waiting = task(LocalTaskState::WaitingInput, true);
+        assert_eq!(
+            injection_state_key(&waiting, &event(LocalTaskState::WaitingInput)),
+            Some(LocalTaskState::WaitingInput)
+        );
+        let sync_task = task(LocalTaskState::Completed, false);
+        assert!(injection_state_key(&sync_task, &event(LocalTaskState::Completed)).is_none());
+        let working = task(LocalTaskState::Running, true);
+        assert!(injection_state_key(&working, &event(LocalTaskState::Running)).is_none());
+    }
+
+    #[test]
+    fn builds_bounded_content_and_markdown_presentation() {
+        let mut waiting = task(LocalTaskState::WaitingInput, true);
+        waiting.remote_task = Some(Task {
+            id: "remote-1".into(),
+            context_id: Some("ctx-1".into()),
+            status: TaskStatus {
+                state: TaskState::InputRequired,
+                message: Some(Message::agent(vec![Part::text(
+                    "Please confirm the target",
+                )])),
+                timestamp: None,
+            },
+            artifacts: Vec::new(),
+            history: Vec::new(),
+            metadata: None,
+        });
+        let (content, presentation) = build_task_injection(&waiting, LocalTaskState::WaitingInput);
+        assert!(content.contains("A2A task update: needs input"));
+        assert!(content.contains("Remote request: Please confirm the target"));
+        assert_eq!(presentation.version, ToolPresentation::VERSION_V2);
+        assert!(matches!(
+            &presentation.blocks[0],
+            ContentBlock::Markdown { text }
+                if text.contains("A2A task needs input")
+                    && text.contains("Please confirm the target")
+        ));
+        presentation.validate().unwrap();
+    }
 }

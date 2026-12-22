@@ -527,6 +527,7 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             is ChatEvent.ResultAcknowledged,
             is ChatEvent.BackgroundJobCompleted,
             is ChatEvent.A2aTaskUpdated,
+            is ChatEvent.A2aTaskResult,
             is ChatEvent.AskUserRequested,
             is ChatEvent.AskUserAcknowledged,
             is ChatEvent.ToolCallRequested,

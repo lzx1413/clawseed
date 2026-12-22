@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use clawseed_agent::security::pairing::PairingGuard;
 use clawseed_agent::tool_registry::DefaultToolRegistry;
 use clawseed_api::memory_traits::Memory;
+use clawseed_api::tool::{ContentBlock, ToolPresentation};
 use clawseed_gateway::AppState;
 use clawseed_gateway::api::{
     handle_api_session_abort, handle_api_session_delete, handle_api_session_messages,
@@ -1302,4 +1303,68 @@ async fn slow_subscriber_gets_resync_required_and_turn_continues() {
     assert_eq!(snapshot["type"], "session_snapshot");
     assert_eq!(snapshot["state"], "idle");
     assert!(snapshot["active_turn"].is_null());
+}
+
+#[tokio::test]
+async fn injected_task_result_appends_history_and_broadcasts_event() {
+    let env = setup(vec![]).await;
+    let (_tx, mut rx, _started) = connect(env.addr, "inject").await;
+    let runtime = env
+        .state
+        .session_runtimes
+        .get("gw_inject")
+        .expect("live runtime");
+    let presentation = ToolPresentation::new_v2(vec![ContentBlock::Markdown {
+        text: "### A2A task completed".into(),
+    }]);
+    runtime.inject_task_result(
+        "task-inject-1".into(),
+        "A2A task update: completed\nResult: MOCK_DONE".into(),
+        presentation.clone(),
+    );
+    let event = expect_type(&mut rx, "a2a_task_result").await;
+    assert_eq!(event["task_id"], "task-inject-1");
+    assert_eq!(event["session_id"], "inject");
+    assert!(
+        event["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("MOCK_DONE")
+    );
+
+    let history = env.backend.load_with_presentations("gw_inject");
+    let last = history.last().expect("injected assistant row");
+    assert_eq!(last.role, "assistant");
+    assert_eq!(
+        last.content,
+        "A2A task update: completed\nResult: MOCK_DONE"
+    );
+    assert!(last.presentation.is_some());
+
+    let messages = response_json(
+        handle_api_session_messages(
+            State(env.state.clone()),
+            HeaderMap::new(),
+            axum::extract::Path("inject".to_string()),
+        )
+        .await
+        .into_response(),
+    )
+    .await;
+    assert!(
+        messages["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "assistant"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("MOCK_DONE"))
+                    && message["presentation"].is_object()
+            })
+    );
+    let snapshot = runtime.snapshot().await.unwrap();
+    assert_eq!(snapshot.state, "idle");
+    assert_eq!(snapshot.history_version, 1);
 }

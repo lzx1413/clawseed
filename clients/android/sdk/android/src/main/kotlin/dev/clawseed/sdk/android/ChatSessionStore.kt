@@ -360,7 +360,20 @@ class ChatSessionStore(
                 listener?.onBackgroundJobCompleted(entry.sessionId, event)
             }
             is ChatEvent.A2aTaskUpdated -> {
-                listener?.onA2aTaskUpdated(entry.sessionId, event)
+                val target = event.sessionId
+                if (target == null || target == entry.sessionId) {
+                    listener?.onA2aTaskUpdated(entry.sessionId, event)
+                }
+                return
+            }
+            is ChatEvent.A2aTaskResult -> {
+                val target = event.sessionId
+                if (target == null || target == entry.sessionId) {
+                    scope.launch {
+                        delay(150)
+                        refreshHistory(entry.sessionId)
+                    }
+                }
                 return
             }
             is ChatEvent.Connected, is ChatEvent.ToolsRegistered, is ChatEvent.ResultAcknowledged,

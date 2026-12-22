@@ -552,6 +552,9 @@ async fn handle_socket(
             session_id: Some(session_id.clone()),
             persona_id: effective_persona.clone(),
         }));
+        agent.set_approval_requester(std::sync::Arc::new(
+            crate::ask_user::GatewayApprovalRequester::new(state.ask_user_manager.clone()),
+        ));
         agent.set_tool_workspace_dir(session_workspace.cwd.clone());
         if let Some(backend) = state.session_backend.clone() {
             agent.set_media_admitter(std::sync::Arc::new(
@@ -1085,14 +1088,43 @@ async fn recv_broadcast(
 }
 
 fn event_matches_session(event: &serde_json::Value, session_id: &str) -> bool {
-    event["type"].as_str() != Some("ask_user_request")
-        || event["session_id"].as_str() == Some(session_id)
+    let event_type = event["type"].as_str();
+    if event_type == Some("ask_user_request") {
+        return event["session_id"].as_str() == Some(session_id);
+    }
+    if matches!(event_type, Some("a2a_task_update" | "a2a_task_result"))
+        && let Some(target) = event["session_id"].as_str()
+    {
+        return target == session_id;
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::HeaderMap;
+
+    #[test]
+    fn a2a_events_route_only_to_their_session() {
+        let scoped = serde_json::json!({
+            "type": "a2a_task_update",
+            "session_id": "s1",
+        });
+        assert!(event_matches_session(&scoped, "s1"));
+        assert!(!event_matches_session(&scoped, "s2"));
+        let result = serde_json::json!({
+            "type": "a2a_task_result",
+            "session_id": "s1",
+        });
+        assert!(event_matches_session(&result, "s1"));
+        assert!(!event_matches_session(&result, "s2"));
+        let unscoped = serde_json::json!({
+            "type": "a2a_task_update",
+            "session_id": null,
+        });
+        assert!(event_matches_session(&unscoped, "s1"));
+    }
 
     #[tokio::test]
     async fn shared_broadcast_receiver_consumes_event_once() {

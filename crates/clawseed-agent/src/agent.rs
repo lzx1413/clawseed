@@ -183,6 +183,7 @@ pub struct Agent {
     media_admitter: Option<Arc<dyn clawseed_api::media::MediaAdmitter>>,
     plugin_reload_hook: Option<Arc<dyn clawseed_api::plugin_reload::PluginReloadHook>>,
     approval_gate: Option<Arc<dyn clawseed_api::hook::ToolApprovalGate>>,
+    approval_requester: Option<Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>>,
     user_profile_version: Option<u64>,
     user_profile_items: Vec<ProfileItem>,
     max_profile_prompt_items: usize,
@@ -337,6 +338,7 @@ pub struct AgentBuilder {
     skills_enabled: Option<bool>,
     skills_excluded: Option<Vec<String>>,
     approval_gate: Option<Arc<dyn clawseed_api::hook::ToolApprovalGate>>,
+    approval_requester: Option<Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>>,
 }
 
 impl Default for AgentBuilder {
@@ -385,6 +387,7 @@ impl AgentBuilder {
             skills_enabled: None,
             skills_excluded: None,
             approval_gate: None,
+            approval_requester: None,
         }
     }
 
@@ -651,6 +654,7 @@ impl AgentBuilder {
             media_admitter: None,
             plugin_reload_hook: None,
             approval_gate: self.approval_gate,
+            approval_requester: self.approval_requester,
             user_profile_version: None,
             user_profile_items: Vec::new(),
             max_profile_prompt_items: self.max_profile_prompt_items.unwrap_or(20),
@@ -726,6 +730,15 @@ impl Agent {
     /// Bind an asynchronous tool approval gate for this session.
     pub fn set_approval_gate(&mut self, gate: Arc<dyn clawseed_api::hook::ToolApprovalGate>) {
         self.approval_gate = Some(gate);
+    }
+
+    /// Bind an interactive approval requester available to tools through
+    /// their ToolContext.
+    pub fn set_approval_requester(
+        &mut self,
+        requester: Arc<dyn clawseed_api::tool_context::ToolApprovalRequester>,
+    ) {
+        self.approval_requester = Some(requester);
     }
 
     /// Effective working directory for file/shell tools.

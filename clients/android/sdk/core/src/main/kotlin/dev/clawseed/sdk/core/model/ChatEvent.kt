@@ -196,6 +196,14 @@ sealed class ChatEvent {
         val resultText: String? = null,
         val lastError: String? = null,
         val progress: String? = null,
+        val sessionId: String? = null,
+    ) : ChatEvent()
+
+    /** Background A2A task result/notice persisted into this chat session. */
+    data class A2aTaskResult(
+        val sessionId: String?,
+        val taskId: String,
+        val content: String,
     ) : ChatEvent()
 
     /** Confirms remote tool registration on the gateway. */
@@ -364,8 +372,14 @@ sealed class ChatEvent {
                         resultText = task?.get("result_text")?.jsonPrimitive?.contentOrNull,
                         lastError = task?.get("last_error")?.jsonPrimitive?.contentOrNull,
                         progress = task?.get("progress")?.jsonPrimitive?.contentOrNull,
+                        sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull,
                     )
                 }
+                "a2a_task_result" -> A2aTaskResult(
+                    sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull,
+                    taskId = obj["task_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    content = obj["content"]?.jsonPrimitive?.content ?: "",
+                )
                 "tools_registered" -> ToolsRegistered(
                     count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0,
                     registered = obj["registered"]?.jsonPrimitive?.intOrNull ?: 0,

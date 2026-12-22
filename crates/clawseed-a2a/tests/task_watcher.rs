@@ -1,21 +1,51 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use clawseed_a2a::{
     A2A_CALL_TOOL, A2aClient, LocalTaskState, TaskStore, a2a_tools, ensure_task_watcher,
 };
-use clawseed_api::tool_context::ToolContext;
+use clawseed_api::tool_context::{ToolApprovalPrompt, ToolApprovalRequester, ToolContext};
 use clawseed_config::schema::{A2aAgentConfig, A2aConfig};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-struct Ctx(std::path::PathBuf);
+struct Ctx {
+    workspace: PathBuf,
+    approval: Option<Arc<dyn ToolApprovalRequester>>,
+}
+
+impl Ctx {
+    fn new(path: impl AsRef<Path>) -> Self {
+        Self {
+            workspace: path.as_ref().to_path_buf(),
+            approval: None,
+        }
+    }
+
+    fn with_approval(mut self, requester: Arc<dyn ToolApprovalRequester>) -> Self {
+        self.approval = Some(requester);
+        self
+    }
+}
 
 impl ToolContext for Ctx {
     fn workspace_dir(&self) -> &Path {
-        &self.0
+        &self.workspace
+    }
+
+    fn approval_requester(&self) -> Option<Arc<dyn ToolApprovalRequester>> {
+        self.approval.clone()
+    }
+}
+
+struct FixedApproval(bool);
+
+#[async_trait::async_trait]
+impl ToolApprovalRequester for FixedApproval {
+    async fn request_approval(&self, _prompt: ToolApprovalPrompt) -> Result<bool, String> {
+        Ok(self.0)
     }
 }
 
@@ -169,7 +199,7 @@ async fn a2a_call_return_immediately_persists_and_watches_task() {
         .iter()
         .find(|tool| tool.name() == A2A_CALL_TOOL)
         .unwrap();
-    let ctx = Ctx(dir.path().to_path_buf());
+    let ctx = Ctx::new(dir.path());
     let result = tool
         .execute(
             json!({
@@ -329,7 +359,7 @@ async fn a2a_call_require_approval_pauses_before_remote_send() {
         .iter()
         .find(|tool| tool.name() == A2A_CALL_TOOL)
         .unwrap();
-    let ctx = Ctx(dir.path().to_path_buf());
+    let ctx = Ctx::new(dir.path());
     let result = tool
         .execute(
             json!({
@@ -367,4 +397,117 @@ async fn a2a_call_require_approval_pauses_before_remote_send() {
         .expect("approval_required event");
     let data = approval_event.data.as_ref().unwrap();
     assert_eq!(data["approval"]["nonce"], approval.nonce);
+}
+
+#[tokio::test]
+async fn a2a_call_approval_prompt_allows_and_sends() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/agent-card.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(card(&server)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/a2a"))
+        .and(body_partial_json(json!({"method": "SendMessage"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "result": {
+                "task": {
+                    "id": "remote-approved",
+                    "contextId": "ctx-approved",
+                    "status": {"state": "TASK_STATE_COMPLETED"},
+                    "artifacts": [{"artifactId": "a1", "name": "result", "parts": [{"text": "approved done"}]}]
+                }
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = config_for(&server);
+    let tools = a2a_tools(&config);
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name() == A2A_CALL_TOOL)
+        .unwrap();
+    let ctx = Ctx::new(dir.path()).with_approval(Arc::new(FixedApproval(true)));
+    let result = tool
+        .execute(
+            json!({
+                "agent": "remote-1",
+                "skill": "assistant",
+                "message": "approved task",
+                "require_approval": true
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(result.success);
+    assert!(result.output.contains("A2A task TASK_STATE_COMPLETED"));
+    assert!(result.output.contains("approved done"));
+
+    let store = TaskStore::open_in_workspace(dir.path()).unwrap();
+    let tasks = store.list_tasks(10).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, LocalTaskState::Completed);
+    assert_eq!(tasks[0].remote_task_id.as_deref(), Some("remote-approved"));
+    let approval = tasks[0].approval.as_ref().unwrap();
+    assert_eq!(approval.decision.as_deref(), Some("approved"));
+    assert!(approval.decided_at_ms.is_some());
+    let events = store.list_events(&tasks[0].task_id, None).unwrap();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert!(kinds.contains(&"approval_required"));
+    assert!(kinds.contains(&"approved"));
+    assert!(kinds.contains(&"sending"));
+    assert!(kinds.contains(&"status"));
+}
+
+#[tokio::test]
+async fn a2a_call_approval_prompt_decline_never_contacts_remote() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/agent-card.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(card(&server)))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = config_for(&server);
+    let tools = a2a_tools(&config);
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name() == A2A_CALL_TOOL)
+        .unwrap();
+    let ctx = Ctx::new(dir.path()).with_approval(Arc::new(FixedApproval(false)));
+    let result = tool
+        .execute(
+            json!({
+                "agent": "remote-1",
+                "skill": "assistant",
+                "message": "denied task",
+                "require_approval": true
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(!result.success);
+    assert!(result.output.contains("policy_denied"));
+
+    let store = TaskStore::open_in_workspace(dir.path()).unwrap();
+    let tasks = store.list_tasks(10).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, LocalTaskState::Rejected);
+    assert!(tasks[0].remote_task_id.is_none());
+    let approval = tasks[0].approval.as_ref().unwrap();
+    assert_eq!(approval.decision.as_deref(), Some("rejected"));
+    let events = store.list_events(&tasks[0].task_id, None).unwrap();
+    assert!(events.iter().any(|event| event.kind == "rejected"));
+    assert!(!events.iter().any(|event| event.kind == "sending"));
 }

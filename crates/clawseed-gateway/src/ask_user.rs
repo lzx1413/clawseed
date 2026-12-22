@@ -1,6 +1,8 @@
 use async_trait::async_trait;
+use clawseed_api::tool_context::{ToolApprovalPrompt, ToolApprovalRequester};
 use clawseed_tools::ask_user::{
-    ASK_USER_TIMEOUT, AskUserHandler, AskUserRequest, AskUserResponse, AskUserStatus,
+    ASK_USER_TIMEOUT, AskUserHandler, AskUserInput, AskUserKind, AskUserRequest, AskUserResponse,
+    AskUserStatus, validate_input,
 };
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -64,6 +66,55 @@ impl AskUserHandler for AskUserManager {
                     status: AskUserStatus::Expired,
                     answer: None,
                 })
+            }
+        }
+    }
+}
+
+/// Bridges a tool's consent-gated approval prompt to the session's ask_user
+/// UI (`kind = confirm`). Returns true only for an explicit confirmation.
+pub struct GatewayApprovalRequester {
+    manager: Arc<AskUserManager>,
+}
+
+impl GatewayApprovalRequester {
+    pub fn new(manager: Arc<AskUserManager>) -> Self {
+        Self { manager }
+    }
+}
+
+#[async_trait]
+impl ToolApprovalRequester for GatewayApprovalRequester {
+    async fn request_approval(&self, prompt: ToolApprovalPrompt) -> Result<bool, String> {
+        let session_id = prompt
+            .session_id
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "no interactive session is attached".to_string())?;
+        let summary = prompt.summary.trim();
+        let summary: String = summary.chars().take(380).collect();
+        let input = AskUserInput {
+            kind: AskUserKind::Confirm,
+            question: format!("Approve this action?\n{summary}"),
+            options: Vec::new(),
+            placeholder: None,
+        };
+        validate_input(&input)?;
+        let request = AskUserRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            session_id,
+            turn_id: prompt.turn_id.unwrap_or_default(),
+            tool_call_id: prompt.tool_call_id.unwrap_or_default(),
+            input,
+        };
+        let response = self.manager.ask(request).await?;
+        match response.status {
+            AskUserStatus::Accepted => Ok(response
+                .answer
+                .as_ref()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)),
+            AskUserStatus::Declined | AskUserStatus::Cancelled | AskUserStatus::Expired => {
+                Ok(false)
             }
         }
     }

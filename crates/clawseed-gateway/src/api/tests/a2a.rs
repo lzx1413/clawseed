@@ -646,3 +646,63 @@ async fn a2a_task_api_lists_details_cancels_and_continues() {
     .into_response();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn background_task_result_is_injected_once_into_session_history() {
+    use crate::session_sqlite::SqliteSessionBackend;
+    use clawseed_a2a::types::{Message, Part, Task, TaskState, TaskStatus};
+    use clawseed_a2a::{DelegatedTask, LocalTaskState, TaskEvent, TaskStore};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = clawseed_config::schema::Config {
+        workspace_dir: tmp.path().to_path_buf(),
+        ..Default::default()
+    };
+    let mut state = test_state(config);
+    state.session_backend = Some(Arc::new(SqliteSessionBackend::new(tmp.path()).unwrap()));
+
+    let store = TaskStore::open_in_workspace(tmp.path()).unwrap();
+    let mut task = DelegatedTask::new("remote-1", "assistant");
+    task.remote_task_id = Some("remote-task".into());
+    task.state = LocalTaskState::WaitingInput;
+    task.metadata = Some(json!({
+        "session_id": "sess-inject",
+        "return_immediately": true,
+        "require_approval": false,
+    }));
+    task.remote_task = Some(Task {
+        id: "remote-task".into(),
+        context_id: Some("ctx-1".into()),
+        status: TaskStatus {
+            state: TaskState::InputRequired,
+            message: Some(Message::agent(vec![Part::text("need confirmation")])),
+            timestamp: None,
+        },
+        artifacts: Vec::new(),
+        history: Vec::new(),
+        metadata: None,
+    });
+    store.save_task(&task).unwrap();
+    let event = TaskEvent {
+        seq: 1,
+        task_id: task.task_id.clone(),
+        kind: "status".into(),
+        state: Some(LocalTaskState::WaitingInput),
+        message: Some("TASK_STATE_INPUT_REQUIRED".into()),
+        data: None,
+        created_at_ms: 1,
+    };
+    crate::a2a_runtime::maybe_inject_session(&state, &store, &task, &event);
+    crate::a2a_runtime::maybe_inject_session(&state, &store, &task, &event);
+
+    let backend = state.session_backend.as_ref().unwrap();
+    let history = backend.load_with_presentations("gw_sess-inject");
+    let injected: Vec<_> = history
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .collect();
+    assert_eq!(injected.len(), 1);
+    assert!(injected[0].content.contains("needs input"));
+    assert!(injected[0].content.contains("need confirmation"));
+    assert!(injected[0].presentation.is_some());
+}

@@ -102,6 +102,7 @@ impl Agent {
         )
         .with_media_admitter(self.media_admitter.clone())
         .with_plugin_reload_hook(self.plugin_reload_hook.clone())
+        .with_approval_requester(self.approval_requester.clone())
     }
 
     async fn execute_tool_call(&self, call: &ParsedToolCall) -> ToolExecutionResult {

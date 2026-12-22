@@ -51,12 +51,20 @@ impl std::fmt::Debug for TaskStore {
 impl TaskStore {
     /// Open (creating if needed) the store at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, A2aError> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
+        let raw = path.as_ref().to_path_buf();
+        let path = if let Some(parent) = raw.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 A2aError::Store(format!("failed to create task store dir: {error}"))
             })?;
-        }
+            let canonical_parent =
+                std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            match raw.file_name() {
+                Some(name) => canonical_parent.join(name),
+                None => canonical_parent,
+            }
+        } else {
+            raw
+        };
         let conn = Connection::open(&path)
             .map_err(|error| A2aError::Store(format!("failed to open task store: {error}")))?;
         Self::initialize(conn, path)
@@ -103,6 +111,12 @@ impl TaskStore {
             );
             CREATE INDEX IF NOT EXISTS idx_a2a_local_task_events_task
                 ON a2a_local_task_events(task_id, seq);
+            CREATE TABLE IF NOT EXISTS a2a_task_injections (
+                task_id TEXT NOT NULL,
+                event_key TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (task_id, event_key)
+            );
             "#,
         )
         .map_err(store_err)?;
@@ -283,6 +297,11 @@ impl TaskStore {
             params![task_id],
         )
         .map_err(store_err)?;
+        conn.execute(
+            "DELETE FROM a2a_task_injections WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map_err(store_err)?;
         let deleted = conn
             .execute(
                 "DELETE FROM a2a_local_tasks WHERE task_id = ?1",
@@ -420,6 +439,21 @@ impl TaskStore {
         Ok(events)
     }
 
+    /// Claim a one-time session injection for a task/state pair. Returns true
+    /// only the first time; used to keep background task notices idempotent
+    /// across watcher retries and gateway restarts.
+    pub fn claim_injection(&self, task_id: &str, event_key: &str) -> Result<bool, A2aError> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "INSERT OR IGNORE INTO a2a_task_injections \
+                 (task_id, event_key, created_at_ms) VALUES (?1, ?2, ?3)",
+                params![task_id, event_key, now_ms() as i64],
+            )
+            .map_err(store_err)?;
+        Ok(changed > 0)
+    }
+
     /// Delete terminal tasks (and their events) older than `cutoff_ms`.
     pub fn prune_terminal_before(&self, cutoff_ms: u64) -> Result<usize, A2aError> {
         let conn = self.conn.lock();
@@ -448,6 +482,11 @@ impl TaskStore {
             .map_err(store_err)?;
             conn.execute(
                 "DELETE FROM a2a_local_tasks WHERE task_id = ?1",
+                params![id],
+            )
+            .map_err(store_err)?;
+            conn.execute(
+                "DELETE FROM a2a_task_injections WHERE task_id = ?1",
                 params![id],
             )
             .map_err(store_err)?;
@@ -831,6 +870,35 @@ mod tests {
             events
                 .iter()
                 .all(|event| event.message.as_deref() != Some("event-0"))
+        );
+    }
+
+    #[test]
+    fn claims_task_injections_once_and_cleans_on_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open_in_workspace(dir.path()).unwrap();
+        let task = task();
+        store.save_task(&task).unwrap();
+        assert!(
+            store
+                .claim_injection(&task.task_id, "session-state:completed")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .claim_injection(&task.task_id, "session-state:completed")
+                .unwrap()
+        );
+        assert!(
+            store
+                .claim_injection(&task.task_id, "session-state:needs_input")
+                .unwrap()
+        );
+        assert!(store.delete_task(&task.task_id).unwrap());
+        assert!(
+            store
+                .claim_injection(&task.task_id, "session-state:completed")
+                .unwrap()
         );
     }
 }

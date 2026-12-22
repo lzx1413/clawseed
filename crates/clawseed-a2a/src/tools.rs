@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use clawseed_api::tool::{ContentBlock, Tool, ToolPresentation, ToolResult};
-use clawseed_api::tool_context::ToolContext;
+use clawseed_api::tool_context::{ToolApprovalPrompt, ToolContext};
 use clawseed_config::schema::{A2aAgentConfig, A2aConfig};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -516,6 +516,7 @@ impl A2aCallTool {
                     "require_approval": require_approval,
                     "session_id": ctx.user_context().and_then(|user| user.session_id.clone()),
                     "turn_id": ctx.turn_id().map(str::to_string),
+                    "tool_call_id": ctx.tool_call_id().map(str::to_string),
                 }));
                 created
             }
@@ -567,7 +568,70 @@ impl A2aCallTool {
                     "approval": local.approval,
                 })),
             )?;
-            return Ok(approval_report(&agent, Some(&skill), &local));
+            let Some(requester) = ctx.approval_requester() else {
+                return Ok(approval_report(&agent, Some(&skill), &local));
+            };
+            let summary = local
+                .approval
+                .as_ref()
+                .map(|approval| approval.action_summary.clone())
+                .unwrap_or_default();
+            let prompt = ToolApprovalPrompt {
+                tool_name: A2A_CALL_TOOL.to_string(),
+                summary,
+                session_id: ctx.user_context().and_then(|user| user.session_id.clone()),
+                turn_id: ctx.turn_id().map(str::to_string),
+                tool_call_id: ctx.tool_call_id().map(str::to_string),
+            };
+            match requester.request_approval(prompt).await {
+                Ok(true) => {
+                    let now = now_ms();
+                    if let Some(approval) = local.approval.as_mut() {
+                        approval.decided_at_ms = Some(now);
+                        approval.decision = Some("approved".into());
+                        approval.reason = Some("approved by local user".into());
+                    }
+                    local.state = LocalTaskState::Sending;
+                    local.updated_at_ms = now;
+                    store.save_task(&local)?;
+                    store.append_event(
+                        &local.task_id,
+                        "approved",
+                        Some(local.state),
+                        Some("local user approved task via prompt"),
+                        Some(json!({"approval": local.approval})),
+                    )?;
+                }
+                Ok(false) => {
+                    let now = now_ms();
+                    if let Some(approval) = local.approval.as_mut() {
+                        approval.decided_at_ms = Some(now);
+                        approval.decision = Some("rejected".into());
+                        approval.reason = Some("rejected by local user".into());
+                    }
+                    local.state = LocalTaskState::Rejected;
+                    local.last_error = Some("local user rejected the task".into());
+                    local.updated_at_ms = now;
+                    store.save_task(&local)?;
+                    store.append_event(
+                        &local.task_id,
+                        "rejected",
+                        Some(local.state),
+                        Some("local user rejected task"),
+                        Some(json!({"approval": local.approval})),
+                    )?;
+                    return Err(A2aError::PolicyDenied(
+                        "local user rejected the A2A task".into(),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "interactive approval unavailable; leaving A2A task paused"
+                    );
+                    return Ok(approval_report(&agent, Some(&skill), &local));
+                }
+            }
         }
         if is_continuation && existing_is_some(&store, &local.task_id)? {
             local.transition(LocalTaskState::Running).or_else(|_| {
