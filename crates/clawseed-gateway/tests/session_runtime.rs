@@ -310,6 +310,7 @@ fn make_state(config: clawseed_config::schema::Config, api_addr: std::net::Socke
         )),
         observer: Arc::new(clawseed_agent::observability::NoopObserver),
         tool_registry: Arc::new(DefaultToolRegistry::new()),
+        mcp_registry: clawseed_gateway::mcp::empty_shared_mcp_registry(),
         shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
         shared_tool_sources: Arc::new(parking_lot::RwLock::new(HashMap::new())),
         plugin_sessions: Arc::new(parking_lot::RwLock::new(HashMap::new())),

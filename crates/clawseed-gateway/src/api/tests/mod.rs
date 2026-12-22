@@ -23,6 +23,7 @@ mod background;
 mod config;
 mod cron;
 mod identity;
+mod mcp;
 mod media;
 mod memory;
 mod plugins;
@@ -133,6 +134,7 @@ fn test_state(config: clawseed_config::schema::Config) -> AppState {
         idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
         observer: Arc::new(clawseed_agent::observability::NoopObserver),
         tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+        mcp_registry: crate::mcp::empty_shared_mcp_registry(),
         shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
         shared_tool_sources: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
         plugin_sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),

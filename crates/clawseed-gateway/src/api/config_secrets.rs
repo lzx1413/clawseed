@@ -275,6 +275,14 @@ pub(super) fn mask_sensitive_fields(
         mask_required_secret(&mut email.password);
     }
     mask_optional_secret(&mut masked.transcription.api_key);
+    for server in &mut masked.mcp.servers {
+        for value in server.env.values_mut() {
+            mask_required_secret(value);
+        }
+        for value in server.headers.values_mut() {
+            mask_required_secret(value);
+        }
+    }
     masked
 }
 
@@ -480,6 +488,39 @@ fn restore_masked_sensitive_fields(
         if let Some(current_entry) = current.providers.models.get(name) {
             restore_optional_secret(&mut incoming_entry.api_key, &current_entry.api_key);
         }
+    }
+
+    restore_mcp_secrets(&mut incoming.mcp.servers, &current.mcp.servers);
+}
+
+fn restore_mcp_secrets(
+    incoming: &mut [clawseed_config::schema::McpServerConfig],
+    current: &[clawseed_config::schema::McpServerConfig],
+) {
+    for server in incoming {
+        let existing = current.iter().find(|current| current.name == server.name);
+        for (key, value) in server.env.iter_mut() {
+            if is_masked_secret(value)
+                && let Some(restored) = existing.and_then(|server| server.env.get(key))
+            {
+                *value = restored.clone();
+            }
+        }
+        server.env.retain(|key, value| {
+            !(is_masked_secret(value)
+                && existing.is_none_or(|server| !server.env.contains_key(key)))
+        });
+        for (key, value) in server.headers.iter_mut() {
+            if is_masked_secret(value)
+                && let Some(restored) = existing.and_then(|server| server.headers.get(key))
+            {
+                *value = restored.clone();
+            }
+        }
+        server.headers.retain(|key, value| {
+            !(is_masked_secret(value)
+                && existing.is_none_or(|server| !server.headers.contains_key(key)))
+        });
     }
 }
 

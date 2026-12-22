@@ -1184,6 +1184,7 @@ encrypt = true
                 "memory.keyword_weight must be within 0.0..=1.0, got {w}"
             ));
         }
+        self.mcp.collect_validation_problems(&mut problems);
 
         if problems.is_empty() {
             Ok(())
@@ -1902,9 +1903,176 @@ pub struct McpConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub servers: Vec<Config>,
+    pub servers: Vec<McpServerConfig>,
     #[serde(default)]
     pub deferred_loading: bool,
+}
+
+impl McpConfig {
+    fn collect_validation_problems(&self, problems: &mut Vec<String>) {
+        let mut seen = std::collections::HashSet::new();
+        for (index, server) in self.servers.iter().enumerate() {
+            let label = if server.name.trim().is_empty() {
+                format!("mcp.servers[{index}]")
+            } else {
+                format!("mcp.servers.{}", server.name)
+            };
+            if !is_valid_mcp_server_name(&server.name) {
+                problems.push(format!(
+                    "{label}.name must be 1..=64 characters of ASCII letters, digits, '_' or '-'"
+                ));
+            } else if !seen.insert(server.name.as_str()) {
+                problems.push(format!("{label}.name is duplicated"));
+            }
+            if server.tool_call_timeout_ms == 0 {
+                problems.push(format!(
+                    "{label}.tool_call_timeout_ms must be greater than 0"
+                ));
+            }
+            if server.reconnect.max_delay_ms < server.reconnect.initial_delay_ms {
+                problems.push(format!(
+                    "{label}.reconnect.max_delay_ms must be >= initial_delay_ms"
+                ));
+            }
+            if server.env.keys().any(|key| key.trim().is_empty()) {
+                problems.push(format!("{label}.env contains an empty variable name"));
+            }
+            if server.headers.keys().any(|key| key.trim().is_empty()) {
+                problems.push(format!("{label}.headers contains an empty header name"));
+            }
+            match server.transport {
+                McpTransport::Stdio => {
+                    if server
+                        .command
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        problems.push(format!(
+                            "{label}.command is required when transport = \"stdio\""
+                        ));
+                    }
+                }
+                McpTransport::StreamableHttp => {
+                    let url = server.url.as_deref().map(str::trim).unwrap_or("");
+                    if url.is_empty()
+                        || !(url.starts_with("http://") || url.starts_with("https://"))
+                    {
+                        problems.push(format!(
+                            "{label}.url must be an http:// or https:// URL when transport = \"streamable-http\""
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_valid_mcp_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Transport used by one MCP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpTransport {
+    #[default]
+    Stdio,
+    StreamableHttp,
+}
+
+/// Reconnect policy for one MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpReconnectConfig {
+    #[serde(default = "default_mcp_reconnect_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_mcp_reconnect_initial_ms")]
+    pub initial_delay_ms: u64,
+    #[serde(default = "default_mcp_reconnect_max_ms")]
+    pub max_delay_ms: u64,
+}
+
+fn default_mcp_reconnect_enabled() -> bool {
+    true
+}
+
+fn default_mcp_reconnect_initial_ms() -> u64 {
+    1_000
+}
+
+fn default_mcp_reconnect_max_ms() -> u64 {
+    30_000
+}
+
+impl Default for McpReconnectConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_mcp_reconnect_enabled(),
+            initial_delay_ms: default_mcp_reconnect_initial_ms(),
+            max_delay_ms: default_mcp_reconnect_max_ms(),
+        }
+    }
+}
+
+fn default_mcp_tool_timeout_ms() -> u64 {
+    60_000
+}
+
+/// Configuration for one external MCP server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub transport: McpTransport,
+    /// Command to spawn for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Working directory for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Endpoint URL for `streamable-http` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_mcp_tool_timeout_ms")]
+    pub tool_call_timeout_ms: u64,
+    /// When true, a connection failure aborts startup; otherwise the server is
+    /// recorded as failed and skipped.
+    #[serde(default)]
+    pub fail_on_startup_error: bool,
+    #[serde(default)]
+    pub reconnect: McpReconnectConfig,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: true,
+            transport: McpTransport::Stdio,
+            command: None,
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            cwd: None,
+            url: None,
+            headers: std::collections::BTreeMap::new(),
+            tool_call_timeout_ms: default_mcp_tool_timeout_ms(),
+            fail_on_startup_error: false,
+            reconnect: McpReconnectConfig::default(),
+        }
+    }
 }
 
 /// Hooks configuration.
@@ -2620,6 +2788,78 @@ mod validate_and_proxy_tests {
         )
         .build();
         assert!(client.is_ok());
+    }
+
+    #[test]
+    fn mcp_servers_parse_and_validate() {
+        let toml_str = r#"
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "docs"
+transport = "stdio"
+command = "npx"
+args = ["-y", "server-docs"]
+env = { API_TOKEN = "secret" }
+tool_call_timeout_ms = 30000
+
+[[mcp.servers]]
+name = "remote"
+transport = "streamable-http"
+url = "https://example.com/mcp"
+headers = { Authorization = "Bearer token" }
+fail_on_startup_error = true
+"#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.mcp.servers.len(), 2);
+        assert_eq!(config.mcp.servers[0].transport, McpTransport::Stdio);
+        assert_eq!(config.mcp.servers[0].args, vec!["-y", "server-docs"]);
+        assert_eq!(config.mcp.servers[0].tool_call_timeout_ms, 30000);
+        assert_eq!(
+            config.mcp.servers[1].transport,
+            McpTransport::StreamableHttp
+        );
+        assert!(config.mcp.servers[1].fail_on_startup_error);
+        assert_eq!(config.mcp.servers[1].tool_call_timeout_ms, 60_000);
+        config.validate().unwrap();
+
+        let mut bad = Config::default();
+        bad.mcp.servers.push(McpServerConfig {
+            name: "missing command".into(),
+            ..Default::default()
+        });
+        let err = bad.validate().unwrap_err().to_string();
+        assert!(err.contains("name must be"), "{err}");
+        assert!(err.contains("command is required"), "{err}");
+
+        let mut duplicate = Config::default();
+        duplicate.mcp.servers = vec![
+            McpServerConfig {
+                name: "same".into(),
+                command: Some("one".into()),
+                ..Default::default()
+            },
+            McpServerConfig {
+                name: "same".into(),
+                command: Some("two".into()),
+                ..Default::default()
+            },
+        ];
+        let err = duplicate.validate().unwrap_err().to_string();
+        assert!(err.contains("duplicated"), "{err}");
+
+        let mut bad_url = Config::default();
+        bad_url.mcp.servers.push(McpServerConfig {
+            name: "web".into(),
+            transport: McpTransport::StreamableHttp,
+            url: Some("ftp://example.com".into()),
+            tool_call_timeout_ms: 0,
+            ..Default::default()
+        });
+        let err = bad_url.validate().unwrap_err().to_string();
+        assert!(err.contains("http:// or https://"), "{err}");
+        assert!(err.contains("tool_call_timeout_ms"), "{err}");
     }
 
     #[test]

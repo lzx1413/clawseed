@@ -68,13 +68,22 @@ impl DefaultToolRegistry {
         if denied.iter().any(|p| glob_match(name, p)) {
             return false;
         }
-        // If allowed_patterns is empty, allow all (except MCP filters)
-        if allowed.is_empty() {
-            if let ToolSource::Mcp { server } = source
-                && let Some(filters) = self.mcp_tool_filters.get(server)
+        // Per-MCP-server filters apply to both the fully-qualified tool name
+        // and the server-local tool name (`mcp__<server>__<tool>`).
+        if let ToolSource::Mcp { server } = source
+            && let Some(filters) = self.mcp_tool_filters.get(server)
+        {
+            let prefix = format!("mcp__{server}__");
+            let short_name = name.strip_prefix(&prefix).unwrap_or(name);
+            if !filters
+                .iter()
+                .any(|pattern| glob_match(name, pattern) || glob_match(short_name, pattern))
             {
-                return filters.iter().any(|p| glob_match(name, p));
+                return false;
             }
+        }
+        // If allowed_patterns is empty, allow all
+        if allowed.is_empty() {
             return true;
         }
         // Check allowed patterns
@@ -373,6 +382,42 @@ mod tests {
         first.update_filters(vec![], vec!["middle".into()]);
         second.update_filters(vec![], vec!["middle".into()]);
         assert_eq!(snapshot(&first), snapshot(&second));
+    }
+
+    #[test]
+    fn mcp_filters_match_short_names_and_do_not_allow_bypass() {
+        let mut filters = std::collections::HashMap::new();
+        filters.insert("docs".to_string(), vec!["search_*".to_string()]);
+        let registry =
+            DefaultToolRegistry::with_filters(vec![], vec!["*_secret".to_string()], filters);
+        registry.register(
+            Box::new(MockTool::new("mcp__docs__search_docs")),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        );
+        registry.register(
+            Box::new(MockTool::new("mcp__docs__write_docs")),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        );
+        registry.register(
+            Box::new(MockTool::new("mcp__docs__search_secret")),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        );
+        let names: Vec<String> = registry
+            .tool_specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(names, vec!["mcp__docs__search_docs"]);
+        assert!(registry.is_tool_enabled("mcp__docs__search_docs"));
+        assert!(!registry.is_tool_enabled("mcp__docs__write_docs"));
+        assert!(!registry.is_tool_enabled("mcp__docs__search_secret"));
+        assert!(registry.get_tool("mcp__docs__write_docs").is_none());
     }
 
     #[test]

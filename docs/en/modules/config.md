@@ -140,6 +140,51 @@ model_context_windows = { "deepseek-v4-pro" = 1000000 }
 
 Persona tool admission follows a different rule from the global list: a non-empty `[agents.<name>].allowed_tools` replaces the global allowlist, while an **empty** list is a legacy entry (written before persona-only admission) and inherits the global list. An explicit "no tools" selection is stored internally as the `__persona_no_tools__` sentinel; the persona API hides it and reports `tools_configured` instead, so clients can distinguish "never configured" from "configured none".
 
+### McpConfig — MCP Server Configuration
+
+```rust
+pub struct McpConfig {
+    pub enabled: bool,
+    pub servers: Vec<McpServerConfig>,
+    pub deferred_loading: bool, // reserved; currently all discovered tools are registered
+}
+
+pub struct McpServerConfig {
+    pub name: String,                    // [A-Za-z0-9_-], unique, used in tool prefix
+    pub enabled: bool,                   // default true
+    pub transport: McpTransport,         // "stdio" (default) | "streamable-http"
+    pub command: Option<String>,         // stdio: executable
+    pub args: Vec<String>,               // stdio arguments
+    pub env: BTreeMap<String, String>,   // stdio environment (masked by /api/config)
+    pub cwd: Option<String>,             // stdio working directory
+    pub url: Option<String>,             // streamable-http endpoint
+    pub headers: BTreeMap<String, String>, // streamable-http headers (masked by /api/config)
+    pub tool_call_timeout_ms: u64,       // default 60000
+    pub fail_on_startup_error: bool,     // default false: failed optional server is skipped
+    pub reconnect: McpReconnectConfig,   // reserved for automatic reconnect
+}
+```
+
+```toml
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "github"
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_TOKEN = "..." }
+
+[[mcp.servers]]
+name = "docs"
+transport = "streamable-http"
+url = "https://example.com/mcp"
+headers = { Authorization = "Bearer ..." }
+```
+
+Tools are exposed as `mcp__<server>__<tool>`. `[agent.mcp_tool_filters]` restricts per-server tools and matches both the full name and the server-local tool name.
+
 ### GatewayConfig — Gateway Configuration
 
 ```rust

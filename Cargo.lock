@@ -524,6 +524,7 @@ version = "0.7.8"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "clawseed-api",
@@ -539,6 +540,7 @@ dependencies = [
  "parking_lot",
  "rand 0.9.4",
  "regex",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

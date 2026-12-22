@@ -88,6 +88,16 @@ request/response shapes, or authentication behavior.
 - `POST /api/skills/reload` — Re-read skill index from disk without restarting (returns `{ ok, skills_count }`)
 - `POST /api/plugins/reload` — Hot-reload plugins: stop resident sessions, rebuild the plugin tool registry; live conversations refresh at their next turn. Optional body `{"admit_to":["persona"]}` admits loaded tools (unknown persona returns 400). Returns `{ status, loaded_plugins, registered_tools, admitted, stopped_sessions }`
 
+#### MCP
+- `GET /api/mcp/servers` — List configured MCP servers with connection state (`connected` / `failed` / `disabled`), tool count, sanitized `last_error`, and configured `env`/`headers` **names** (values are never returned)
+- `POST /api/mcp/servers` — Add one server (`name`, `transport`, stdio `command/args/env/cwd` or `streamable-http` `url/headers`, timeout, `fail_on_startup_error`), persist config, and connect; adding an enabled server enables `[mcp]`
+- `PUT /api/mcp/servers/{name}` — Update provided fields (omitted `env`/`headers` keep stored values); persist and reconnect. Error codes: `invalid-config`, `duplicate-name`, `not-found`, `write-failed`, `connect-failed`
+- `DELETE /api/mcp/servers/{name}` — Remove config and disconnect its tools
+- `POST /api/mcp/servers/{name}/reconnect` — Reconnect configured MCP servers and report this server's status
+- `POST /api/mcp/reload` — Reconnect all configured MCP servers
+
+MCP tool definitions are part of the static tool prefix: reloads affect new connections, while existing sessions keep their previous MCP tool generation. `/api/tools` lists MCP tools with `source_type: "mcp"` and `source` set to the server name.
+
 #### Sessions
 - `GET /api/sessions` — List all sessions
 - `GET /api/sessions/running` — Get running sessions

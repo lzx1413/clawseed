@@ -16,6 +16,10 @@ Android external apps can expose tools through the CETP v1/v2 ContentProvider bi
 
 Startup failures, timeouts, and exits are recorded as extension failures and cannot bypass Rust hooks, approvals, or tool policy. Android prefers tawcroot and falls back to PRoot on launcher startup errors; both are Linux userspace compatibility layers, not strong security sandboxes.
 
+## MCP Tools
+
+External MCP servers configured under `[mcp]` are connected by `clawseed-agent` over `stdio` or `streamable-http`. Discovered tools are registered as `mcp__<server>__<tool>` with `ToolSource::Mcp { server }` and execute through the same hooks, approvals, and security policy as built-in tools. Image content is admitted into session media instead of being embedded as base64; text output is capped at 256 KiB. See [MCP Status](../architecture.md#mcp-status).
+
 ## Tool List
 
 ### File Operations

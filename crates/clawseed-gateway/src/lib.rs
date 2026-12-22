@@ -11,6 +11,7 @@ pub mod api;
 pub mod ask_user;
 pub mod auth_rate_limit;
 pub mod handlers;
+pub mod mcp;
 pub mod media;
 pub mod memory_maintenance;
 pub(crate) mod platform;
@@ -145,6 +146,9 @@ pub struct AppState {
     pub observer: Arc<dyn clawseed_agent::observability::Observer>,
     /// Registered tool registry (for web dashboard tools page)
     pub tool_registry: Arc<dyn clawseed_api::tool_registry::ToolRegistry>,
+    /// Current MCP tool generation. New connections read this; existing
+    /// sessions keep their previous MCP tools to preserve prompt prefixes.
+    pub mcp_registry: mcp::SharedMcpRegistry,
     /// Shared built-in and plugin tool instances reused across connections.
     /// RwLock so a plugin reload can swap the bundle for new connections.
     pub shared_builtin_tools: SharedTools,
@@ -391,8 +395,8 @@ pub async fn run_gateway(
     let canvas_store = tools::CanvasStore::new();
 
     let (
-        mut tools_registry_raw,
-        delegate_handle_gw,
+        tools_registry_raw,
+        _delegate_handle_gw,
         _reaction_handle_gw,
         _channel_map_handle,
         _ask_user_handle_gw,
@@ -419,61 +423,46 @@ pub async fn run_gateway(
         Some(ask_user_manager.clone()),
     );
 
-    // ── Wire MCP tools into the gateway tool registry (non-fatal) ───
-    // Without this, the `/api/tools` endpoint misses MCP tools.
-    if config.mcp.enabled && !config.mcp.servers.is_empty() {
-        tracing::info!(
-            "Gateway: initializing MCP client — {} server(s) configured",
-            config.mcp.servers.len()
-        );
-        match tools::McpRegistry::connect_all(&config.mcp.servers).await {
-            Ok(registry) => {
-                let registry = std::sync::Arc::new(registry);
-                if config.mcp.deferred_loading {
-                    let deferred_set =
-                        tools::DeferredMcpToolSet::from_registry(std::sync::Arc::clone(&registry))
-                            .await;
-                    tracing::info!(
-                        "Gateway MCP deferred: {} tool stub(s) from {} server(s)",
-                        deferred_set.len(),
-                        registry.server_count()
-                    );
-                    let activated =
-                        std::sync::Arc::new(std::sync::Mutex::new(tools::ActivatedToolSet::new()));
-                    tools_registry_raw.push(Box::new(tools::ToolSearchTool::new(
-                        deferred_set,
-                        activated,
-                    )));
-                } else {
-                    let names = registry.tool_names();
-                    let mut registered = 0usize;
-                    for name in names {
-                        if let Some(def) = registry.get_tool_def(&name).await {
-                            let wrapper: std::sync::Arc<dyn tools::DynTool> =
-                                std::sync::Arc::new(tools::McpToolWrapper::new(
-                                    name,
-                                    def,
-                                    std::sync::Arc::clone(&registry),
-                                ));
-                            if let Some(ref handle) = delegate_handle_gw {
-                                handle.write().push(std::sync::Arc::clone(&wrapper));
-                            }
-                            tools_registry_raw.push(Box::new(tools::ArcToolRef(wrapper)));
-                            registered += 1;
-                        }
-                    }
-                    tracing::info!(
-                        "Gateway MCP: {} tool(s) registered from {} server(s)",
-                        registered,
-                        registry.server_count()
-                    );
-                }
+    // ── Connect configured MCP servers ───────────────────────────────
+    // Optional servers that fail are recorded as failed; a required server
+    // failure (`fail_on_startup_error = true`) aborts gateway startup.
+    let mcp_registry: Arc<tools::McpRegistry> = mcp::connect_from_config(&config.mcp)
+        .await
+        .context("failed to initialize MCP servers")?;
+    for status in mcp_registry.server_statuses() {
+        match status.state {
+            clawseed_agent::mcp::McpServerState::Connected => {
+                tracing::info!(
+                    server = %status.name,
+                    transport = ?status.transport,
+                    tools = status.tool_count,
+                    "Gateway MCP server connected"
+                );
             }
-            Err(e) => {
-                tracing::error!("Gateway MCP registry failed to initialize: {e:#}");
+            clawseed_agent::mcp::McpServerState::Failed => {
+                tracing::warn!(
+                    server = %status.name,
+                    error = status.last_error.as_deref().unwrap_or("unknown error"),
+                    "Gateway MCP server failed to connect"
+                );
             }
+            clawseed_agent::mcp::McpServerState::Disabled => {}
         }
     }
+    let mcp_tools: Vec<(
+        Arc<dyn clawseed_api::tool::Tool>,
+        clawseed_api::tool_registry::ToolSource,
+    )> = mcp_registry.build_tools();
+    if config.mcp.deferred_loading && !mcp_tools.is_empty() {
+        tracing::warn!(
+            "mcp.deferred_loading is reserved and not implemented yet; registering all MCP tools"
+        );
+    }
+    tracing::info!(
+        "Gateway MCP: {} tool(s) from {} server(s)",
+        mcp_tools.len(),
+        mcp_registry.server_count()
+    );
 
     // Build the shared tool registry from all sources
     let builtin_tools: Arc<[Arc<dyn clawseed_api::tool::Tool>]> = tools_registry_raw
@@ -583,6 +572,17 @@ pub async fn run_gateway(
                 tracing::warn!(
                     source = ?source,
                     "Gateway plugin tool name conflicts with an existing tool"
+                );
+            }
+        }
+        for (tool, source) in &mcp_tools {
+            if reg.register_arc(Arc::clone(tool), source.clone()) {
+                registered_plugin_tools.push((Arc::clone(tool), source.clone()));
+            } else {
+                tracing::warn!(
+                    source = ?source,
+                    tool = %tool.name(),
+                    "Gateway MCP tool name conflicts with an existing tool"
                 );
             }
         }
@@ -790,6 +790,7 @@ pub async fn run_gateway(
         idempotency_store,
         observer: broadcast_observer,
         tool_registry: shared_tool_registry,
+        mcp_registry: Arc::new(parking_lot::RwLock::new(mcp_registry)),
         shared_builtin_tools,
         shared_tool_sources,
         plugin_sessions,
@@ -900,6 +901,19 @@ pub async fn run_gateway(
         .route("/api/config", get(api::handle_api_config_get))
         .route("/api/tools", get(api::handle_api_tools))
         .route("/api/plugins", get(api::handle_api_plugins))
+        .route(
+            "/api/mcp/servers",
+            get(api::handle_api_mcp_list).post(api::handle_api_mcp_create),
+        )
+        .route(
+            "/api/mcp/servers/{name}",
+            put(api::handle_api_mcp_update).delete(api::handle_api_mcp_delete),
+        )
+        .route(
+            "/api/mcp/servers/{name}/reconnect",
+            post(api::handle_api_mcp_reconnect),
+        )
+        .route("/api/mcp/reload", post(api::handle_api_mcp_reload))
         .route("/api/plugins/config", patch(api::handle_api_plugins_config))
         .route("/api/plugins/reload", post(api::handle_api_plugins_reload))
         .route(

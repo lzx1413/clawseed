@@ -811,6 +811,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -880,6 +881,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer,
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1136,6 +1138,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1221,6 +1224,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1314,6 +1318,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1382,6 +1387,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1455,6 +1461,7 @@ mod tests {
             idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_secs(300), 1000)),
             observer: Arc::new(clawseed_agent::observability::NoopObserver),
             tool_registry: Arc::new(clawseed_agent::tool_registry::DefaultToolRegistry::new()),
+            mcp_registry: crate::mcp::empty_shared_mcp_registry(),
             shared_builtin_tools: Arc::new(parking_lot::RwLock::new(Arc::new([]))),
             shared_tool_sources: Arc::new(parking_lot::RwLock::new(
                 std::collections::HashMap::new(),

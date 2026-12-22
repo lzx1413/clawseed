@@ -2167,6 +2167,116 @@ async fn tool_media_propagates_to_events_and_after_hook() {
 }
 
 #[test]
+fn mcp_tools_keep_system_prompt_and_history_prefix_stable() {
+    use clawseed_api::tool_registry::{ToolRegistry, ToolSource};
+
+    struct NamedTool(&'static str);
+
+    #[async_trait]
+    impl Tool for NamedTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "mcp mock"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &dyn clawseed_api::tool_context::ToolContext,
+        ) -> Result<ToolResult> {
+            Ok(ToolResult {
+                media: Vec::new(),
+                success: true,
+                output: "ok".into(),
+                error: None,
+                presentation: None,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let with_mcp = {
+        let registry = Arc::new(crate::tool_registry::DefaultToolRegistry::new());
+        registry.register(
+            Box::new(NamedTool("mcp__docs__search_docs")),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        );
+        Agent::builder()
+            .provider(Box::new(MockProvider {
+                responses: Mutex::new(vec![]),
+            }))
+            .tool_registry(registry.clone())
+            .memory(make_memory())
+            .observer(Arc::new(crate::observer::NoopObserver))
+            .tool_dispatcher(Box::new(NativeToolDispatcher))
+            .workspace_dir(dir.path().to_path_buf())
+            .build()
+            .unwrap()
+    };
+    let without_mcp = Agent::builder()
+        .provider(Box::new(MockProvider {
+            responses: Mutex::new(vec![]),
+        }))
+        .tools(vec![])
+        .memory(make_memory())
+        .observer(Arc::new(crate::observer::NoopObserver))
+        .tool_dispatcher(Box::new(NativeToolDispatcher))
+        .workspace_dir(dir.path().to_path_buf())
+        .build()
+        .unwrap();
+
+    // MCP tool definitions participate in the static tools list, not the
+    // system prompt and not per-turn dynamic context.
+    let mcp_specs: Vec<String> = with_mcp
+        .tool_registry
+        .tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(mcp_specs, vec!["mcp__docs__search_docs"]);
+    assert_eq!(
+        with_mcp.build_system_prompt().unwrap(),
+        without_mcp.build_system_prompt().unwrap()
+    );
+
+    let mut agent = with_mcp;
+    agent.prepare_turn("first").unwrap();
+    agent.inject_turn_context().unwrap();
+    let snapshot = agent.history().to_vec();
+    assert!(
+        !agent
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+    agent.prepare_turn("second").unwrap();
+    agent.inject_turn_context().unwrap();
+    assert_eq!(
+        serde_json::to_value(&agent.history()[..snapshot.len()]).unwrap(),
+        serde_json::to_value(&snapshot[..]).unwrap()
+    );
+    let specs_after: Vec<String> = agent
+        .tool_registry
+        .tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(specs_after, vec!["mcp__docs__search_docs"]);
+    assert!(
+        !agent
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+}
+
+#[test]
 fn system_prompt_is_independent_of_dynamic_profile_and_memory_context() {
     use clawseed_api::memory_traits::{MemoryCategory, MemoryEntry};
     use clawseed_api::user_profile::{ProfileCategory, ProfileItem, ProfileSource, ProfileStatus};

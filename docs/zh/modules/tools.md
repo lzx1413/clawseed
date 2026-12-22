@@ -16,6 +16,10 @@ Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工�
 
 启动失败、超时或进程退出会被记录为扩展故障，不应绕过 Rust 的 Hook、审批和工具策略。Android 默认使用 tawcroot，启动错误回退 PRoot；两者都是 Linux 用户态兼容层，不是强安全沙箱。
 
+## MCP 工具
+
+`[mcp]` 配置的外部 MCP server 由 `clawseed-agent` 通过 `stdio` 或 `streamable-http` 连接。发现的工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`，与内置工具一样经过 Hook、审批与安全策略。图片内容会准入会话媒体而不是以 base64 嵌入；文本输出上限 256 KiB。详见[MCP 状态](../architecture.md#mcp-状态)。
+
 ## 工具清单
 
 ### 文件操作

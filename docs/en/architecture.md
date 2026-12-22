@@ -94,7 +94,7 @@ All extension points in ClawSeed are traits:
 |-------|---------|---------------|
 | `Provider` | LLM inference backend | Implement in `clawseed-providers`, or register a custom `ProviderFactory` |
 | `Tool` | Agent-callable capability | Implement in `clawseed-tools`, or register remote tools via WebSocket |
-| `ToolRegistry` | Unified tool registration and lookup | `DefaultToolRegistry` in `clawseed-agent`; supports BuiltIn / MCP / Remote sources. MCP is defined in the enum and registry infrastructure supports it, but the actual MCP protocol client is not yet implemented — see "MCP Status" below |
+| `ToolRegistry` | Unified tool registration and lookup | `DefaultToolRegistry` in `clawseed-agent`; supports BuiltIn / MCP / Remote / Plugin sources. MCP client tools are registered with `ToolSource::Mcp` — see "MCP Status" below |
 | `Hook` | Tool call interceptor | Implement `before_tool_call` / `after_tool_call`, or create declaratively via `HookFactory` from config |
 | `Memory` | Conversation memory backend | Implement in `clawseed-memory` |
 
@@ -217,9 +217,16 @@ Implications:
 
 **Shared components**: `AppState` holds `Arc<dyn Provider>`, `Arc<dyn Memory>`, `Arc<dyn Observer>`, `model: String`, `temperature: f64`, and `shared_builtin_tools: Arc<[Arc<dyn Tool>]>`. Gateway connections use `from_config_with_shared_components()` to reuse these, avoiding per-connection provider (HTTP connection pools), memory (SQLite connections), and BuiltIn tool duplication. The shared `Arc<dyn Tool>` instances are registered into each agent's per-connection `DefaultToolRegistry` (with connection-specific filters) via `register_all_arc()`, so each agent still has its own registry with independent filtering while sharing the underlying tool objects. HookRunner remains per-connection (SecurityPolicy rate limits and remote tools must be isolated). Config updates via `/api/config` do **not** rebuild shared components — restart the gateway for provider/model/temperature/memory/BuiltIn-tool changes to take effect.
 
-## MCP Status (planned, not yet implemented)
+## MCP Status
 
-The `ToolSource::Mcp` enum variant and `McpConfig` schema exist, and `DefaultToolRegistry` supports per-server tool filtering. However, all MCP types in `crates/clawseed-agent/src/tools.rs` (`McpRegistry`, `DeferredMcpToolSet`, `McpToolWrapper`, `ToolSearchTool`) are **stubs** — they return empty collections or errors. There is no MCP protocol client library. The gateway has wiring that calls `McpRegistry::connect_all()`, but the method fails loudly (`anyhow::bail!("MCP support is not implemented…")`); the gateway catches the error, logs it, and skips MCP tool registration (non-fatal). Do not treat MCP as a usable capability.
+MCP is implemented as an outbound client in `crates/clawseed-agent/src/mcp/` and configured under `[mcp]` (`McpServerConfig`). Supported transports are `stdio` (newline-delimited JSON-RPC 2.0 with child-process lifecycle management) and `streamable-http` (JSON or SSE responses, `Mcp-Session-Id` passthrough). The client performs the `initialize` / `notifications/initialized` handshake, paginates `tools/list`, and forwards `tools/call`.
+
+- Tools are named `mcp__<server>__<tool>`, registered with `ToolSource::Mcp { server }`, and pass through the normal hooks, approvals, and `SecurityPolicy`.
+- `[agent].mcp_tool_filters` matches both the full tool name and the server-local tool name; `allowed_tools` / `denied_tools` still apply and denied wins.
+- Server status (`connected` / `failed` / `disabled`), tool counts, and sanitized errors are managed by the gateway (`GET /api/mcp/servers`); credentials in `env` / `headers` are never returned by API responses and are masked by `/api/config`.
+- `fail_on_startup_error = true` aborts gateway startup on connection failure; otherwise the failed server is recorded and skipped.
+- MCP tool definitions belong to the static tool list prefix. Configuration changes and reconnects only affect new connections; existing sessions keep their previous tool generation. `deferred_loading` and automatic background reconnect are reserved for a later phase; the gateway logs a warning and registers all tools when `deferred_loading` is set.
+- ACP sessions reuse the same client implementation (`crates/clawseed-acp/src/mcp.rs`) when `[acp].allow_client_mcp = true`.
 
 ## Runtime Init Chain
 

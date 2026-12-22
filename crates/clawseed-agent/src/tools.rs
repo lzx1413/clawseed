@@ -7,7 +7,7 @@
 // Re-export CanvasStore from clawseed-tools
 pub use clawseed_tools::canvas::CanvasStore;
 
-use clawseed_api::tool::{Tool, ToolResult, ToolSpec};
+use clawseed_api::tool::{Tool, ToolResult};
 use clawseed_api::tool_context::ToolContext;
 use std::sync::Arc;
 
@@ -52,140 +52,7 @@ pub fn all_tools_with_runtime(
 pub trait DynTool: Tool + Send + Sync {}
 impl<T: Tool + Send + Sync> DynTool for T {}
 
-/// MCP registry stub.
-///
-/// MCP transport is not implemented in this build. `connect_all` fails
-/// loudly so callers (gateway) log the error and skip registering stub
-/// tools, instead of exposing unusable capabilities to the model.
-pub struct McpRegistry;
-
-impl McpRegistry {
-    pub async fn connect_all(_servers: &[clawseed_config::schema::Config]) -> anyhow::Result<Self> {
-        anyhow::bail!(
-            "MCP support is not implemented in this build; \
-             disable [mcp] enabled or remove configured servers"
-        )
-    }
-
-    pub fn tool_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    pub async fn get_tool_def(&self, _name: &str) -> Option<ToolSpec> {
-        None
-    }
-
-    pub fn server_count(&self) -> usize {
-        0
-    }
-}
-
-/// Deferred MCP tool set stub.
-pub struct DeferredMcpToolSet;
-
-impl DeferredMcpToolSet {
-    pub async fn from_registry(_registry: Arc<McpRegistry>) -> Self {
-        Self
-    }
-
-    pub fn len(&self) -> usize {
-        0
-    }
-
-    pub fn is_empty(&self) -> bool {
-        true
-    }
-}
-
-/// Activated tool set stub.
-pub struct ActivatedToolSet;
-
-impl ActivatedToolSet {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for ActivatedToolSet {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// MCP tool wrapper stub.
-pub struct McpToolWrapper {
-    name: String,
-}
-
-impl McpToolWrapper {
-    pub fn new(name: String, _def: ToolSpec, _registry: Arc<McpRegistry>) -> Self {
-        Self { name }
-    }
-}
-
-#[async_trait::async_trait]
-impl Tool for McpToolWrapper {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn description(&self) -> &str {
-        "MCP stub"
-    }
-    fn parameters_schema(&self) -> serde_json::Value {
-        serde_json::json!({"type": "object"})
-    }
-    async fn execute(
-        &self,
-        _args: serde_json::Value,
-        _ctx: &dyn ToolContext,
-    ) -> anyhow::Result<ToolResult> {
-        Ok(ToolResult {
-            media: Vec::new(),
-            success: false,
-            output: String::new(),
-            error: Some("MCP stub".into()),
-            presentation: None,
-        })
-    }
-}
-
-/// Tool search tool stub.
-pub struct ToolSearchTool;
-
-impl ToolSearchTool {
-    pub fn new(
-        _deferred: DeferredMcpToolSet,
-        _activated: Arc<std::sync::Mutex<ActivatedToolSet>>,
-    ) -> Self {
-        Self
-    }
-}
-
-#[async_trait::async_trait]
-impl Tool for ToolSearchTool {
-    fn name(&self) -> &str {
-        "tool_search_stub"
-    }
-    fn description(&self) -> &str {
-        "Tool search stub"
-    }
-    fn parameters_schema(&self) -> serde_json::Value {
-        serde_json::json!({"type": "object"})
-    }
-    async fn execute(
-        &self,
-        _args: serde_json::Value,
-        _ctx: &dyn ToolContext,
-    ) -> anyhow::Result<ToolResult> {
-        Ok(ToolResult {
-            media: Vec::new(),
-            success: false,
-            output: String::new(),
-            error: Some("Tool search stub".into()),
-            presentation: None,
-        })
-    }
-}
+pub use crate::mcp::{McpRegistry, McpToolWrapper};
 
 /// Arc tool reference stub.
 pub struct ArcToolRef(pub Arc<dyn DynTool>);

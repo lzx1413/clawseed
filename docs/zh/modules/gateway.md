@@ -84,6 +84,16 @@
 - `POST /api/skills/reload` — 从磁盘重新读取技能索引，无需重启（返回 `{ ok, skills_count }`）
 - `POST /api/plugins/reload` — 热重载插件：停止常驻会话、重建插件工具注册表，活对话下一回合刷新；可选 body `{"admit_to":["分身"]}` 批量准入（未知分身返回 400），返回 `{ status, loaded_plugins, registered_tools, admitted, stopped_sessions }`
 
+#### MCP
+- `GET /api/mcp/servers` — 列出已配置 MCP server 的连接状态（`connected` / `failed` / `disabled`）、工具数量、脱敏后的 `last_error`，以及已配置的 `env`/`headers` **名称**（不返回值）
+- `POST /api/mcp/servers` — 新增一个 server（`name`、`transport`、stdio 的 `command/args/env/cwd` 或 `streamable-http` 的 `url/headers`、超时、`fail_on_startup_error`），写入配置并连接；新增启用的 server 会启用 `[mcp]`
+- `PUT /api/mcp/servers/{name}` — 更新提供的字段（省略 `env`/`headers` 时保留已存值），写入并重连。错误码：`invalid-config`、`duplicate-name`、`not-found`、`write-failed`、`connect-failed`
+- `DELETE /api/mcp/servers/{name}` — 删除配置并断开其工具
+- `POST /api/mcp/servers/{name}/reconnect` — 重连已配置的 MCP server 并返回该 server 状态
+- `POST /api/mcp/reload` — 重连全部已配置 MCP server
+
+MCP 工具定义属于静态工具前缀：重载只影响新连接，已建立会话保留原 MCP 工具代际。`/api/tools` 中 MCP 工具显示 `source_type: "mcp"`，`source` 为 server 名称。
+
 #### 会话
 - `GET /api/sessions` — 列出所有会话
 - `GET /api/sessions/running` — 获取运行中的会话

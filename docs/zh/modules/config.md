@@ -140,6 +140,51 @@ model_context_windows = { "deepseek-v4-pro" = 1000000 }
 
 Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_tools` 非空时替换全局白名单；**空列表**是 persona-only 准入之前写入的旧配置，继续继承全局白名单。显式的“不启用任何工具”在内部以 `__persona_no_tools__` 哨兵保存；persona API 不会暴露该哨兵，而是返回 `tools_configured`，让客户端区分“从未配置”和“显式关闭”。
 
+### McpConfig — MCP 服务器配置
+
+```rust
+pub struct McpConfig {
+    pub enabled: bool,
+    pub servers: Vec<McpServerConfig>,
+    pub deferred_loading: bool, // 预留；当前注册全部发现的工具
+}
+
+pub struct McpServerConfig {
+    pub name: String,                    // [A-Za-z0-9_-]，唯一，用作工具前缀
+    pub enabled: bool,                   // 默认 true
+    pub transport: McpTransport,         // "stdio"（默认）| "streamable-http"
+    pub command: Option<String>,         // stdio 可执行文件
+    pub args: Vec<String>,               // stdio 参数
+    pub env: BTreeMap<String, String>,   // stdio 环境变量（/api/config 脱敏）
+    pub cwd: Option<String>,             // stdio 工作目录
+    pub url: Option<String>,             // streamable-http 地址
+    pub headers: BTreeMap<String, String>, // streamable-http 请求头（/api/config 脱敏）
+    pub tool_call_timeout_ms: u64,       // 默认 60000
+    pub fail_on_startup_error: bool,     // 默认 false：可选 server 失败时跳过
+    pub reconnect: McpReconnectConfig,   // 预留给自动重连
+}
+```
+
+```toml
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "github"
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_TOKEN = "..." }
+
+[[mcp.servers]]
+name = "docs"
+transport = "streamable-http"
+url = "https://example.com/mcp"
+headers = { Authorization = "Bearer ..." }
+```
+
+工具以 `mcp__<server>__<tool>` 暴露。`[agent.mcp_tool_filters]` 按 server 限制工具，同时匹配完整工具名与 server 内短工具名。
+
 ### GatewayConfig — 网关配置
 
 ```rust

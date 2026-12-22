@@ -94,7 +94,7 @@ ClawSeed 的所有扩展点都是 trait：
 |-------|------|---------|
 | `Provider` | LLM 推理后端 | 在 `clawseed-providers` 中实现，或通过 `ProviderFactory` 注册自定义工厂 |
 | `Tool` | Agent 可调用的能力 | 在 `clawseed-tools` 中实现，或通过 WebSocket 注册远程工具 |
-| `ToolRegistry` | 统一工具注册与查找 | 在 `clawseed-agent` 中提供 `DefaultToolRegistry`，支持 BuiltIn / MCP / Remote 三种来源。MCP 在枚举和注册表基础设施中已有定义，但实际的 MCP 协议客户端尚未实现——见下方"MCP 状态" |
+| `ToolRegistry` | 统一工具注册与查找 | 在 `clawseed-agent` 中提供 `DefaultToolRegistry`，支持 BuiltIn / MCP / Remote / Plugin 来源。MCP 客户端工具以 `ToolSource::Mcp` 注册——见下方"MCP 状态" |
 | `Hook` | 工具调用拦截器 | 实现 `before_tool_call` / `after_tool_call`，或通过 `HookFactory` 从配置声明式创建 |
 | `Memory` | 对话记忆后端 | 在 `clawseed-memory` 中实现 |
 
@@ -217,9 +217,16 @@ let specs = registry.tool_specs();  // 带缓存的 ToolSpec 列表
 
 **共享组件**：`AppState` 持有 `Arc<dyn Provider>`、`Arc<dyn Memory>`、`Arc<dyn Observer>`、`model: String`、`temperature: f64` 和 `shared_builtin_tools: Arc<[Arc<dyn Tool>]>`。网关连接通过 `from_config_with_shared_components()` 复用这些组件，避免每连接重复创建 provider（HTTP 连接池）、memory（SQLite 连接）和 BuiltIn 工具。共享的 `Arc<dyn Tool>` 实例通过 `register_all_arc()` 注册到每个 Agent 的连接级 `DefaultToolRegistry`（带连接专属过滤器），因此每个 Agent 仍拥有自己的注册表和独立过滤，同时共享底层工具对象。HookRunner 保持每连接独立（SecurityPolicy 速率限制和远程工具需要隔离）。通过 `/api/config` 的配置更新**不会**重建共享组件——需重启网关才能使 provider/model/temperature/memory/BuiltIn 工具变更生效。
 
-## MCP 状态（已规划，尚未实现）
+## MCP 状态
 
-`ToolSource::Mcp` 枚举变体和 `McpConfig` schema 已存在，`DefaultToolRegistry` 也支持按服务器过滤。然而，`crates/clawseed-agent/src/tools.rs` 中的所有 MCP 类型（`McpRegistry`、`DeferredMcpToolSet`、`McpToolWrapper`、`ToolSearchTool`）都是 **stub**——返回空集合或错误。没有 MCP 协议客户端库。Gateway 中的代码会调用 `McpRegistry::connect_all()`，但该方法显式报错（`anyhow::bail!("MCP support is not implemented…")`）；Gateway 捕获该错误、记录日志并跳过 MCP 工具注册（非致命）。请勿将 MCP 视为可用能力。
+MCP 以出站客户端形式实现于 `crates/clawseed-agent/src/mcp/`，通过 `[mcp]`（`McpServerConfig`）配置。支持 `stdio`（按行分隔 JSON-RPC 2.0，管理子进程生命周期）与 `streamable-http`（JSON 或 SSE 响应，透传 `Mcp-Session-Id`）两种 transport。客户端执行 `initialize` / `notifications/initialized` 握手，分页调用 `tools/list`，并转发 `tools/call`。
+
+- 工具统一命名为 `mcp__<server>__<tool>`，以 `ToolSource::Mcp { server }` 注册，并经过现有 Hook、审批与 `SecurityPolicy`。
+- `[agent].mcp_tool_filters` 同时匹配完整工具名与 server 内短工具名；`allowed_tools` / `denied_tools` 仍然生效，拒绝优先。
+- Gateway 管理服务器状态（`connected` / `failed` / `disabled`）、工具数量与脱敏错误（`GET /api/mcp/servers`）；`env` / `headers` 中的凭据不会由 API 响应返回，`/api/config` 会对其脱敏。
+- `fail_on_startup_error = true` 时连接失败会中止 Gateway 启动；否则记录失败状态并跳过该 server。
+- MCP 工具定义属于静态工具列表前缀。配置变更与重连只影响新连接，已建立会话保留旧工具代际。`deferred_loading` 与后台自动重连保留到后续阶段；设置 `deferred_loading` 时 Gateway 会记录警告并注册全部工具。
+- ACP 会话在 `[acp].allow_client_mcp = true` 时复用同一份客户端实现（`crates/clawseed-acp/src/mcp.rs`）。
 
 ## 运行时初始化链路
 
