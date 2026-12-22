@@ -795,13 +795,14 @@ impl Agent {
         self.add_remote_tools(tools, session);
     }
 
-    /// Replace plugin-sourced tools with the current shared bundle and refresh
-    /// admission filters. Built-in, MCP and Remote entries are untouched.
+    /// Replace plugin- and A2A-sourced tools with the current shared bundle and
+    /// refresh admission filters. Built-in, MCP and Remote entries are untouched.
     ///
-    /// The gateway calls this at turn boundaries after a plugin reload or a
-    /// persona admission change, so a live conversation picks up new tools
-    /// without reconnecting. Registries that are not `DefaultToolRegistry`
-    /// are left unchanged (same downcast contract as config hot-update).
+    /// The gateway calls this at turn boundaries after a plugin reload, an A2A
+    /// agent change, or a persona admission change, so a live conversation picks
+    /// up new tools without reconnecting. Registries that are not
+    /// `DefaultToolRegistry` are left unchanged (same downcast contract as
+    /// config hot-update).
     pub fn refresh_plugin_tools(
         &mut self,
         tools: &[Arc<dyn Tool>],
@@ -817,20 +818,34 @@ impl Agent {
             return;
         };
         let mut plugin_ids: Vec<String> = Vec::new();
+        let mut has_a2a = false;
         for name in reg.all_tool_names() {
-            if let Some(entry) = reg.get_entry(&name)
-                && let ToolSource::Plugin { plugin_id } = entry.source
-                && !plugin_ids.contains(&plugin_id)
-            {
-                plugin_ids.push(plugin_id);
+            if let Some(entry) = reg.get_entry(&name) {
+                match entry.source {
+                    ToolSource::Plugin { plugin_id } if !plugin_ids.contains(&plugin_id) => {
+                        plugin_ids.push(plugin_id);
+                    }
+                    ToolSource::Plugin { .. } => {}
+                    ToolSource::A2a => has_a2a = true,
+                    _ => {}
+                }
             }
         }
         for plugin_id in plugin_ids {
             reg.unregister_by_source(&ToolSource::Plugin { plugin_id });
         }
+        if has_a2a {
+            reg.unregister_by_source(&ToolSource::A2a);
+        }
         for tool in tools {
-            if let Some(source @ ToolSource::Plugin { .. }) = sources.get(tool.name()) {
-                reg.register_arc(Arc::clone(tool), source.clone());
+            match sources.get(tool.name()) {
+                Some(source @ ToolSource::Plugin { .. }) => {
+                    reg.register_arc(Arc::clone(tool), source.clone());
+                }
+                Some(ToolSource::A2a) => {
+                    reg.register_arc(Arc::clone(tool), ToolSource::A2a);
+                }
+                _ => {}
             }
         }
         reg.update_filters(allowed_tools, denied_tools);

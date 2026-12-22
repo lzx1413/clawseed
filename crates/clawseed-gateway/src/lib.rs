@@ -9,6 +9,8 @@
 
 #[cfg(feature = "a2a")]
 pub mod a2a_server;
+#[cfg(feature = "a2a")]
+mod a2a_tools;
 pub mod api;
 pub mod ask_user;
 pub mod auth_rate_limit;
@@ -478,6 +480,13 @@ pub async fn run_gateway(
     }
 
     // Build the shared tool registry from all sources
+    #[cfg(feature = "a2a")]
+    let dynamic_a2a_tools = {
+        crate::a2a_tools::strip_a2a_tools(&mut tools_registry_raw);
+        crate::a2a_tools::build_a2a_tools(&config.a2a)
+    };
+    #[cfg(not(feature = "a2a"))]
+    let dynamic_a2a_tools: Vec<Arc<dyn clawseed_api::tool::Tool>> = Vec::new();
     let builtin_tools: Arc<[Arc<dyn clawseed_api::tool::Tool>]> = tools_registry_raw
         .into_iter()
         .map(|t| Arc::from(t) as Arc<dyn clawseed_api::tool::Tool>)
@@ -578,6 +587,17 @@ pub async fn run_gateway(
             builtin_tools.to_vec(),
             clawseed_api::tool_registry::ToolSource::BuiltIn,
         );
+        for tool in &dynamic_a2a_tools {
+            if !reg.register_arc(
+                Arc::clone(tool),
+                clawseed_api::tool_registry::ToolSource::A2a,
+            ) {
+                tracing::warn!(
+                    tool = tool.name(),
+                    "Gateway A2A tool name conflicts with an existing tool"
+                );
+            }
+        }
         for (tool, source) in &plugin_tools {
             if reg.register_arc(Arc::clone(tool), source.clone()) {
                 registered_plugin_tools.push((Arc::clone(tool), source.clone()));
@@ -591,10 +611,17 @@ pub async fn run_gateway(
         Arc::new(reg)
     };
     let mut agent_tools = builtin_tools.to_vec();
-    let shared_tool_sources = registered_plugin_tools
+    let mut shared_tool_sources = registered_plugin_tools
         .iter()
         .map(|(tool, source)| (tool.name().to_string(), source.clone()))
         .collect::<std::collections::HashMap<_, _>>();
+    for tool in &dynamic_a2a_tools {
+        shared_tool_sources.insert(
+            tool.name().to_string(),
+            clawseed_api::tool_registry::ToolSource::A2a,
+        );
+        agent_tools.push(Arc::clone(tool));
+    }
     agent_tools.extend(registered_plugin_tools.into_iter().map(|(tool, _)| tool));
     let shared_builtin_tools: Arc<[Arc<dyn clawseed_api::tool::Tool>]> = agent_tools.into();
     let shared_builtin_tools = Arc::new(parking_lot::RwLock::new(shared_builtin_tools));
@@ -1067,6 +1094,21 @@ pub async fn run_gateway(
             get(api::handle_api_persona_get)
                 .put(api::handle_api_persona_put)
                 .delete(api::handle_api_persona_delete),
+        );
+
+    #[cfg(feature = "a2a")]
+    let inner = inner
+        .route(
+            "/api/a2a/agents",
+            get(api::handle_api_a2a_agents_list).post(api::handle_api_a2a_agent_add),
+        )
+        .route(
+            "/api/a2a/agents/{id}",
+            patch(api::handle_api_a2a_agent_update).delete(api::handle_api_a2a_agent_delete),
+        )
+        .route(
+            "/api/a2a/agents/{id}/refresh",
+            post(api::handle_api_a2a_agent_refresh),
         );
 
     let inner = inner

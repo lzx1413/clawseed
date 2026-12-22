@@ -140,6 +140,32 @@ clawseed a2a-serve --config ~/.clawseed/clawseed.toml \
   --token-env CLAWSEED_A2A_TOKEN
 ```
 
+### Agent management API (gateway)
+
+When `clawseed gateway` runs with the `a2a` feature, authenticated clients
+can manage remote agents at runtime through the gateway REST API:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/a2a/agents` | List enabled state, agents, auth profile names, and cached Agent Cards |
+| POST | `/api/a2a/agents` | Fetch/validate a remote Card and add an agent (`agent_card_url`, optional `id`, `name`, `trust_level`, `allowed_skills`, `auth_profile`, `max_task_secs`) |
+| PATCH | `/api/a2a/agents/{id}` | Update name, trust level, allowed skills, auth profile, or max task seconds |
+| POST | `/api/a2a/agents/{id}/refresh` | Refresh the cached Agent Card; failures keep the previous card and record `last_error` |
+| DELETE | `/api/a2a/agents/{id}` | Remove the agent and its cached Agent Card |
+
+Behavior:
+
+- Adding an agent explicitly trusts a private/loopback Agent Card host by
+  appending it to `[a2a].allow_private_hosts` after the policy check fails once;
+  public HTTPS/allowed-domain rules still apply.
+- Agent configuration is persisted in the main TOML config; cached Agent Card
+  snapshots are persisted atomically under
+  `<workspace>/gateway/a2a_cards.json` and survive gateway restarts.
+- Every mutation rebuilds the fixed A2A tools from the new `[a2a]` config,
+  marks them with `ToolSource::A2a`, replaces them in the shared tool bundle,
+  bumps `tools_epoch`, and publishes `a2a_tools_updated` so live WebSocket
+  agents refresh at their next turn boundary.
+
 ### Routes
 
 | Route | Method | Purpose |
@@ -278,8 +304,10 @@ Without valid credentials the A2A task returns `TASK_STATE_FAILED`.
 
 The current milestone is a minimal A2A foundation:
 
-- Task state is in-memory on the server; restart loses tasks. Card snapshots
-  are cached in `A2aClient` memory and can be refreshed with `refresh: true`.
+- Task state is in-memory on the server; restart loses tasks. Gateway-managed
+  agents persist Agent Card snapshots under `gateway/a2a_cards.json`; the
+  client used by tools still caches Cards in memory and refreshes on agent
+  config changes or `refresh: true`.
 - Multiple server skills can be declared in `[a2a.server].skills`, but they
   all route to the same local agent executor; there is no per-skill handler
   routing yet.
@@ -291,5 +319,5 @@ The current milestone is a minimal A2A foundation:
 - `a2a_call` is blocking unless `return_immediately = true`; long-running
   background task UI and SSE-driven chat updates are planned for a later
   milestone.
-- Card snapshots are not persisted across process restarts yet; durable
-  storage is planned with the M2 task store.
+- Client TaskStore persistence, long-running task tracking, and Android task
+  cards are planned for M2.2.

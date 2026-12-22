@@ -186,8 +186,11 @@ Agent2Agent server through the separate `clawseed a2a-serve` subcommand:
 
 Tasks are tracked in memory, run through `LocalA2aExecutor` (real ClawSeed
 Agent), and may stream SSE updates. Optional bearer auth is configured with
-`--token-env`; non-loopback binds without a token are refused. See
-[A2A Client and Server](a2a.md) for configuration and limitations.
+`--token-env`; non-loopback binds without a token are refused. Gateway REST
+also exposes `/api/a2a/agents` (GET/POST), `/api/a2a/agents/{id}`
+(PATCH/DELETE), and `/api/a2a/agents/{id}/refresh` for runtime agent setup and
+cached Agent Card management. See [A2A Client and Server](a2a.md) for
+configuration and limitations.
 
 ### remote_tool.rs — Remote Tool Bridge
 

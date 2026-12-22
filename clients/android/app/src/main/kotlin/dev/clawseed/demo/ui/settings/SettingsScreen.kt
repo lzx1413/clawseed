@@ -308,6 +308,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    R.string.settings_a2a_agents -> A2aAgentsSettingsPage()
                     R.string.settings_developer_options -> if (localStore != null) {
                         DeveloperOptionsCard(localStore)
                         ProotRuntimeCard()
@@ -405,7 +406,7 @@ fun SettingsScreen(
                 item { ClawSeedPageTitle(stringResource(R.string.settings_title), scrollOffsetPx = { settingsListState.pageScrollOffsetPx() }) }
                 item { SettingsModelSummary(uiState, onOpen = { page = it }) }
                 item { ModelAndChatGroup(uiState, onOpen = { page = it }) }
-                item { ToolsGroup(uiState, onManageTools, onManageSkills, onSearch = { page = R.string.settings_search_engine }) }
+                item { ToolsGroup(uiState, onManageTools, onManageSkills, onSearch = { page = R.string.settings_search_engine }, onA2a = { page = R.string.settings_a2a_agents }) }
                 if (localStore != null) {
                     item { AppearanceAndVoiceGroup(localStore, onVoice = { page = R.string.settings_voice }) }
                 }

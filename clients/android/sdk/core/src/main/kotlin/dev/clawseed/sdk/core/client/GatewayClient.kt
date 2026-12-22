@@ -1,5 +1,9 @@
 package dev.clawseed.sdk.core.client
 
+import dev.clawseed.sdk.core.model.A2aAgentCreateRequest
+import dev.clawseed.sdk.core.model.A2aAgentList
+import dev.clawseed.sdk.core.model.A2aAgentResponse
+import dev.clawseed.sdk.core.model.A2aAgentUpdateRequest
 import dev.clawseed.sdk.core.model.GatewayStatus
 import dev.clawseed.sdk.core.model.DirectoryListing
 import dev.clawseed.sdk.core.model.HealthInfo
@@ -517,6 +521,72 @@ class GatewayClient(
             .put(toml.toRequestBody(TOML_MEDIA_TYPE))
             .build()
         return execute(req).map {}
+    }
+
+    /** Lists configured remote A2A agents and their cached Agent Cards. */
+    suspend fun a2aAgents(): Result<A2aAgentList> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$baseUrl/api/a2a/agents").addAuth().build()
+            json.decodeFromString<A2aAgentList>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Adds a remote A2A agent after fetching and validating its Agent Card. */
+    suspend fun addA2aAgent(request: A2aAgentCreateRequest): Result<A2aAgentResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = json.encodeToString(A2aAgentCreateRequest.serializer(), request)
+                val req = Request.Builder()
+                    .url("$baseUrl/api/a2a/agents")
+                    .addAuth()
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                json.decodeFromString<A2aAgentResponse>(
+                    execute(req).getOrThrow(),
+                )
+            }
+        }
+
+    /** Updates mutable settings for one remote A2A agent. */
+    suspend fun updateA2aAgent(
+        agentId: String,
+        request: A2aAgentUpdateRequest,
+    ): Result<A2aAgentResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(A2aAgentUpdateRequest.serializer(), request)
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/agents/${java.net.URLEncoder.encode(agentId, "UTF-8")}")
+                .addAuth()
+                .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            json.decodeFromString<A2aAgentResponse>(execute(req).getOrThrow())
+        }
+    }
+
+    /** Refreshes one remote A2A agent's Agent Card snapshot. */
+    suspend fun refreshA2aAgent(agentId: String): Result<A2aAgentResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/a2a/agents/${java.net.URLEncoder.encode(agentId, "UTF-8")}/refresh")
+                    .addAuth()
+                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                json.decodeFromString<A2aAgentResponse>(execute(req).getOrThrow())
+            }
+        }
+
+    /** Deletes a configured remote A2A agent. */
+    suspend fun deleteA2aAgent(agentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/a2a/agents/${java.net.URLEncoder.encode(agentId, "UTF-8")}")
+                .addAuth()
+                .delete()
+                .build()
+            execute(req).getOrThrow()
+            Unit
+        }
     }
 
     /** Retrieves the authenticated user's structured profile. */

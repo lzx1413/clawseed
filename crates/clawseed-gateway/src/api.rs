@@ -8,6 +8,8 @@ use axum::{
     response::Json,
 };
 
+#[cfg(feature = "a2a")]
+mod a2a;
 mod background;
 mod config;
 mod config_secrets;
@@ -27,6 +29,8 @@ mod system;
 mod tts;
 mod workspaces;
 
+#[cfg(feature = "a2a")]
+pub use self::a2a::*;
 pub use self::{
     background::*, config::*, cron::*, hooks::*, identity::*, integrations::*, knowledge::*,
     media::*, memory::*, plugins::*, providers::*, sessions::*, skills::*, status::*, system::*,

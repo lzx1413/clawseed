@@ -18,6 +18,8 @@ pub enum ToolSource {
     Remote { session: String },
     /// Tool provided by a local platform runtime plugin.
     Plugin { plugin_id: String },
+    /// Tool provided by the optional A2A client.
+    A2a,
 }
 
 /// Metadata about a registered tool entry.

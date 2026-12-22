@@ -134,6 +134,30 @@ clawseed a2a-serve --config ~/.clawseed/clawseed.toml \
   --token-env CLAWSEED_A2A_TOKEN
 ```
 
+### Agent 管理 API（Gateway）
+
+当 `clawseed gateway` 以 `a2a` feature 运行时，已认证客户端可以通过 Gateway
+REST API 在运行时管理远端 Agent：
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/a2a/agents` | 列出启用状态、Agent、鉴权档案名称和缓存的 Agent Card |
+| POST | `/api/a2a/agents` | 拉取/校验远端 Card 并添加 Agent（`agent_card_url`，可选 `id`、`name`、`trust_level`、`allowed_skills`、`auth_profile`、`max_task_secs`） |
+| PATCH | `/api/a2a/agents/{id}` | 更新名称、信任级别、允许的 skill、鉴权档案或最大任务时长 |
+| POST | `/api/a2a/agents/{id}/refresh` | 刷新缓存的 Agent Card；失败时保留旧 Card 并记录 `last_error` |
+| DELETE | `/api/a2a/agents/{id}` | 删除 Agent 及其缓存的 Agent Card |
+
+行为说明：
+
+- 添加 Agent 时如果私有/回环 Agent Card 主机被策略拦截，会在显式添加操作中
+  将该主机追加到 `[a2a].allow_private_hosts` 后重试一次；公网 HTTPS 与域名
+  白名单规则保持不变。
+- Agent 配置保存到主 TOML 配置；缓存的 Agent Card 快照原子写入
+  `<workspace>/gateway/a2a_cards.json`，服务重启后仍可读取。
+- 每次变更都会根据新的 `[a2a]` 配置重建固定 A2A 工具，标记为
+  `ToolSource::A2a`，替换共享工具包，递增 `tools_epoch`，并发布
+  `a2a_tools_updated` 事件，使在线 WebSocket Agent 在下一个回合边界自动刷新。
+
 ### 路由
 
 | 路由 | 方法 | 作用 |
@@ -262,8 +286,9 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 
 当前版本是最小 A2A 基础实现：
 
-- 服务端任务表保存在内存中，重启会丢失任务；Card 快照缓存在 `A2aClient`
-  内存中，可通过 `refresh: true` 刷新；
+- 服务端任务表保存在内存中，重启会丢失任务；Gateway 管理的 Agent Card 快照持久化到
+  `gateway/a2a_cards.json`；工具使用的客户端仍为内存缓存，在 Agent 配置变更或
+  `refresh: true` 时刷新；
 - 可在 `[a2a.server].skills` 配置多个 skill，但都路由到同一个本地 Agent 执行器，
   尚无按 skill 分派不同 handler 的能力；
 - 尚未支持 `input-required`/`auth-required` 交互流程、push notifications 以及
@@ -273,4 +298,4 @@ Windows Server 会执行真实 ClawSeed Agent，因此需要可用的 LLM provid
 - 仅实现 JSON-RPC 绑定（REST/gRPC 为后续工作）；
 - `a2a_call` 默认阻塞，除非设置 `return_immediately = true`；长任务的后台 UI
   和 SSE 驱动的聊天更新在后续里程碑实现；
-- Card 快照尚未跨进程持久化，计划随 M2 任务存储一起实现。
+- 客户端 TaskStore 持久化、长任务跟踪和 Android 任务卡片计划在 M2.2 实现。

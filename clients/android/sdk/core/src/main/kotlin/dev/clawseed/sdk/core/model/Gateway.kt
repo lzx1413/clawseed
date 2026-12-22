@@ -214,3 +214,88 @@ data class WebhookResponse(
     val model: String = "",
     @SerialName("session_id") val sessionId: String? = null,
 )
+
+/** A2A remote agent configuration endpoint response. */
+@Serializable
+data class A2aAgentList(
+    val enabled: Boolean = false,
+    val agents: List<A2aAgentEntry> = emptyList(),
+    @SerialName("allow_private_hosts") val allowPrivateHosts: List<String> = emptyList(),
+    @SerialName("allowed_domains") val allowedDomains: List<String> = emptyList(),
+    @SerialName("auth_profiles") val authProfiles: List<A2aAuthProfile> = emptyList(),
+)
+
+@Serializable
+data class A2aAuthProfile(
+    val name: String = "",
+    val kind: String = "",
+)
+
+@Serializable
+data class A2aAgentEntry(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("agent_card_url") val agentCardUrl: String = "",
+    @SerialName("trust_level") val trustLevel: String = "personal",
+    @SerialName("allowed_skills") val allowedSkills: List<String> = emptyList(),
+    @SerialName("auth_profile") val authProfile: String? = null,
+    @SerialName("max_task_secs") val maxTaskSecs: Long = 900,
+    val card: A2aAgentCard? = null,
+    @SerialName("card_fetched_at") val cardFetchedAt: String? = null,
+    @SerialName("last_error") val lastError: A2aAgentError? = null,
+)
+
+@Serializable
+data class A2aAgentCard(
+    val name: String = "",
+    val description: String = "",
+    val version: String = "",
+    val skills: List<A2aSkill> = emptyList(),
+    val capabilities: A2aCapabilities? = null,
+)
+
+@Serializable
+data class A2aCapabilities(
+    val streaming: Boolean = false,
+    @SerialName("pushNotifications") val pushNotifications: Boolean = false,
+)
+
+@Serializable
+data class A2aSkill(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class A2aAgentError(
+    val category: String = "",
+    val message: String = "",
+    val at: String? = null,
+)
+
+@Serializable
+data class A2aAgentResponse(
+    val status: String = "",
+    val agent: A2aAgentEntry? = null,
+)
+
+@Serializable
+data class A2aAgentCreateRequest(
+    @SerialName("agent_card_url") val agentCardUrl: String,
+    val id: String? = null,
+    val name: String? = null,
+    @SerialName("trust_level") val trustLevel: String? = null,
+    @SerialName("allowed_skills") val allowedSkills: List<String>? = null,
+    @SerialName("auth_profile") val authProfile: String? = null,
+    @SerialName("max_task_secs") val maxTaskSecs: Long? = null,
+)
+
+@Serializable
+data class A2aAgentUpdateRequest(
+    val name: String? = null,
+    @SerialName("trust_level") val trustLevel: String? = null,
+    @SerialName("allowed_skills") val allowedSkills: List<String>? = null,
+    @SerialName("auth_profile") val authProfile: String? = null,
+    @SerialName("max_task_secs") val maxTaskSecs: Long? = null,
+)

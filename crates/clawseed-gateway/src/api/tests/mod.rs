@@ -17,6 +17,8 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "a2a")]
+mod a2a;
 mod background;
 mod config;
 mod cron;
