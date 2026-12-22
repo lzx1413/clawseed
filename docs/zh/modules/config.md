@@ -146,7 +146,7 @@ Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_to
 pub struct McpConfig {
     pub enabled: bool,
     pub servers: Vec<McpServerConfig>,
-    pub deferred_loading: bool, // 预留；当前注册全部发现的工具
+    pub deferred_loading: bool, // 隐藏 MCP 工具，经 tool_search 激活后再暴露
 }
 
 pub struct McpServerConfig {
@@ -161,7 +161,7 @@ pub struct McpServerConfig {
     pub headers: BTreeMap<String, String>, // streamable-http 请求头（/api/config 脱敏）
     pub tool_call_timeout_ms: u64,       // 默认 60000
     pub fail_on_startup_error: bool,     // 默认 false：可选 server 失败时跳过
-    pub reconnect: McpReconnectConfig,   // 预留给自动重连
+    pub reconnect: McpReconnectConfig,   // 失败后按指数退避惰性重连
 }
 ```
 
@@ -183,7 +183,7 @@ url = "https://example.com/mcp"
 headers = { Authorization = "Bearer ..." }
 ```
 
-工具以 `mcp__<server>__<tool>` 暴露。`[agent.mcp_tool_filters]` 按 server 限制工具，同时匹配完整工具名与 server 内短工具名。
+工具以 `mcp__<server>__<tool>` 暴露。`[agent.mcp_tool_filters]` 按 server 限制工具，同时匹配完整工具名与 server 内短工具名；前导 `!` 的模式表示排除（例如 `["!delete_repo"]`）。
 
 ### GatewayConfig — 网关配置
 

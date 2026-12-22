@@ -89,10 +89,12 @@
 - `POST /api/mcp/servers` — 新增一个 server（`name`、`transport`、stdio 的 `command/args/env/cwd` 或 `streamable-http` 的 `url/headers`、超时、`fail_on_startup_error`），写入配置并连接；新增启用的 server 会启用 `[mcp]`
 - `PUT /api/mcp/servers/{name}` — 更新提供的字段（省略 `env`/`headers` 时保留已存值），写入并重连。错误码：`invalid-config`、`duplicate-name`、`not-found`、`write-failed`、`connect-failed`
 - `DELETE /api/mcp/servers/{name}` — 删除配置并断开其工具
-- `POST /api/mcp/servers/{name}/reconnect` — 重连已配置的 MCP server 并返回该 server 状态
+- `POST /api/mcp/servers/{name}/reconnect` — 只重连该 server 并返回其状态
 - `POST /api/mcp/reload` — 重连全部已配置 MCP server
+- `PATCH /api/mcp/servers/{name}/tools` — Body `{"tool":"mcp__<server>__<tool>","enabled":bool}`；通过 `agent.mcp_tool_filters`（`!tool` 排除）切换单个 MCP 工具，并让新会话及已有会话在下一回合边界生效
+- `PUT /api/mcp/servers/{name}/tool-filters` — Body `{"filters":["pattern","!excluded"]}`；替换该 server 的原始过滤模式
 
-MCP 工具定义属于静态工具前缀：重载只影响新连接，已建立会话保留原 MCP 工具代际。`/api/tools` 中 MCP 工具显示 `source_type: "mcp"`，`source` 为 server 名称。
+server 视图同时返回 `tools`（`name`、`description`、`enabled`）、`tool_filters`、`supports_resources` 与 `supports_prompts`。MCP 工具定义属于静态工具前缀：重载只影响新连接，已建立会话保留原 MCP 工具代际。`/api/tools` 中 MCP 工具显示 `source_type: "mcp"`，`source` 为 server 名称。
 
 #### 会话
 - `GET /api/sessions` — 列出所有会话

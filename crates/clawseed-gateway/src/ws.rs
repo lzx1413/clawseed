@@ -326,6 +326,7 @@ pub(crate) fn refresh_tools_if_stale(
         agent_config.agent.allowed_tools.clone(),
         agent_config.agent.denied_tools.clone(),
     );
+    agent.update_mcp_tool_filters(agent_config.agent.mcp_tool_filters.clone());
     *seen_epoch = current;
 }
 

@@ -222,10 +222,14 @@ let specs = registry.tool_specs();  // 带缓存的 ToolSpec 列表
 MCP 以出站客户端形式实现于 `crates/clawseed-agent/src/mcp/`，通过 `[mcp]`（`McpServerConfig`）配置。支持 `stdio`（按行分隔 JSON-RPC 2.0，管理子进程生命周期）与 `streamable-http`（JSON 或 SSE 响应，透传 `Mcp-Session-Id`）两种 transport。客户端执行 `initialize` / `notifications/initialized` 握手，分页调用 `tools/list`，并转发 `tools/call`。
 
 - 工具统一命名为 `mcp__<server>__<tool>`，以 `ToolSource::Mcp { server }` 注册，并经过现有 Hook、审批与 `SecurityPolicy`。
-- `[agent].mcp_tool_filters` 同时匹配完整工具名与 server 内短工具名；`allowed_tools` / `denied_tools` 仍然生效，拒绝优先。
+- `[agent].mcp_tool_filters` 同时匹配完整工具名与 server 内短工具名；前导 `!` 表示排除；`allowed_tools` / `denied_tools` 仍然生效，拒绝优先。
 - Gateway 管理服务器状态（`connected` / `failed` / `disabled`）、工具数量与脱敏错误（`GET /api/mcp/servers`）；`env` / `headers` 中的凭据不会由 API 响应返回，`/api/config` 会对其脱敏。
 - `fail_on_startup_error = true` 时连接失败会中止 Gateway 启动；否则记录失败状态并跳过该 server。
-- MCP 工具定义属于静态工具列表前缀。配置变更与重连只影响新连接，已建立会话保留旧工具代际。`deferred_loading` 与后台自动重连保留到后续阶段；设置 `deferred_loading` 时 Gateway 会记录警告并注册全部工具。
+- 能力门控的合成工具：server 声明 `resources` 时暴露 `list_resources`、`read_resource`、`list_resource_templates`；声明 `prompts` 时暴露 `list_prompts`、`get_prompt`（均命名为 `mcp__<server>__*`）。
+- `deferred_loading = true` 时 MCP 工具隐藏在每个 Agent 的 `tool_search` 之后；执行 `tool_search(query)` 会激活匹配工具，并在下一次模型调用时可用。
+- 调用失败且 `reconnect.enabled = true` 时，按指数退避（`initial_delay_ms`..`max_delay_ms`）惰性重连并重试一次；`POST /api/mcp/servers/{name}/reconnect` 只重连该 server。请求期间收到的 `notifications/tools/list_changed` 会刷新该 server 的路由。
+- MCP 工具定义属于静态工具列表前缀。配置变更与重连只影响新连接，已建立会话保留旧工具代际，除非模型主动激活 deferred 工具。
+- Android 上的 stdio server 运行在已安装的 Linux 运行时内（`spawn_linux_mcp_stdio`，独立长驻通道，不占用 shell 的 2 并发队列）。运行时不可用时报告 `runtime-not-ready` 错误。
 - ACP 会话在 `[acp].allow_client_mcp = true` 时复用同一份客户端实现（`crates/clawseed-acp/src/mcp.rs`）。
 
 ## 运行时初始化链路

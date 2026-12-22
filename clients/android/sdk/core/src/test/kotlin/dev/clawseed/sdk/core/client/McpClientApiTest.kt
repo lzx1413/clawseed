@@ -19,7 +19,13 @@ class McpClientApiTest {
           "env_configured":false,"headers_configured":true,
           "configured_env":[],"configured_headers":["Authorization"],
           "tool_call_timeout_ms":60000,"fail_on_startup_error":false,
-          "status":"connected","tool_count":2,"last_error":null
+          "status":"connected","tool_count":2,
+          "supports_resources":true,"supports_prompts":false,"last_error":null,
+          "tool_filters":["!write"], 
+          "tools":[
+            {"name":"mcp__docs__search","description":"Search docs","enabled":true},
+            {"name":"mcp__docs__write","description":"Write docs","enabled":false}
+          ]
         }
     """.trimIndent()
 
@@ -37,6 +43,11 @@ class McpClientApiTest {
             assertEquals(2, list.servers[0].toolCount)
             assertEquals(listOf("Authorization"), list.servers[0].configuredHeaders)
             assertFalse(list.servers[0].envConfigured)
+            assertTrue(list.servers[0].supportsResources)
+            assertFalse(list.servers[0].supportsPrompts)
+            assertEquals(listOf("!write"), list.servers[0].toolFilters)
+            assertEquals(2, list.servers[0].tools.size)
+            assertFalse(list.servers[0].tools[1].enabled)
             val listRequest = server.takeRequest()
             assertEquals("/api/mcp/servers", listRequest.path)
             assertEquals("Bearer token-1", listRequest.getHeader("Authorization"))
@@ -66,6 +77,23 @@ class McpClientApiTest {
             val updatePayload = Json.parseToJsonElement(updateRequest.body.readUtf8()).jsonObject
             assertEquals("false", updatePayload["enabled"]?.toString())
             assertFalse(updatePayload.containsKey("headers"), "omitted headers keep stored values")
+
+            server.enqueue(MockResponse().setBody("""{"status":"ok","server":$serverJson}"""))
+            client.toggleMcpTool("docs", "mcp__docs__write", false).getOrThrow()
+            val toggleRequest = server.takeRequest()
+            assertEquals("PATCH", toggleRequest.method)
+            assertEquals("/api/mcp/servers/docs/tools", toggleRequest.path)
+            val togglePayload = Json.parseToJsonElement(toggleRequest.body.readUtf8()).jsonObject
+            assertEquals("mcp__docs__write", togglePayload["tool"]?.toString()?.trim('"'))
+            assertEquals("false", togglePayload["enabled"]?.toString())
+
+            server.enqueue(MockResponse().setBody("""{"status":"ok","server":$serverJson}"""))
+            client.setMcpToolFilters("docs", listOf("search_*")).getOrThrow()
+            val filtersRequest = server.takeRequest()
+            assertEquals("PUT", filtersRequest.method)
+            assertEquals("/api/mcp/servers/docs/tool-filters", filtersRequest.path)
+            val filtersPayload = Json.parseToJsonElement(filtersRequest.body.readUtf8()).jsonObject
+            assertEquals("search_*", filtersPayload["filters"]?.toString()?.trim('[', ']', '"'))
 
             server.enqueue(MockResponse().setBody("""{"status":"ok","server":$serverJson}"""))
             client.reconnectMcpServer("docs").getOrThrow()

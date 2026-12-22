@@ -68,6 +68,13 @@ data class ToolInfo(
     val source: String? = null,
 )
 
+@Serializable
+data class McpToolInfo(
+    val name: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+)
+
 /** One configured MCP server as reported by the gateway. */
 @Serializable
 data class McpServerInfo(
@@ -86,7 +93,11 @@ data class McpServerInfo(
     @SerialName("fail_on_startup_error") val failOnStartupError: Boolean = false,
     val status: String? = null,
     @SerialName("tool_count") val toolCount: Int = 0,
+    @SerialName("supports_resources") val supportsResources: Boolean = false,
+    @SerialName("supports_prompts") val supportsPrompts: Boolean = false,
     @SerialName("last_error") val lastError: String? = null,
+    @SerialName("tool_filters") val toolFilters: List<String> = emptyList(),
+    val tools: List<McpToolInfo> = emptyList(),
 )
 
 @Serializable

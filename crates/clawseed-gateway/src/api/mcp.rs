@@ -72,6 +72,17 @@ impl McpServerInput {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct McpToolToggle {
+    pub tool: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct McpToolFiltersPatch {
+    pub filters: Vec<String>,
+}
+
 fn api_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
         status,
@@ -83,9 +94,46 @@ fn api_error(status: StatusCode, code: &str, message: impl Into<String>) -> Resp
         .into_response()
 }
 
-fn server_view(config: &McpServerConfig, status: Option<&McpServerStatus>) -> Value {
+fn server_tool_views(state: &AppState, server_name: &str) -> Vec<Value> {
+    let registry = &state.tool_registry;
+    let mut names = registry.all_tool_names();
+    names.sort();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let entry = registry.get_entry(&name)?;
+            if !matches!(
+                &entry.source,
+                clawseed_api::tool_registry::ToolSource::Mcp { server } if server == server_name
+            ) {
+                return None;
+            }
+            let spec = registry.get_tool_unfiltered(&name).map(|tool| tool.spec());
+            Some(json!({
+                "name": name,
+                "description": spec.as_ref().map(|spec| spec.description.clone()).unwrap_or_default(),
+                "parameters": spec.as_ref().map(|spec| spec.parameters.clone()).unwrap_or_else(|| json!({})),
+                "enabled": registry.is_tool_enabled(&name),
+            }))
+        })
+        .collect()
+}
+
+fn server_view(
+    state: &AppState,
+    config: &McpServerConfig,
+    status: Option<&McpServerStatus>,
+) -> Value {
     let configured_env: Vec<&String> = config.env.keys().collect();
     let configured_headers: Vec<&String> = config.headers.keys().collect();
+    let tool_filters = state
+        .config
+        .lock()
+        .agent
+        .mcp_tool_filters
+        .get(&config.name)
+        .cloned()
+        .unwrap_or_default();
     json!({
         "name": config.name,
         "enabled": config.enabled,
@@ -103,7 +151,11 @@ fn server_view(config: &McpServerConfig, status: Option<&McpServerStatus>) -> Va
         "reconnect": config.reconnect,
         "status": status.map(|status| status.state),
         "tool_count": status.map(|status| status.tool_count).unwrap_or(0),
+        "supports_resources": status.map(|status| status.supports_resources).unwrap_or(false),
+        "supports_prompts": status.map(|status| status.supports_prompts).unwrap_or(false),
         "last_error": status.and_then(|status| status.last_error.clone()),
+        "tool_filters": tool_filters,
+        "tools": server_tool_views(state, &config.name),
     })
 }
 
@@ -112,6 +164,7 @@ fn current_statuses(state: &AppState) -> Vec<McpServerStatus> {
     registry.server_statuses()
 }
 
+#[allow(clippy::result_large_err)]
 async fn persist_and_reload(
     state: &AppState,
     new_config: Config,
@@ -144,6 +197,35 @@ async fn persist_and_reload(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
+fn persist_tool_filters(
+    state: &AppState,
+    new_config: Config,
+    previous_config: Config,
+) -> Result<(), Response> {
+    if let Err(error) = new_config.save() {
+        let _ = previous_config.save();
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "write-failed",
+            format!("Failed to save config: {error}"),
+        ));
+    }
+    let filters = new_config.agent.mcp_tool_filters.clone();
+    *state.config.lock() = new_config;
+    if let Some(registry) = state
+        .tool_registry
+        .as_any()
+        .downcast_ref::<clawseed_agent::tool_registry::DefaultToolRegistry>()
+    {
+        registry.update_mcp_filters(filters);
+    }
+    state
+        .tools_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
 /// GET /api/mcp/servers — list configured MCP servers and connection state.
 pub async fn handle_api_mcp_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(error) = require_auth(&state, &headers) {
@@ -157,7 +239,7 @@ pub async fn handle_api_mcp_list(State(state): State<AppState>, headers: HeaderM
         .iter()
         .map(|server| {
             let status = statuses.iter().find(|status| status.name == server.name);
-            server_view(server, status)
+            server_view(&state, server, status)
         })
         .collect();
     Json(json!({
@@ -227,7 +309,7 @@ pub async fn handle_api_mcp_create(
         StatusCode::CREATED,
         Json(json!({
             "status": "ok",
-            "server": server_view(configured, status),
+            "server": server_view(&state, configured, status),
         })),
     )
         .into_response()
@@ -278,7 +360,7 @@ pub async fn handle_api_mcp_update(
     let status = statuses.iter().find(|status| status.name == updated.name);
     Json(json!({
         "status": "ok",
-        "server": server_view(&updated, status),
+        "server": server_view(&state, &updated, status),
     }))
     .into_response()
 }
@@ -307,13 +389,14 @@ pub async fn handle_api_mcp_delete(
     };
     let mut new_config = previous.clone();
     new_config.mcp.servers.remove(index);
+    new_config.agent.mcp_tool_filters.remove(&name);
     if let Err(response) = persist_and_reload(&state, new_config, previous).await {
         return response;
     }
     Json(json!({"status": "ok", "name": name})).into_response()
 }
 
-/// POST /api/mcp/servers/{name}/reconnect — reconnect configured MCP servers.
+/// POST /api/mcp/servers/{name}/reconnect — reconnect one MCP server.
 pub async fn handle_api_mcp_reconnect(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -337,8 +420,9 @@ pub async fn handle_api_mcp_reconnect(
             format!("MCP server '{name}' not found"),
         );
     };
-    let registry = match reload_mcp(&state).await {
-        Ok(registry) => registry,
+    let registry = state.mcp_registry.read().clone();
+    let status = match registry.reconnect_server(&name).await {
+        Ok(status) => status,
         Err(error) => {
             return api_error(
                 StatusCode::BAD_GATEWAY,
@@ -347,11 +431,9 @@ pub async fn handle_api_mcp_reconnect(
             );
         }
     };
-    let statuses = registry.server_statuses();
-    let status = statuses.iter().find(|status| status.name == name);
     Json(json!({
         "status": "ok",
-        "server": server_view(&server, status),
+        "server": server_view(&state, &server, Some(&status)),
     }))
     .into_response()
 }
@@ -379,12 +461,143 @@ pub async fn handle_api_mcp_reload(State(state): State<AppState>, headers: Heade
         .iter()
         .map(|server| {
             let status = statuses.iter().find(|status| status.name == server.name);
-            server_view(server, status)
+            server_view(&state, server, status)
         })
         .collect();
     Json(json!({
         "status": "ok",
         "servers": servers,
+    }))
+    .into_response()
+}
+
+/// PATCH /api/mcp/servers/{name}/tools — enable or disable one MCP tool.
+pub async fn handle_api_mcp_toggle_tool(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<McpToolToggle>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let previous = state.config.lock().clone();
+    let Some(server) = previous
+        .mcp
+        .servers
+        .iter()
+        .find(|server| server.name == name)
+        .cloned()
+    else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            format!("MCP server '{name}' not found"),
+        );
+    };
+    let prefix = format!("mcp__{name}__");
+    let Some(short) = body.tool.strip_prefix(&prefix).map(str::to_string) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid-tool",
+            format!(
+                "Tool '{}' does not belong to MCP server '{name}'",
+                body.tool
+            ),
+        );
+    };
+    if short.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid-tool",
+            "Tool name is empty",
+        );
+    }
+    let mut new_config = previous.clone();
+    let filters = new_config
+        .agent
+        .mcp_tool_filters
+        .entry(name.clone())
+        .or_default();
+    if body.enabled {
+        filters.retain(|pattern| pattern.strip_prefix('!') != Some(short.as_str()));
+        let has_positive = filters.iter().any(|pattern| !pattern.starts_with('!'));
+        if has_positive
+            && !filters
+                .iter()
+                .filter(|pattern| !pattern.starts_with('!'))
+                .any(|pattern| pattern == &short || pattern == "*")
+        {
+            filters.push(short);
+        }
+    } else {
+        let negated = format!("!{short}");
+        if !filters.iter().any(|pattern| pattern == &negated) {
+            filters.push(negated);
+        }
+    }
+    if filters.is_empty() {
+        new_config.agent.mcp_tool_filters.remove(&name);
+    }
+    if let Err(response) = persist_tool_filters(&state, new_config, previous) {
+        return response;
+    }
+    let statuses = current_statuses(&state);
+    let status = statuses.iter().find(|status| status.name == name);
+    Json(json!({
+        "status": "ok",
+        "server": server_view(&state, &server, status),
+    }))
+    .into_response()
+}
+
+/// PUT /api/mcp/servers/{name}/tool-filters — replace raw filter patterns.
+pub async fn handle_api_mcp_set_tool_filters(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<McpToolFiltersPatch>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let previous = state.config.lock().clone();
+    let Some(server) = previous
+        .mcp
+        .servers
+        .iter()
+        .find(|server| server.name == name)
+        .cloned()
+    else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            format!("MCP server '{name}' not found"),
+        );
+    };
+    let mut new_config = previous.clone();
+    let filters: Vec<String> = body
+        .filters
+        .into_iter()
+        .map(|pattern| pattern.trim().to_string())
+        .filter(|pattern| !pattern.is_empty())
+        .collect();
+    if filters.is_empty() {
+        new_config.agent.mcp_tool_filters.remove(&name);
+    } else {
+        new_config
+            .agent
+            .mcp_tool_filters
+            .insert(name.clone(), filters);
+    }
+    if let Err(response) = persist_tool_filters(&state, new_config, previous) {
+        return response;
+    }
+    let statuses = current_statuses(&state);
+    let status = statuses.iter().find(|status| status.name == name);
+    Json(json!({
+        "status": "ok",
+        "server": server_view(&state, &server, status),
     }))
     .into_response()
 }

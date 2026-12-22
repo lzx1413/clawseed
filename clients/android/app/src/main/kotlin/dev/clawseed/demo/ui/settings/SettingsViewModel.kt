@@ -1112,6 +1112,28 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun toggleMcpTool(serverName: String, toolName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isMcpBusy = true, error = null)
+            client().toggleMcpTool(serverName, toolName, enabled)
+                .onSuccess {
+                    val list = client().mcpServers().getOrElse {
+                        dev.clawseed.sdk.core.model.McpServerList()
+                    }
+                    val toolsResult = client().tools()
+                    _uiState.value = _uiState.value.copy(
+                        isMcpBusy = false,
+                        mcpServers = list.servers,
+                        mcpEnabled = list.enabled,
+                        tools = toolsResult.getOrElse { _uiState.value.tools },
+                    )
+                }
+                .onFailure { error ->
+                    _uiState.value = _uiState.value.copy(isMcpBusy = false, error = mcpError(error))
+                }
+        }
+    }
+
     private fun mcpError(error: Throwable): String {
         val app = getApplication<Application>()
         val message = error.message.orEmpty()

@@ -224,6 +224,9 @@ fun McpServersScreen(onBack: () -> Unit) {
                         onToggle = { enabled ->
                             viewModel.saveMcpServer(server.name, McpServerInput(enabled = enabled))
                         },
+                        onToggleTool = { toolName, enabled ->
+                            viewModel.toggleMcpTool(server.name, toolName, enabled)
+                        },
                         onEdit = { editor = McpEditorState.edit(server) },
                         onReconnect = { viewModel.reconnectMcpServer(server.name) },
                         onDelete = { deleteTarget = server },
@@ -273,10 +276,12 @@ private fun McpServerCard(
     server: McpServerInfo,
     busy: Boolean,
     onToggle: (Boolean) -> Unit,
+    onToggleTool: (String, Boolean) -> Unit,
     onEdit: () -> Unit,
     onReconnect: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showTools by remember(server.name) { mutableStateOf(false) }
     ClawSeedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSwitchRow(
@@ -287,11 +292,50 @@ private fun McpServerCard(
                 enabled = !busy,
             )
             val toolCount = stringResource(R.string.settings_mcp_tool_count, server.toolCount)
-            Text(
-                toolCount,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    toolCount,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (server.supportsResources) {
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.settings_mcp_resources),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (server.supportsPrompts) {
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.settings_mcp_prompts),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (server.tools.isNotEmpty()) {
+                ClawSeedTextButton(onClick = { showTools = !showTools }, enabled = !busy) {
+                    Text(
+                        if (showTools) stringResource(R.string.settings_mcp_hide_tools)
+                        else stringResource(R.string.settings_mcp_show_tools, server.toolCount)
+                    )
+                }
+                if (showTools) {
+                    server.tools.forEach { tool ->
+                        val prefix = "mcp__${server.name}__"
+                        val label = tool.name.removePrefix(prefix)
+                        SettingsSwitchRow(
+                            title = label,
+                            subtitle = tool.description.takeIf { it.isNotBlank() }?.take(120),
+                            checked = tool.enabled,
+                            onCheckedChange = { enabled -> onToggleTool(tool.name, enabled) },
+                            enabled = !busy,
+                        )
+                    }
+                }
+            }
             server.lastError?.takeIf { it.isNotBlank() }?.let { error ->
                 Text(
                     error,

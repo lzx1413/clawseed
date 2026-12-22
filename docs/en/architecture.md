@@ -222,10 +222,14 @@ Implications:
 MCP is implemented as an outbound client in `crates/clawseed-agent/src/mcp/` and configured under `[mcp]` (`McpServerConfig`). Supported transports are `stdio` (newline-delimited JSON-RPC 2.0 with child-process lifecycle management) and `streamable-http` (JSON or SSE responses, `Mcp-Session-Id` passthrough). The client performs the `initialize` / `notifications/initialized` handshake, paginates `tools/list`, and forwards `tools/call`.
 
 - Tools are named `mcp__<server>__<tool>`, registered with `ToolSource::Mcp { server }`, and pass through the normal hooks, approvals, and `SecurityPolicy`.
-- `[agent].mcp_tool_filters` matches both the full tool name and the server-local tool name; `allowed_tools` / `denied_tools` still apply and denied wins.
+- `[agent].mcp_tool_filters` matches both the full tool name and the server-local tool name; a leading `!` excludes a tool; `allowed_tools` / `denied_tools` still apply and denied wins.
 - Server status (`connected` / `failed` / `disabled`), tool counts, and sanitized errors are managed by the gateway (`GET /api/mcp/servers`); credentials in `env` / `headers` are never returned by API responses and are masked by `/api/config`.
 - `fail_on_startup_error = true` aborts gateway startup on connection failure; otherwise the failed server is recorded and skipped.
-- MCP tool definitions belong to the static tool list prefix. Configuration changes and reconnects only affect new connections; existing sessions keep their previous tool generation. `deferred_loading` and automatic background reconnect are reserved for a later phase; the gateway logs a warning and registers all tools when `deferred_loading` is set.
+- Capability-gated synthetic tools: servers advertising `resources` expose `list_resources`, `read_resource`, and `list_resource_templates`; servers advertising `prompts` expose `list_prompts` and `get_prompt` (all named `mcp__<server>__*`).
+- `deferred_loading = true` hides MCP tools behind a per-agent `tool_search` tool; executing `tool_search(query)` activates matching tools so they appear on the next model call.
+- Failed MCP calls reconnect lazily when `reconnect.enabled` is true, using exponential backoff (`initial_delay_ms` .. `max_delay_ms`), and retry once; `POST /api/mcp/servers/{name}/reconnect` reconnects only that server. `notifications/tools/list_changed` observed during a request refreshes that server's routes.
+- MCP tool definitions belong to the static tool list prefix. Configuration changes and reconnects only affect new connections; existing sessions keep their previous tool generation unless the model explicitly activates deferred tools.
+- On Android, stdio servers run inside the installed Linux runtime (`spawn_linux_mcp_stdio`, a dedicated long-running lane separate from the 2-slot shell queue). If the runtime is unavailable the server reports a `runtime-not-ready` error.
 - ACP sessions reuse the same client implementation (`crates/clawseed-acp/src/mcp.rs`) when `[acp].allow_client_mcp = true`.
 
 ## Runtime Init Chain

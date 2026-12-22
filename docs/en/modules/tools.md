@@ -18,7 +18,7 @@ Startup failures, timeouts, and exits are recorded as extension failures and can
 
 ## MCP Tools
 
-External MCP servers configured under `[mcp]` are connected by `clawseed-agent` over `stdio` or `streamable-http`. Discovered tools are registered as `mcp__<server>__<tool>` with `ToolSource::Mcp { server }` and execute through the same hooks, approvals, and security policy as built-in tools. Image content is admitted into session media instead of being embedded as base64; text output is capped at 256 KiB. See [MCP Status](../architecture.md#mcp-status).
+External MCP servers configured under `[mcp]` are connected by `clawseed-agent` over `stdio` or `streamable-http`. Discovered tools are registered as `mcp__<server>__<tool>` with `ToolSource::Mcp { server }` and execute through the same hooks, approvals, and security policy as built-in tools. Image content is admitted into session media instead of being embedded as base64; text output is capped at 256 KiB. Servers advertising `resources` or `prompts` also get capability-gated `list_resources` / `read_resource` / `list_resource_templates` and `list_prompts` / `get_prompt` tools. `deferred_loading` replaces direct MCP tool exposure with `tool_search`, which activates matching tools on demand. On Android, stdio servers launch inside the Linux runtime; the desktop/CLI uses the host process. See [MCP Status](../architecture.md#mcp-status).
 
 ## Tool List
 

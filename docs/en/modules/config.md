@@ -146,7 +146,7 @@ Persona tool admission follows a different rule from the global list: a non-empt
 pub struct McpConfig {
     pub enabled: bool,
     pub servers: Vec<McpServerConfig>,
-    pub deferred_loading: bool, // reserved; currently all discovered tools are registered
+    pub deferred_loading: bool, // hide MCP tools behind tool_search until activated
 }
 
 pub struct McpServerConfig {
@@ -161,7 +161,7 @@ pub struct McpServerConfig {
     pub headers: BTreeMap<String, String>, // streamable-http headers (masked by /api/config)
     pub tool_call_timeout_ms: u64,       // default 60000
     pub fail_on_startup_error: bool,     // default false: failed optional server is skipped
-    pub reconnect: McpReconnectConfig,   // reserved for automatic reconnect
+    pub reconnect: McpReconnectConfig,   // lazy reconnect with exponential backoff
 }
 ```
 
@@ -183,7 +183,7 @@ url = "https://example.com/mcp"
 headers = { Authorization = "Bearer ..." }
 ```
 
-Tools are exposed as `mcp__<server>__<tool>`. `[agent.mcp_tool_filters]` restricts per-server tools and matches both the full name and the server-local tool name.
+Tools are exposed as `mcp__<server>__<tool>`. `[agent.mcp_tool_filters]` restricts per-server tools and matches both the full name and the server-local tool name; a leading `!` pattern excludes matching tools (for example `["!delete_repo"]`).
 
 ### GatewayConfig — Gateway Configuration
 

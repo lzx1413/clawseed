@@ -17,7 +17,8 @@ pub struct DefaultToolRegistry {
     cached_specs: RwLock<Option<Vec<ToolSpec>>>,
     allowed_patterns: std::sync::RwLock<Vec<String>>,
     denied_patterns: std::sync::RwLock<Vec<String>>,
-    mcp_tool_filters: std::collections::HashMap<String, Vec<String>>,
+    mcp_tool_filters: std::sync::RwLock<std::collections::HashMap<String, Vec<String>>>,
+    deferred_mcp: parking_lot::RwLock<Option<Arc<crate::mcp::ActivatedToolSet>>>,
 }
 
 impl Default for DefaultToolRegistry {
@@ -33,7 +34,8 @@ impl DefaultToolRegistry {
             cached_specs: RwLock::new(None),
             allowed_patterns: std::sync::RwLock::new(Vec::new()),
             denied_patterns: std::sync::RwLock::new(Vec::new()),
-            mcp_tool_filters: std::collections::HashMap::new(),
+            mcp_tool_filters: std::sync::RwLock::new(std::collections::HashMap::new()),
+            deferred_mcp: parking_lot::RwLock::new(None),
         }
     }
 
@@ -48,7 +50,8 @@ impl DefaultToolRegistry {
             cached_specs: RwLock::new(None),
             allowed_patterns: std::sync::RwLock::new(allowed_tools),
             denied_patterns: std::sync::RwLock::new(denied_tools),
-            mcp_tool_filters,
+            mcp_tool_filters: std::sync::RwLock::new(mcp_tool_filters),
+            deferred_mcp: parking_lot::RwLock::new(None),
         }
     }
 
@@ -60,6 +63,18 @@ impl DefaultToolRegistry {
         *self.cached_specs.write() = None;
     }
 
+    /// Update per-MCP-server tool filters at runtime.
+    pub fn update_mcp_filters(&self, filters: std::collections::HashMap<String, Vec<String>>) {
+        *self.mcp_tool_filters.write().unwrap() = filters;
+        *self.cached_specs.write() = None;
+    }
+
+    /// Hide all MCP tools until `gate` activates them by name.
+    pub fn set_deferred_mcp_gate(&self, gate: Arc<crate::mcp::ActivatedToolSet>) {
+        *self.deferred_mcp.write() = Some(gate);
+        *self.cached_specs.write() = None;
+    }
+
     /// Check if a tool name is allowed based on config patterns.
     fn is_tool_allowed(&self, name: &str, source: &ToolSource) -> bool {
         let allowed = self.allowed_patterns.read().unwrap();
@@ -68,18 +83,34 @@ impl DefaultToolRegistry {
         if denied.iter().any(|p| glob_match(name, p)) {
             return false;
         }
-        // Per-MCP-server filters apply to both the fully-qualified tool name
-        // and the server-local tool name (`mcp__<server>__<tool>`).
-        if let ToolSource::Mcp { server } = source
-            && let Some(filters) = self.mcp_tool_filters.get(server)
-        {
-            let prefix = format!("mcp__{server}__");
-            let short_name = name.strip_prefix(&prefix).unwrap_or(name);
-            if !filters
-                .iter()
-                .any(|pattern| glob_match(name, pattern) || glob_match(short_name, pattern))
+        if let ToolSource::Mcp { server } = source {
+            if let Some(gate) = self.deferred_mcp.read().clone()
+                && !gate.is_activated(name)
             {
                 return false;
+            }
+            // Per-MCP-server filters apply to both the fully-qualified tool name
+            // and the server-local tool name (`mcp__<server>__<tool>`).
+            // Patterns may be negated with a leading `!` to exclude a tool
+            // while the rest remain allowed.
+            let filters = self.mcp_tool_filters.read().unwrap();
+            if let Some(filters) = filters.get(server) {
+                let prefix = format!("mcp__{server}__");
+                let short_name = name.strip_prefix(&prefix).unwrap_or(name);
+                let matches =
+                    |pattern: &str| glob_match(name, pattern) || glob_match(short_name, pattern);
+                let has_positive = filters.iter().any(|pattern| !pattern.starts_with('!'));
+                let allowed_by_positive = !has_positive
+                    || filters
+                        .iter()
+                        .filter(|pattern| !pattern.starts_with('!'))
+                        .any(|pattern| matches(pattern));
+                let denied_by_negative = filters
+                    .iter()
+                    .any(|pattern| pattern.strip_prefix('!').is_some_and(&matches));
+                if !allowed_by_positive || denied_by_negative {
+                    return false;
+                }
             }
         }
         // If allowed_patterns is empty, allow all
@@ -263,6 +294,11 @@ impl ToolRegistry for DefaultToolRegistry {
     }
 
     fn tool_specs(&self) -> Vec<ToolSpec> {
+        // Deferred MCP activation changes membership outside registry writes,
+        // so bypass the spec cache while a gate is installed.
+        if self.deferred_mcp.read().is_some() {
+            return self.rebuild_specs();
+        }
         // Fast path: return cached specs if available
         if let Some(specs) = self.cached_specs.read().as_ref() {
             return specs.clone();
@@ -418,6 +454,46 @@ mod tests {
         assert!(!registry.is_tool_enabled("mcp__docs__write_docs"));
         assert!(!registry.is_tool_enabled("mcp__docs__search_secret"));
         assert!(registry.get_tool("mcp__docs__write_docs").is_none());
+    }
+
+    #[test]
+    fn mcp_filters_support_negated_exclusions() {
+        let mut filters = std::collections::HashMap::new();
+        filters.insert("github".to_string(), vec!["!delete_repo".to_string()]);
+        let registry = DefaultToolRegistry::with_filters(vec![], vec![], filters);
+        registry.register(
+            Box::new(MockTool::new("mcp__github__search")),
+            ToolSource::Mcp {
+                server: "github".into(),
+            },
+        );
+        registry.register(
+            Box::new(MockTool::new("mcp__github__delete_repo")),
+            ToolSource::Mcp {
+                server: "github".into(),
+            },
+        );
+        assert!(registry.is_tool_enabled("mcp__github__search"));
+        assert!(!registry.is_tool_enabled("mcp__github__delete_repo"));
+    }
+
+    #[test]
+    fn deferred_mcp_gate_hides_tools_until_activated() {
+        let registry = DefaultToolRegistry::new();
+        registry.register(
+            Box::new(MockTool::new("mcp__docs__search")),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        );
+        assert!(registry.is_tool_enabled("mcp__docs__search"));
+        let gate = std::sync::Arc::new(crate::mcp::ActivatedToolSet::new());
+        registry.set_deferred_mcp_gate(gate.clone());
+        assert!(!registry.is_tool_enabled("mcp__docs__search"));
+        assert!(registry.tool_specs().is_empty());
+        gate.activate("mcp__docs__search");
+        assert!(registry.is_tool_enabled("mcp__docs__search"));
+        assert_eq!(registry.tool_specs().len(), 1);
     }
 
     #[test]

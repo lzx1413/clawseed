@@ -784,6 +784,112 @@ fn refresh_plugin_tools_swaps_plugin_entries_and_refreshes_filters() {
 }
 
 #[tokio::test]
+async fn deferred_mcp_loading_exposes_tool_search_then_activates_tool() {
+    use clawseed_api::tool_registry::ToolSource;
+
+    struct NamedMcpTool(&'static str);
+
+    #[async_trait]
+    impl Tool for NamedMcpTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "Search docs tool"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &dyn clawseed_api::tool_context::ToolContext,
+        ) -> Result<ToolResult> {
+            Ok(ToolResult {
+                media: Vec::new(),
+                success: true,
+                output: "ok".into(),
+                error: None,
+                presentation: None,
+            })
+        }
+    }
+
+    struct Ctx;
+    impl clawseed_api::tool_context::ToolContext for Ctx {
+        fn workspace_dir(&self) -> &std::path::Path {
+            std::path::Path::new(".")
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = clawseed_config::schema::Config {
+        workspace_dir: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    config.mcp.deferred_loading = true;
+    let tool: Arc<dyn Tool> = Arc::new(NamedMcpTool("mcp__docs__search_docs"));
+    let shared = crate::agent::SharedToolBundle {
+        tools: Arc::from(vec![tool]),
+        sources: std::collections::HashMap::from([(
+            "mcp__docs__search_docs".to_string(),
+            ToolSource::Mcp {
+                server: "docs".into(),
+            },
+        )]),
+    };
+    let agent = Agent::build_from_config(
+        &config,
+        Arc::new(MockProvider {
+            responses: Mutex::new(vec![]),
+        }),
+        make_memory(),
+        Arc::new(crate::observer::NoopObserver),
+        "test-model".into(),
+        0.0,
+        Some(shared),
+        None,
+    )
+    .await
+    .unwrap();
+    let names: Vec<String> = agent
+        .tool_registry
+        .tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(names, vec!["tool_search"]);
+    assert!(
+        agent
+            .tool_registry
+            .get_tool("mcp__docs__search_docs")
+            .is_none()
+    );
+
+    let search = agent.tool_registry.get_tool("tool_search").unwrap();
+    let result = search
+        .execute(serde_json::json!({"query": "docs search"}), &Ctx)
+        .await
+        .unwrap();
+    assert!(result.success);
+    assert!(result.output.contains("mcp__docs__search_docs"));
+    let mut names: Vec<String> = agent
+        .tool_registry
+        .tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["mcp__docs__search_docs", "tool_search"]);
+    assert!(
+        agent
+            .tool_registry
+            .get_tool("mcp__docs__search_docs")
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn skill_activation_updates_history_not_sentinel() {
     // Create a skill directory with manifest.toml + SKILL.md
     let dir = tempfile::tempdir().unwrap();

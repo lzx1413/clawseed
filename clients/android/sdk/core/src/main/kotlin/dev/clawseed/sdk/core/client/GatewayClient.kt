@@ -51,6 +51,7 @@ import dev.clawseed.sdk.core.model.PluginInfo
 import dev.clawseed.sdk.core.model.McpServerInfo
 import dev.clawseed.sdk.core.model.McpServerInput
 import dev.clawseed.sdk.core.model.McpServerList
+import dev.clawseed.sdk.core.model.McpToolInfo
 import dev.clawseed.sdk.core.model.ProfileImportStrategy
 import dev.clawseed.sdk.core.model.WebhookResponse
 import dev.clawseed.sdk.core.model.WorkspaceInfo
@@ -994,6 +995,41 @@ class GatewayClient(
                 .url("$baseUrl/api/mcp/servers/$encoded/reconnect")
                 .addAuth()
                 .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            parseMcpServer(body)
+        }
+    }
+
+    /** Enables or disables one discovered MCP tool via gateway tool filters. */
+    suspend fun toggleMcpTool(server: String, tool: String, enabled: Boolean): Result<McpServerInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("tool", kotlinx.serialization.json.JsonPrimitive(tool))
+                put("enabled", kotlinx.serialization.json.JsonPrimitive(enabled))
+            }.toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/tools")
+                .addAuth()
+                .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            parseMcpServer(body)
+        }
+    }
+
+    /** Replaces raw per-server MCP tool filter patterns. */
+    suspend fun setMcpToolFilters(server: String, filters: List<String>): Result<McpServerInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("filters", kotlinx.serialization.json.JsonArray(filters.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            }.toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/tool-filters")
+                .addAuth()
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             val body = execute(req).getOrThrow()
             parseMcpServer(body)

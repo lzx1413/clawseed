@@ -92,6 +92,7 @@ pub async fn handle_api_config_put(
     // Hot-update tool registry filters and skill exclusion list
     let allowed_tools = new_config.agent.allowed_tools.clone();
     let mut denied_tools = new_config.agent.denied_tools.clone();
+    let mcp_tool_filters = new_config.agent.mcp_tool_filters.clone();
     let skills_excluded = new_config.skills.excluded.clone();
     let skills_enabled = new_config.skills.enabled;
 
@@ -124,6 +125,7 @@ pub async fn handle_api_config_put(
         .downcast_ref::<clawseed_agent::tool_registry::DefaultToolRegistry>()
     {
         reg.update_filters(allowed_tools, denied_tools);
+        reg.update_mcp_filters(mcp_tool_filters);
     }
     *state.skills_excluded.lock().unwrap() = skills_excluded;
 

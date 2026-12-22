@@ -537,7 +537,7 @@
     <string name="settings_mcp_transport">Transport</string>
     <string name="settings_mcp_transport_http">Streamable HTTP</string>
     <string name="settings_mcp_transport_stdio">stdio</string>
-    <string name="settings_mcp_stdio_hint">stdio is not yet available on Android; use Streamable HTTP instead.</string>
+    <string name="settings_mcp_stdio_hint">stdio servers run inside the Linux runtime on Android; install the runtime first and use a command available there (for example node or python3).</string>
     <string name="settings_mcp_command">Command</string>
     <string name="settings_mcp_args">Arguments (one per line)</string>
     <string name="settings_mcp_cwd">Working directory (optional)</string>
@@ -554,6 +554,10 @@
     <string name="settings_mcp_delete_title">Delete MCP server?</string>
     <string name="settings_mcp_delete_message">Delete %1$s and disconnect its tools?</string>
     <string name="settings_mcp_reconnect">Reconnect</string>
+    <string name="settings_mcp_show_tools">Show tools (%1$d)</string>
+    <string name="settings_mcp_resources">Resources</string>
+    <string name="settings_mcp_prompts">Prompts</string>
+    <string name="settings_mcp_hide_tools">Hide tools</string>
     <string name="settings_mcp_tool_count">%1$d tools</string>
     <string name="settings_mcp_status_connected">Connected</string>
     <string name="settings_mcp_status_failed">Failed</string>

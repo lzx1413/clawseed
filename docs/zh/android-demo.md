@@ -38,8 +38,9 @@ Android 端体现了 ClawSeed 的动静结合模型：Rust Gateway、Agent、记
   （`ui/components/ReasoningEffortSlider.kt`）。
 - **MCP 服务器**：设置 → 工具与能力 → MCP 服务器通过 Gateway 的 `/api/mcp/*` 接口管理外部
   MCP 服务器（Streamable HTTP 或 stdio），支持添加/编辑/删除、启用、重连、连接状态、发现的
-  工具数量与脱敏错误信息；密钥只写不读。Android 当前支持 Streamable HTTP；stdio 会返回明确
-  错误并提示改用 HTTP，待 Linux 运行时提供长驻进程通道后再支持。
+  工具数量、单工具启停开关与脱敏错误信息；密钥只写不读。Android 上 Streamable HTTP 直接可用；
+  stdio 服务器通过独立长驻进程通道运行在已安装的 Linux 运行时内，运行时不可用时报告
+  `runtime-not-ready` 错误。
 - **embedding 模型应用内下载**（2.4.0）APK 不再内置 embedding 模型；首次使用时在应用内从
   ModelScope 下载 `gte-multilingual-base`（约 340MB），带 SHA-256 校验与断点续传
   （`sdk/embedded/EmbeddingModelDownloader.kt`）。

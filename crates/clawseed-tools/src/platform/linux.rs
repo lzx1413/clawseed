@@ -20,6 +20,7 @@ const TAWCROOT_BINARY_ENV: &str = "CLAWSEED_TAWCROOT_BINARY";
 const PROOT_BINARY_ENV: &str = "CLAWSEED_PROOT_BINARY";
 const MAX_CONCURRENT_LINUX_EXEC: usize = 2;
 const MAX_CONCURRENT_LINUX_PLUGINS: usize = 16;
+const MAX_CONCURRENT_LINUX_MCP: usize = 8;
 const PLUGIN_RUNTIME_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn linux_exec_limit() -> Arc<Semaphore> {
@@ -34,6 +35,22 @@ fn linux_plugin_limit() -> Arc<Semaphore> {
     LIMIT
         .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_LINUX_PLUGINS)))
         .clone()
+}
+
+fn linux_mcp_limit() -> Arc<Semaphore> {
+    static LIMIT: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    LIMIT
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_LINUX_MCP)))
+        .clone()
+}
+
+/// Resources kept alive while a long-running MCP stdio server runs inside PRoot.
+#[cfg(unix)]
+pub struct LinuxMcpGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    _lease: Option<usage::Lease>,
+    _session_lock: std::fs::File,
+    _task_tmp: tempfile::TempDir,
 }
 
 /// Resources that must stay alive while a persistent plugin runs in PRoot.
@@ -435,6 +452,179 @@ pub(crate) async fn spawn_linux_plugin(
             _task_tmp: task_tmp,
             out_dir,
             workspace_mount: (mounts_workspace(permissions.workspace)).then_some(workspace_mount),
+        },
+    ))
+}
+
+/// Spawn a long-lived stdio MCP server inside the installed Linux runtime.
+///
+/// Uses a dedicated long-running process lane (independent of the 2-slot shell
+/// queue). The workspace is mounted at `/workspace`; when `config.cwd` points
+/// to a host directory it is mounted at `/mcp-cwd` and becomes the process cwd.
+#[cfg(unix)]
+pub async fn spawn_linux_mcp_stdio(
+    config: &clawseed_config::schema::McpServerConfig,
+    workspace: Option<&Path>,
+) -> anyhow::Result<(tokio::process::Child, LinuxMcpGuard)> {
+    let command = config
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("MCP server '{}' has no command", config.name))?;
+    let permit = timeout(
+        Duration::from_secs(2),
+        linux_mcp_limit().acquire_owned(),
+    )
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "timed out waiting for Linux runtime capacity for MCP server '{}'; stop another Linux MCP server and retry",
+            config.name
+        )
+    })??;
+    let store = std::env::var_os(RUNTIME_DIR_ENV).map(PathBuf::from);
+    let lease = store
+        .as_ref()
+        .filter(|path| path.is_dir())
+        .map(|path| usage::Lease::acquire(path))
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("runtime is being removed or cannot be locked: {e}"))?;
+    let layout = RuntimeLayout::load(None).map_err(|error| {
+        anyhow::anyhow!(
+            "runtime-not-ready: Linux runtime unavailable for MCP server '{}': {error}",
+            config.name
+        )
+    })?;
+    let task_dir = layout.root.join("tasks");
+    std::fs::create_dir_all(&task_dir)?;
+    sweep_stale_task_dirs_once(store.clone());
+    let task_tmp = tempfile::Builder::new()
+        .prefix("clawseed-mcp-")
+        .tempdir_in(&task_dir)?;
+    let session_lock = lock_task_dir(task_tmp.path())?;
+    let proot_tmp = task_tmp.path().join("proot-tmp");
+    std::fs::create_dir(&proot_tmp)?;
+    let proot_l2s = layout.rootfs.join("root/.l2s");
+    std::fs::create_dir_all(&proot_l2s)?;
+
+    let host_cwd = config
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir());
+    let workspace_mount = workspace
+        .filter(|path| path.is_dir())
+        .map(Path::to_path_buf);
+    let guest_cwd = if host_cwd.is_some() {
+        "/mcp-cwd"
+    } else if workspace_mount.is_some() {
+        "/workspace"
+    } else {
+        "/root"
+    };
+
+    let build = |backend: RuntimeBackend| -> anyhow::Result<tokio::process::Command> {
+        let mut cmd = layout.command(backend)?;
+        if backend == RuntimeBackend::Proot {
+            cmd.args(["--kill-on-exit", "--link2symlink", "--sysvipc", "-0", "-r"])
+                .arg(&layout.rootfs);
+        } else {
+            cmd.args(["-r"]).arg(&layout.rootfs);
+        }
+        if let Some(workspace) = &workspace_mount {
+            cmd.args(["-b"])
+                .arg(format!("{}:/workspace", workspace.display()));
+        }
+        if let Some(cwd) = &host_cwd {
+            cmd.args(["-b"]).arg(format!("{}:/mcp-cwd", cwd.display()));
+        }
+        cmd.args(["-b"])
+            .arg(format!("{}:/tmp", task_tmp.path().display()));
+        if backend == RuntimeBackend::Tawcroot {
+            cmd.args(["-b", "/dev:/dev", "-b", "/proc:/proc"]);
+        } else {
+            cmd.args(["-b", "/dev", "-b", "/proc"]);
+        }
+        crate::platform::append_linux_guest_system_mounts(
+            &mut cmd,
+            backend == RuntimeBackend::Tawcroot,
+        );
+        if backend == RuntimeBackend::Proot {
+            cmd.args(["-w", guest_cwd, "/usr/bin/env"]);
+        } else {
+            cmd.args(["--", "/usr/bin/env"]);
+        }
+        let path = "/opt/python/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+        cmd.args([
+            "-i",
+            "HOME=/root",
+            "USER=root",
+            "LOGNAME=root",
+            "SHELL=/bin/sh",
+            "LANG=C.UTF-8",
+            "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+            "TMPDIR=/tmp",
+            "TERM=dumb",
+        ]);
+        cmd.arg(format!("PATH={path}"));
+        // Use a formatted String for the PATH entry; avoid a literal format arg above.
+        for (name, value) in &config.env {
+            cmd.arg(format!("{name}={value}"));
+        }
+        cmd.arg(command).args(&config.args);
+        let host_current_dir = workspace_mount
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/"));
+        cmd.current_dir(host_current_dir)
+            .env_clear()
+            .env("HOME", "/root")
+            .env("PATH", path)
+            .env("LANG", "C.UTF-8")
+            .env("TMPDIR", "/tmp")
+            .env("TERM", "dumb")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if backend == RuntimeBackend::Proot {
+            if let Some(loader) = &layout.loader {
+                cmd.env("PROOT_LOADER", loader);
+            }
+            if let Some(library_dir) = &layout.library_dir {
+                cmd.env("LD_LIBRARY_PATH", library_dir);
+            }
+        }
+        cmd.env("PROOT_TMP_DIR", &proot_tmp)
+            .env("PROOT_L2S_DIR", &proot_l2s);
+        Ok(cmd)
+    };
+
+    let backend = layout.backend();
+    let child = match build(backend)?.spawn() {
+        Ok(child) => child,
+        Err(error) if backend == RuntimeBackend::Tawcroot && layout.proot.is_some() => {
+            build(RuntimeBackend::Proot)?.spawn().with_context(|| {
+                format!(
+                    "tawcroot failed to start Linux MCP server {} ({error}); PRoot fallback failed",
+                    config.name
+                )
+            })?
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to start Linux MCP server {}", config.name));
+        }
+    };
+    Ok((
+        child,
+        LinuxMcpGuard {
+            _permit: permit,
+            _lease: lease,
+            _session_lock: session_lock,
+            _task_tmp: task_tmp,
         },
     ))
 }

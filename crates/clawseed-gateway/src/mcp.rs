@@ -19,14 +19,17 @@ pub fn empty_shared_mcp_registry() -> SharedMcpRegistry {
 
 /// Connect all configured MCP servers. Returns an empty registry when MCP is
 /// disabled or no servers are configured.
-pub async fn connect_from_config(config: &McpConfig) -> anyhow::Result<Arc<McpRegistry>> {
+pub async fn connect_from_config(
+    config: &McpConfig,
+    workspace: &std::path::Path,
+) -> anyhow::Result<Arc<McpRegistry>> {
     if config.servers.is_empty() {
         return Ok(Arc::new(McpRegistry::empty()));
     }
     if !config.enabled {
         return Ok(Arc::new(McpRegistry::disabled(&config.servers)));
     }
-    McpRegistry::connect_all(&config.servers)
+    McpRegistry::connect_all_with_workspace(&config.servers, Some(workspace))
         .await
         .map(Arc::new)
 }
@@ -98,7 +101,7 @@ pub fn sync_global_tool_registry(state: &AppState, new_tools: &[(Arc<dyn Tool>, 
 pub async fn reload_mcp(state: &AppState) -> anyhow::Result<Arc<McpRegistry>> {
     let _guard = state.maintenance_lock.lock().await;
     let config = state.config.lock().clone();
-    let registry = connect_from_config(&config.mcp).await?;
+    let registry = connect_from_config(&config.mcp, &config.workspace_dir).await?;
     let new_tools = registry.build_tools();
     sync_global_tool_registry(state, &new_tools);
     {

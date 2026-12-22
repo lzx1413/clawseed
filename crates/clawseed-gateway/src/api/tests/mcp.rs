@@ -320,6 +320,80 @@ async fn mcp_create_connects_http_server_and_exposes_source() {
             server: "remote".into()
         })
     );
+    assert_eq!(body["server"]["tools"][0]["name"], "mcp__remote__ping");
+    assert_eq!(body["server"]["tools"][0]["enabled"], true);
+
+    // Per-server reconnect refreshes the connection and returns its status.
+    let reconnect = crate::api::handle_api_mcp_reconnect(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("remote".into()),
+    )
+    .await;
+    assert_eq!(reconnect.status(), StatusCode::OK);
+    let reconnect_body = response_json(reconnect).await;
+    assert_eq!(reconnect_body["server"]["status"], "connected");
+
+    // Tool toggles are persisted as negated filters and applied to the registry.
+    let disable = crate::api::handle_api_mcp_toggle_tool(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("remote".into()),
+        axum::Json(crate::api::McpToolToggle {
+            tool: "mcp__remote__ping".into(),
+            enabled: false,
+        }),
+    )
+    .await;
+    assert_eq!(disable.status(), StatusCode::OK);
+    let disable_body = response_json(disable).await;
+    assert_eq!(disable_body["server"]["tools"][0]["enabled"], false);
+    assert_eq!(disable_body["server"]["tool_filters"][0], "!ping");
+    assert!(!state.tool_registry.is_tool_enabled("mcp__remote__ping"));
+    assert_eq!(
+        state
+            .config
+            .lock()
+            .agent
+            .mcp_tool_filters
+            .get("remote")
+            .cloned()
+            .unwrap_or_default(),
+        vec!["!ping".to_string()]
+    );
+
+    let enable = crate::api::handle_api_mcp_toggle_tool(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("remote".into()),
+        axum::Json(crate::api::McpToolToggle {
+            tool: "mcp__remote__ping".into(),
+            enabled: true,
+        }),
+    )
+    .await;
+    assert_eq!(enable.status(), StatusCode::OK);
+    let enable_body = response_json(enable).await;
+    assert_eq!(enable_body["server"]["tools"][0]["enabled"], true);
+    assert!(
+        enable_body["server"]["tool_filters"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(state.tool_registry.is_tool_enabled("mcp__remote__ping"));
+
+    let wrong_server = crate::api::handle_api_mcp_toggle_tool(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("remote".into()),
+        axum::Json(crate::api::McpToolToggle {
+            tool: "mcp__other__ping".into(),
+            enabled: false,
+        }),
+    )
+    .await;
+    assert_eq!(wrong_server.status(), StatusCode::BAD_REQUEST);
 
     server.abort();
 }

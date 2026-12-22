@@ -426,9 +426,10 @@ pub async fn run_gateway(
     // ── Connect configured MCP servers ───────────────────────────────
     // Optional servers that fail are recorded as failed; a required server
     // failure (`fail_on_startup_error = true`) aborts gateway startup.
-    let mcp_registry: Arc<tools::McpRegistry> = mcp::connect_from_config(&config.mcp)
-        .await
-        .context("failed to initialize MCP servers")?;
+    let mcp_registry: Arc<tools::McpRegistry> =
+        mcp::connect_from_config(&config.mcp, &config.workspace_dir)
+            .await
+            .context("failed to initialize MCP servers")?;
     for status in mcp_registry.server_statuses() {
         match status.state {
             clawseed_agent::mcp::McpServerState::Connected => {
@@ -453,11 +454,6 @@ pub async fn run_gateway(
         Arc<dyn clawseed_api::tool::Tool>,
         clawseed_api::tool_registry::ToolSource,
     )> = mcp_registry.build_tools();
-    if config.mcp.deferred_loading && !mcp_tools.is_empty() {
-        tracing::warn!(
-            "mcp.deferred_loading is reserved and not implemented yet; registering all MCP tools"
-        );
-    }
     tracing::info!(
         "Gateway MCP: {} tool(s) from {} server(s)",
         mcp_tools.len(),
@@ -912,6 +908,14 @@ pub async fn run_gateway(
         .route(
             "/api/mcp/servers/{name}/reconnect",
             post(api::handle_api_mcp_reconnect),
+        )
+        .route(
+            "/api/mcp/servers/{name}/tools",
+            patch(api::handle_api_mcp_toggle_tool),
+        )
+        .route(
+            "/api/mcp/servers/{name}/tool-filters",
+            put(api::handle_api_mcp_set_tool_filters),
         )
         .route("/api/mcp/reload", post(api::handle_api_mcp_reload))
         .route("/api/plugins/config", patch(api::handle_api_plugins_config))

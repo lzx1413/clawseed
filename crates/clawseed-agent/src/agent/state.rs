@@ -839,6 +839,17 @@ impl Agent {
         reg.update_filters(allowed_tools, denied_tools);
     }
 
+    /// Update per-MCP-server tool filters and invalidate cached specs.
+    pub fn update_mcp_tool_filters(&self, filters: std::collections::HashMap<String, Vec<String>>) {
+        if let Some(reg) = self
+            .tool_registry
+            .as_any()
+            .downcast_ref::<crate::tool_registry::DefaultToolRegistry>()
+        {
+            reg.update_mcp_filters(filters);
+        }
+    }
+
     /// Return the final enriched content of the last user message in history.
     /// This is what the LLM actually saw (timestamp prefix + memory context + original text).
     /// Used by the gateway to persist enriched content so session resume preserves

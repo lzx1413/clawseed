@@ -1200,6 +1200,36 @@ impl Agent {
             }
         }
 
+        // Deferred MCP loading: hide MCP tools behind a per-agent tool_search
+        // gate so large tool catalogs do not consume the prompt prefix until
+        // the model asks for them.
+        if config.mcp.deferred_loading
+            && let Some(default_reg) = registry
+                .as_any()
+                .downcast_ref::<crate::tool_registry::DefaultToolRegistry>()
+        {
+            let mut specs = Vec::new();
+            for name in default_reg.all_tool_names() {
+                if let Some(entry) = default_reg.get_entry(&name)
+                    && matches!(entry.source, ToolSource::Mcp { .. })
+                    && let Some(tool) = default_reg.get_tool_unfiltered(&name)
+                {
+                    specs.push(tool.spec());
+                }
+            }
+            if !specs.is_empty() {
+                let activated = std::sync::Arc::new(crate::mcp::ActivatedToolSet::new());
+                default_reg.set_deferred_mcp_gate(activated.clone());
+                let deferred = crate::mcp::DeferredMcpToolSet::from_specs(specs);
+                if !registry.register(
+                    Box::new(crate::mcp::ToolSearchTool::new(deferred, activated)),
+                    ToolSource::BuiltIn,
+                ) {
+                    tracing::warn!("tool_search name conflicts with an existing tool");
+                }
+            }
+        }
+
         // Seed built-in skills before loading the index
         crate::skills::builtin::ensure_builtin_skills(&config.workspace_dir);
 
