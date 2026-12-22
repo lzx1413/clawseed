@@ -198,6 +198,57 @@ SHA-256 of the bundle used in this test:
 2806f30a2aeef86be418e66adaf2457208b2c6516cfb4997dd625836cab96e61
 ```
 
+## Windows ACP Build and Packaging
+
+The Windows desktop release is the ACP v1 agent backend for dsh-Go. On Windows
+(PowerShell), use `tools/build-windows.ps1`:
+
+```powershell
+# Run Windows/ACP tests and build the release binary
+./tools/build-windows.ps1
+
+# Build, package the portable ZIP, and build the NSIS Setup EXE
+./tools/build-windows.ps1 -Package -Version 0.7.6
+```
+
+The release build uses:
+
+```text
+cargo build --release --locked --no-default-features --features acp,rag-pdf
+```
+
+`-Package` copies `clawseed.exe`, `packaging/windows/README-Windows.txt`, and
+`packaging/windows/clawseed.toml.example` into a clean package directory,
+generates `SHA256SUMS.txt`, creates
+`dist/clawseed-windows-x64-acp-<version>.zip`, and—when NSIS 3.x
+(`makensis`) is available—builds `dist/ClawSeed-Setup-<version>-x64.exe`.
+The installer embeds the ClawSeed logo icon and version resource; its
+`VERSION`/`VERSION4` defines come from the resolved release version (defaulting
+to the Cargo package/binary version).
+
+On Linux, cross-compile with `x86_64-pc-windows-gnu` and a MinGW-w64 toolchain
+providing the linker, archive tool, and resource compiler (the repository's
+`.cargo/config.toml` does not configure a Windows linker):
+
+```bash
+cargo build --release --locked --target x86_64-pc-windows-gnu \
+  --no-default-features --features acp,rag-pdf
+
+VERSION=0.7.6 ./tools/package-windows.sh
+```
+
+`tools/package-windows.sh` writes the portable ZIP to
+`target/windows-dist/` (override with `OUT_DIR`) and invokes
+`tools/build-windows-installer.sh` when `makensis` is found. Set
+`BUILD_INSTALLER=0` to skip the installer.
+
+The `Windows ACP Release` workflow (`.github/workflows/windows-release.yml`)
+runs on `windows-v*` tags independently of Android releases: it runs the tests,
+builds and packages the artifacts, writes `SHA256SUMS-windows.txt`, uploads a
+workflow artifact, and attaches the ZIP, Setup EXE, and checksum file to the
+GitHub Release. See [ACP Agent for dsh-Go Desktop](acp-agent.md) for the user
+installation flow.
+
 ## Other Cross-Compilation Targets
 
 The project configures multiple cross-compilation targets in `.cargo/config.toml`. Note: the musl/Windows targets only set rustflags and do not configure a linker (the environment must provide one, e.g. musl-gcc); only `aarch64-unknown-linux-gnu` has an explicit linker; the Android target's linker is injected by the build script via the `CARGO_TARGET_*_LINKER` environment variable:

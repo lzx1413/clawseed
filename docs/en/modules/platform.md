@@ -46,13 +46,14 @@ Platform keys in `[filesystem]` are kept in `FilesystemConfig.platform: toml::Ta
 `clawseed_tools::command` defines the platform-neutral protocol: `CommandRequest`, `CommandOutput`, `CommandTermination`, the `CommandExecutor` trait, `CommandRuntime` (executor registry), and the opaque string-like `CommandBackend` identifier.
 
 - `CommandRuntime::standard()` delegates adapter selection to `clawseed_tools::platform::command_runtime()`.
-- `HostShellExecutor` (`shell.rs`) is the native workspace shell adapter. On Unix its implementation lives in `platform/unix.rs` (POSIX `sh -c`, process groups, signals, bounded output). It accepts the legacy `android` alias for `host`; aliases are resolved by the adapter but never advertised in schemas.
+- `HostShellExecutor` (`shell.rs`) is the native workspace shell adapter. On Unix its implementation lives in `platform/unix.rs` (POSIX `sh -c`, process groups, signals, bounded output). On Windows it lives in `platform/windows.rs`, automatically selecting Git Bash, `pwsh`, Windows PowerShell, or `cmd.exe` (override with `[shell].backend` or `CLAWSEED_WINDOWS_SHELL`), closing stdin, bounding captured output, streaming cumulative progress for long commands, and using a Windows Job Object (`KILL_ON_JOB_CLOSE`, with `taskkill /T /F` fallback) plus timeout/cancellation handling to terminate the whole child tree. It accepts the legacy `android` alias for `host`; aliases are resolved by the adapter but never advertised in schemas.
 - `LinuxCommandExecutor` (`platform/linux.rs`) is the Linux user-space runtime adapter (tawcroot/PRoot). It is registered only when compiled for Unix, and its description is published through the runtime schema.
 - `linux_exec.rs` is now a thin tool adapter over the runtime engine: it only defines `LinuxExecTool` / `RuntimeStatusTool` schemas and dispatch, while tawcroot/PRoot layout, execution, locks, guest mounts and cleanup live in `platform/linux.rs`.
 - The core tool registry does not import Linux tool implementations. It queries `platform::supplemental_tools()` and `platform::host_command_available()`, which gate `linux_exec`, `runtime_status`, `shell` and `background_run` on the active `CommandRuntime` and host command capability.
 - `command_schema()` builds the `backend` enum and description from the executors registered in the runtime, so adding a backend does not change the protocol.
 - `BackgroundJobManager` and the tools use the same runtime registry; background snapshots store the canonical backend id.
 - Tool registration in `clawseed_tools::registry` no longer uses `feature = "android"` to remove cron/backup/git tools. Platform behavior is selected through adapters, not core registry branches.
+- The ACP v1 stdio backend (`clawseed-acp`, Cargo feature `acp`) is selected by the binary rather than the gateway. On Windows it is packaged as the desktop agent for dsh-Go; see [ACP Agent for dsh-Go Desktop](../acp-agent.md).
 
 ### Local embedding model provisioning
 

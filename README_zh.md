@@ -25,8 +25,11 @@
 
 ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway、Agent 循环、记忆和工具都在设备本地执行；数据只会因你选择的 LLM 提供商、模型下载，以及你主动开启的备份或更新而离开手机。安装 APK、配置提供商即可开始对话，无需自建服务器。
 
+同一套 Rust 运行时也提供面向 **[dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) 桌面版**的 Windows x64 **ACP v1 stdio Agent 后端**。dsh-Go 可直接启动 `clawseed acp` 并使用 dsh-Go 中配置的模型通道，详见 [ACP Agent 指南](docs/zh/acp-agent.md)。
+
 ## 功能
 
+- **dsh-Go 桌面版 ACP Agent** — Windows x64 `clawseed acp` stdio 后端，支持会话恢复、权限、图片、流式工具进度、模型/推理强度配置，并自动使用 dsh-Go 模型通道环境变量
 - **流式聊天与富媒体** — 内容寻址的图片、音频、视频和文档（PDF、DOCX、Markdown、文本、CSV）统一管线，支持流式上传、断点续读，以及 LaTeX、Markdown、表格和代码高亮
 - **分身系统** — 为不同任务设置独立人格、模型、思考模式、记忆、工具、技能、插件准入，并自动拥有独立工作区的专属助手
 - **技能系统** — 按需加载的可复用多步工作流，可声明权限，上下文压缩后仍然生效
@@ -47,6 +50,10 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 安装与使用细节：[Android 使用指南](docs/zh/android-demo.md) · [媒体与附件](docs/zh/android-file-attachments.md) · [全部版本](https://github.com/lzx1413/clawseed/releases)
 
+### dsh-Go 桌面版 Windows Agent
+
+从 [Windows 版本发布](https://github.com/lzx1413/clawseed/releases?q=windows-v) 下载 `ClawSeed-Setup-<version>-x64.exe` 安装包或便携版 ZIP；在 dsh-Go 中新增 Custom ACP Agent，Command 填 `clawseed`、Args 填 `acp`，然后绑定 dsh-Go 中配置的模型通道。安装程序按用户安装并将 `clawseed` 加入 `PATH`，且不会覆盖已有配置。模型通道优先级、配置项与故障排查见 [ACP Agent 指南](docs/zh/acp-agent.md)。
+
 ## 动态
 
 - **ClawSeed Android 2.4.8** — 加固 Agent turn loop，修复流式错误、取消竞态、截断工具调用和迭代上限副作用；保持 system prompt 字节稳定以提升 Provider Prompt Cache 命中率，将用户画像、稳定记忆引用、技能索引与激活技能指令改为追加式增量上下文并在 resume 时去重；降低上下文增长并避免内部上下文块出现在 Android 聊天气泡中，Rust runtime 升级至 0.7.8。[发布说明](CHANGELOG.md)
@@ -55,10 +62,10 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 底层 Rust 运行时
 
-应用构建在 ClawSeed 开源的 Rust Agent 运行时之上：静态、可审计的核心（Agent 循环、Provider、记忆、分身、Hook、审批、工具注册表），加上可动态发现、加载和限权的扩展层（Linux 插件、CETP 应用工具、WebSocket 远程工具），扩展无需重新编译核心。同一套 crate 也可以构建 CLI、机器人或服务端 Agent——由移动客户端通过 WebSocket 注册设备工具。
+应用构建在 ClawSeed 开源的 Rust Agent 运行时之上：静态、可审计的核心（Agent 循环、Provider、记忆、分身、Hook、审批、工具注册表），加上可动态发现、加载和限权的扩展层（Linux 插件、CETP 应用工具、WebSocket 远程工具），扩展无需重新编译核心。同一套 crate 也可以构建 CLI、机器人、由移动客户端通过 WebSocket 注册设备工具的服务端 Agent，以及面向 dsh-Go 桌面版的 Windows ACP Agent 后端。
 
 - [架构总览](docs/zh/architecture.md) · [构建与测试](docs/zh/build-and-test.md) · [模块参考](docs/zh/modules/index.md)
-- [远程工具调用](docs/zh/remote-tool-call.md) · [Android 客户端](clients/android/README_zh.md) · [教程](docs/zh/tutorials/index.md)
+- [面向 dsh-Go 桌面版的 ACP Agent](docs/zh/acp-agent.md) · [远程工具调用](docs/zh/remote-tool-call.md) · [Android 客户端](clients/android/README_zh.md) · [教程](docs/zh/tutorials/index.md)
 - [多 Workspace 与路径策略](docs/zh/modules/workspaces.md) — 会话工作目录、workspace 注册表、删除语义与外部存储根
 
 ClawSeed 的 trait 驱动架构源自 [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)，但定位为运行时而非应用，并在其上提供了完整的 Android 应用。

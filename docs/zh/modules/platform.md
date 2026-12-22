@@ -46,13 +46,14 @@ pub trait FilesystemAccessAdapter: Send + Sync {
 `clawseed_tools::command` 定义平台无关协议：`CommandRequest`、`CommandOutput`、`CommandTermination`、`CommandExecutor` trait、`CommandRuntime`（执行器注册表），以及不透明字符串形式的 `CommandBackend` 标识。
 
 - `CommandRuntime::standard()` 通过 `clawseed_tools::platform::command_runtime()` 选择适配器。
-- `HostShellExecutor`（`shell.rs`）是宿主工作区 shell 适配器；Unix 实现位于 `platform/unix.rs`（POSIX `sh -c`、进程组、信号、有界输出）。它接受历史 `android` 别名并解析为 `host`，别名只在适配器内部解析，不会出现在 schema 中。
+- `HostShellExecutor`（`shell.rs`）是宿主工作区 shell 适配器；Unix 实现位于 `platform/unix.rs`（POSIX `sh -c`、进程组、信号、有界输出）。Windows 实现位于 `platform/windows.rs`，自动选择 Git Bash、`pwsh`、Windows PowerShell 或 `cmd.exe`（可通过 `[shell].backend` 或 `CLAWSEED_WINDOWS_SHELL` 覆盖），关闭 stdin、限制捕获输出大小、为长耗时命令流式上报累计进度，并通过 Windows Job Object（`KILL_ON_JOB_CLOSE`，失败时回退 `taskkill /T /F`）配合超时/取消处理终止整个子进程树。它接受历史 `android` 别名并解析为 `host`，别名只在适配器内部解析，不会出现在 schema 中。
 - `LinuxCommandExecutor`（`platform/linux.rs`）是 Linux 用户态 runtime 适配器（tawcroot/PRoot），仅在 Unix 构建注册，其描述通过 runtime schema 发布。
 - `linux_exec.rs` 现在只是 runtime 引擎之上的薄工具适配器：仅定义 `LinuxExecTool` / `RuntimeStatusTool` 的 schema 与分发，tawcroot/PRoot 布局、执行、锁、guest 挂载与清理均位于 `platform/linux.rs`。
 - 核心工具注册表不再直接 import Linux 工具实现，而是通过 `platform::supplemental_tools()` 与 `platform::host_command_available()` 按当前 `CommandRuntime`/host 命令能力决定是否注册 `linux_exec`、`runtime_status`、`shell` 与 `background_run`。
 - `command_schema()` 从 runtime 已注册的 executor 动态生成 `backend` 枚举与描述，新增后端不需要改协议。
 - `BackgroundJobManager` 与工具共用同一 runtime 注册表，后台快照保存规范化后的后端 ID。
 - `clawseed_tools::registry` 不再用 `feature = "android"` 移除 cron/backup/git 工具，平台差异由适配器决定而不是核心注册分支。
+- ACP v1 stdio 后端（`clawseed-acp`，Cargo feature `acp`）由二进制入口选择，不经过 Gateway。在 Windows 上作为 dsh-Go 桌面版 Agent 打包发布，详见[面向 dsh-Go 桌面版的 ACP Agent](../acp-agent.md)。
 
 ### 本地 embedding 模型供应
 

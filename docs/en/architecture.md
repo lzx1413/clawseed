@@ -2,7 +2,7 @@
 
 ## Overview
 
-ClawSeed is an AI agent runtime written in Rust. It connects to LLM providers (Anthropic, Gemini, Bedrock, OpenAI-compatible endpoints, and more), acts through pluggable tools, and serves clients over HTTP/WebSocket.
+ClawSeed is an AI agent runtime written in Rust. It connects to LLM providers (Anthropic, Gemini, Bedrock, OpenAI-compatible endpoints, and more), acts through pluggable tools, and serves clients over HTTP/WebSocket or an ACP v1 stdio agent backend.
 
 Core design principle: **runtime, not application**. ClawSeed provides crates that applications assemble — it does not bundle channels, dashboards, or integrations. See [Runtime vs Application](#runtime-vs-application) below.
 
@@ -79,7 +79,8 @@ clawseed-api (zero deps, trait definitions only)
     ├← clawseed-tools       (tool implementations; also depends on config, memory)
     ├← clawseed-agent       (agent core + runtime assembly; depends on config/providers/memory/tools)
     ├← clawseed-gateway     (HTTP/WS server + remote tool bridge; depends on all six crates above)
-    └← clawseed             (binary entry point; depends on gateway/agent/config/api)
+    ├← clawseed-acp         (ACP v1 stdio agent backend for dsh-Go desktop; depends on api/agent/config/tools)
+    └← clawseed             (binary entry point; depends on gateway/agent/config/api; enables ACP via feature "acp")
 ```
 
 **Key rule**: `clawseed-api` is the only crate with broad dependencies, and it depends on no other crate. Core never imports extensions.
@@ -231,6 +232,44 @@ MCP is implemented as an outbound client in `crates/clawseed-agent/src/mcp/` and
 - MCP tool definitions belong to the static tool list prefix. Configuration changes and reconnects only affect new connections; existing sessions keep their previous tool generation unless the model explicitly activates deferred tools.
 - On Android, stdio servers run inside the installed Linux runtime (`spawn_linux_mcp_stdio`, a dedicated long-running lane separate from the 2-slot shell queue). If the runtime is unavailable the server reports a `runtime-not-ready` error.
 - ACP sessions reuse the same client implementation (`crates/clawseed-acp/src/mcp.rs`) when `[acp].allow_client_mcp = true`.
+
+## ACP Agent Backend (dsh-Go Desktop)
+
+Besides the HTTP/WebSocket gateway, ClawSeed can run as a stdio Agent Client
+Protocol v1 server (`clawseed acp`) for desktop clients such as dsh-Go. The
+`clawseed-acp` crate is enabled by the `acp` Cargo feature and is wired into
+the binary without starting the gateway. The desktop client spawns
+`clawseed acp` as a child process and exchanges JSON-RPC 2.0 messages over
+stdin/stdout.
+
+- `clawseed-acp` reuses `Agent::from_config_with_registry()` and the same
+  provider, memory, tool registry, hooks, and `SecurityPolicy` as other
+  runtimes; each ACP session maps to an isolated Agent/session state with
+  persisted structured history and media under the workspace `acp/` directory.
+- On startup dsh-Go injects its bound model channel as `OPENAI_*`,
+  `ANTHROPIC_*`, or `GEMINI_*` environment variables. ClawSeed applies
+  `CLAWSEED_* > dsh-Go env > clawseed.toml` precedence and normalizes dsh-Go
+  context suffixes such as `deepseek-flash[1m]` to the API model name while
+  keeping the implied context window.
+- The adapter implements session lifecycle (`new`, `resume`, `load`, `list`,
+  `delete`, `close`), streaming assistant/tool updates, live shell progress,
+  permission requests with session-scoped choices, model and `thought_level`
+  config options, image and resource prompts, complete `stopReason` mapping,
+  and structured redacted errors. Structured history resume preserves the
+  provider-visible prompt prefix bytes for prompt-cache hits.
+- Client filesystem and terminal bridges, and client-provided stdio MCP
+  servers, are opt-in through `[acp].allow_client_fs`,
+  `[acp].allow_client_terminal`, and `[acp].allow_client_mcp` (all default
+  false). When enabled, calls are routed through ACP server→client requests
+  and remain subject to the agent's security policy and hooks.
+- On Windows, `HostShellExecutor` uses `platform/windows.rs`: it prefers Git
+  Bash, then `pwsh`, Windows PowerShell, and `cmd.exe`; closes stdin; bounds
+  output capture; streams cumulative progress; and assigns each child to a
+  Job Object with `KILL_ON_JOB_CLOSE` so timeouts, cancellation, or ACP process
+  exit terminate the whole child tree (with a `taskkill /T /F` fallback).
+
+See [ACP Agent for dsh-Go Desktop](acp-agent.md) for installation and client
+configuration.
 
 ## Runtime Init Chain
 

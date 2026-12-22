@@ -2,7 +2,7 @@
 
 ## 概述
 
-ClawSeed 是一个用 Rust 编写的 AI Agent 运行时。它连接 LLM 提供商（Anthropic、Gemini、Bedrock、OpenAI 兼容端点等），通过可插拔的工具（Tool）执行操作，并通过 HTTP/WebSocket 为客户端提供服务。
+ClawSeed 是一个用 Rust 编写的 AI Agent 运行时。它连接 LLM 提供商（Anthropic、Gemini、Bedrock、OpenAI 兼容端点等），通过可插拔的工具（Tool）执行操作，并通过 HTTP/WebSocket 或面向桌面客户端的 ACP v1 stdio Agent 后端为客户端提供服务。
 
 核心设计理念：**是运行时，不是应用**。ClawSeed 提供 crate 供应用组装——它不捆绑渠道、面板或集成。详见下文[运行时 vs 应用](#vs)。
 
@@ -79,7 +79,8 @@ clawseed-api（零依赖，仅 trait 定义）
     ├← clawseed-tools       （工具实现；另依赖 config、memory）
     ├← clawseed-agent       （Agent 核心 + 运行时装配；依赖 config/providers/memory/tools）
     ├← clawseed-gateway     （HTTP/WS 服务器 + 远程工具桥接；依赖上述全部六个 crate）
-    └← clawseed             （二进制入口；依赖 gateway/agent/config/api）
+    ├← clawseed-acp         （面向 dsh-Go 桌面版的 ACP v1 stdio Agent 后端；依赖 api/agent/config/tools）
+    └← clawseed             （二进制入口；依赖 gateway/agent/config/api；通过 feature "acp" 启用 ACP）
 ```
 
 **关键规则**：`clawseed-api` 是唯一被广泛依赖的 crate，且它自身不依赖任何其他 crate。核心永远不导入扩展。
@@ -231,6 +232,36 @@ MCP 以出站客户端形式实现于 `crates/clawseed-agent/src/mcp/`，通过 
 - MCP 工具定义属于静态工具列表前缀。配置变更与重连只影响新连接，已建立会话保留旧工具代际，除非模型主动激活 deferred 工具。
 - Android 上的 stdio server 运行在已安装的 Linux 运行时内（`spawn_linux_mcp_stdio`，独立长驻通道，不占用 shell 的 2 并发队列）。运行时不可用时报告 `runtime-not-ready` 错误。
 - ACP 会话在 `[acp].allow_client_mcp = true` 时复用同一份客户端实现（`crates/clawseed-acp/src/mcp.rs`）。
+
+## ACP Agent 后端（dsh-Go 桌面版）
+
+除了 HTTP/WebSocket Gateway，ClawSeed 还可以作为 stdio Agent Client Protocol v1
+服务端（`clawseed acp`）运行，供 dsh-Go 等桌面客户端调用。`clawseed-acp` crate
+通过 Cargo feature `acp` 编入二进制，启动时不会启动 Gateway；桌面客户端将
+`clawseed acp` 作为子进程启动，并通过 stdin/stdout 交换 JSON-RPC 2.0 消息。
+
+- `clawseed-acp` 复用 `Agent::from_config_with_registry()` 以及同一套 Provider、
+  Memory、工具注册表、Hook 和 `SecurityPolicy`；每个 ACP 会话对应隔离的
+  Agent/会话状态，结构化历史与媒体持久化在工作区 `acp/` 目录下。
+- 启动时 dsh-Go 会将绑定的模型通道以 `OPENAI_*`、`ANTHROPIC_*` 或 `GEMINI_*`
+  环境变量注入进程。ClawSeed 按 `CLAWSEED_* > dsh-Go 环境变量 > clawseed.toml`
+  的优先级解析配置，并将 `deepseek-flash[1m]` 等 dsh-Go 上下文后缀规范化为 API
+  模型名，同时保留隐含的上下文窗口。
+- 适配器实现会话生命周期（`new`、`resume`、`load`、`list`、`delete`、
+  `close`）、助手/工具流式更新、Shell 实时进度、带会话级记忆的权限请求、模型与
+  `thought_level` 配置项、图片与 resource 提示、完整 `stopReason` 映射，以及
+  结构化脱敏错误。结构化历史恢复会保持 Provider 可见的 prompt 前缀字节稳定，
+  以维持 prompt cache 命中。
+- 客户端文件系统/终端桥接和客户端提供的 stdio MCP server 通过
+  `[acp].allow_client_fs`、`[acp].allow_client_terminal`、
+  `[acp].allow_client_mcp` 显式开启（默认均为 false）。启用后通过 ACP
+  server→client 请求路由，并继续受 Agent 安全策略与 Hook 约束。
+- 在 Windows 上，`HostShellExecutor` 使用 `platform/windows.rs`：依次选择 Git
+  Bash、`pwsh`、Windows PowerShell、`cmd.exe`，关闭 stdin、限制输出大小、流式
+  上报累计进度，并将子进程加入设置了 `KILL_ON_JOB_CLOSE` 的 Job Object，使超时、
+  取消或 ACP 进程退出时终止整个子进程树（失败时回退 `taskkill /T /F`）。
+
+安装和客户端配置详见[面向 dsh-Go 桌面版的 ACP Agent](acp-agent.md)。
 
 ## 运行时初始化链路
 

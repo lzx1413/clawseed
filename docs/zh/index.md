@@ -1,5 +1,5 @@
 ---
-description: 面向 Android 的开源 Rust AI Agent 运行时，支持端内运行、分身、用户画像、语音播报，并通过 CETP 调用其他 App 的工具。
+description: 面向 Android 与 dsh-Go 桌面版（Windows ACP v1 Agent 后端）的开源 Rust AI Agent 运行时，支持端内运行、分身、用户画像、语音播报，并通过 CETP 调用其他 App 的工具。
 ---
 
 # ClawSeed：Rust 移动端 AI Agent 运行时
@@ -16,11 +16,17 @@ Android 端内应用、分身系统、结构化用户画像、语音播报和跨
 进入 Release 页面后，选择适合设备的 Android `.apk` 文件。所有历史版本和更新说明可在
 [GitHub Releases 页面](https://github.com/lzx1413/clawseed/releases)查看。
 
+Windows 桌面用户可以从 `windows-v*` 版本下载按用户安装的
+`ClawSeed-Setup-<version>-x64.exe` 或便携版 ZIP，将 ClawSeed 作为
+[dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) 的 ACP v1 stdio Agent 后端运行。
+详见 [ACP Agent 指南](acp-agent.md)。
+
 ## 完整的移动端 Agent 能力
 
 ClawSeed 是一个**运行时，而非应用**。它提供基于 trait 的 crate，应用自行组装。
 
 - **Android 端内运行**：Rust Gateway、Agent 循环、记忆和工具系统直接运行在手机上
+- **dsh-Go 桌面版 ACP Agent**：Windows x64 `clawseed acp` stdio 后端，自动使用 dsh-Go 模型通道，支持会话恢复、权限、图片和流式工具进度
 - **分身系统**：为不同任务设置专属 Soul、模型与思考模式、独立记忆、工具权限和技能
 - **结构化用户画像**：在成功回复后学习长期偏好，同时保留人工编辑结果并过滤敏感数据
 - **语音播报**：通过 Android TTS 自动朗读完整回复，也可在会话中单独播放或停止
@@ -52,6 +58,7 @@ Tool Protocol（CETP）暴露自身能力；ClawSeed 发现这些工具后，将
 - [多 Workspace 与路径策略](modules/workspaces.md) — 锚点与会话 cwd 分离、运行时文件系统布局、注册表与 API、会话绑定与删除事务、外部存储根
 - [教程](tutorials/index.md) — 扩展 ClawSeed 的实践指南
 - [Android 示例](android-demo.md) — 在设备上运行完整的 Agent 栈
+- [面向 dsh-Go 桌面版的 ACP Agent](acp-agent.md) — 将 ClawSeed 作为 Windows x64 ACP v1 stdio Agent 后端运行
 - [Android PRoot Linux 执行环境方案](android-proot-runtime-plan.md) — 下载并管理受控的 Linux 用户态运行时
 - [CETP Linux 插件开发方案](plugin-development-plan.md) — 使用 CETP 为 Linux runtime 增加本地可执行插件
 - [媒体（media v2）](modules/media.md) — 内容寻址存储、不透明身份、媒体 API、展示协议 v2 与插件媒体契约
@@ -74,7 +81,8 @@ clawseed-api (traits only, no impls) — depended on by every crate
   ← clawseed-tools (25+ built-in tools; also depends on config + memory)
   ← clawseed-agent (orchestration + runtime assembly; depends on config/providers/memory/tools)
     ← clawseed-gateway (Axum HTTP/WS server, remote tool bridge; depends on all six crates)
-      ← clawseed (CLI binary; also depends on agent/config/api)
+    ← clawseed-acp (面向 dsh-Go 桌面版的 ACP v1 stdio Agent 后端；依赖 api/agent/config/tools)
+      ← clawseed (CLI binary; also depends on gateway/agent/config/api and optional acp)
 
 clients/android (Kotlin/Compose demo app)
 ```

@@ -198,6 +198,52 @@ ADB_BIN=/mnt/c/Users/Lenovo/AppData/Local/Android/Sdk/platform-tools/adb.exe \
 2806f30a2aeef86be418e66adaf2457208b2c6516cfb4997dd625836cab96e61
 ```
 
+## Windows ACP 构建与打包
+
+Windows 桌面版发布产物是面向 dsh-Go 的 ACP v1 Agent 后端。在 Windows
+（PowerShell）上使用 `tools/build-windows.ps1`：
+
+```powershell
+# 运行 Windows/ACP 测试并构建 release 二进制
+./tools/build-windows.ps1
+
+# 构建、打包便携 ZIP，并构建 NSIS Setup EXE
+./tools/build-windows.ps1 -Package -Version 0.7.6
+```
+
+Release 构建参数为：
+
+```text
+cargo build --release --locked --no-default-features --features acp,rag-pdf
+```
+
+`-Package` 会将 `clawseed.exe`、`packaging/windows/README-Windows.txt` 和
+`packaging/windows/clawseed.toml.example` 复制到干净的打包目录，生成
+`SHA256SUMS.txt`，创建 `dist/clawseed-windows-x64-acp-<version>.zip`；当检测到
+NSIS 3.x（`makensis`）时还会构建 `dist/ClawSeed-Setup-<version>-x64.exe`。
+安装程序已嵌入 ClawSeed Logo 图标与版本资源，其 `VERSION`/`VERSION4` 定义来自
+解析后的发布版本（默认取 Cargo 包/二进制的版本号）。
+
+在 Linux 上使用 `x86_64-pc-windows-gnu` 交叉编译，并需要提供链接器、归档工具
+和资源编译器的 MinGW-w64 工具链（仓库的 `.cargo/config.toml` 未配置 Windows
+链接器）：
+
+```bash
+cargo build --release --locked --target x86_64-pc-windows-gnu \
+  --no-default-features --features acp,rag-pdf
+
+VERSION=0.7.6 ./tools/package-windows.sh
+```
+
+`tools/package-windows.sh` 将便携 ZIP 输出到 `target/windows-dist/`（可通过
+`OUT_DIR` 覆盖），若找到 `makensis` 则调用
+`tools/build-windows-installer.sh`；设置 `BUILD_INSTALLER=0` 可跳过安装包构建。
+
+`Windows ACP Release` 工作流（`.github/workflows/windows-release.yml`）由
+`windows-v*` 标签触发，与 Android 发版相互独立：执行测试、构建并打包产物、生成
+`SHA256SUMS-windows.txt`、上传工作流 artifact，并将 ZIP、Setup EXE 和校验文件
+附加到 GitHub Release。用户安装流程参见[面向 dsh-Go 桌面版的 ACP Agent](acp-agent.md)。
+
 ## 其他交叉编译目标
 
 项目在 `.cargo/config.toml` 中配置了多个交叉编译目标。注意：musl/Windows 目标只设置 rustflags，未配置 linker（需环境自行提供，如 musl-gcc）；仅 `aarch64-unknown-linux-gnu` 显式配置了 linker；Android 目标的 linker 由构建脚本通过 `CARGO_TARGET_*_LINKER` 环境变量注入：
