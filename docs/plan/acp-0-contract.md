@@ -27,11 +27,11 @@
 
 - `protocolVersion` 当前稳定值为 `1`；初始化时客户端请求版本不被支持时，Agent **必须**返回自身支持的最新版本（不返回协议错误），由客户端决定是否断开。
 - 取消有两层：基线 **`session/cancel` 通知**（按 `sessionId` 取消当前 prompt turn）和协议级 **`$/cancel_request` 通知**（按 `requestId` 取消请求）；`session/prompt` 被取消时**必须**以 `stopReason: "cancelled"` 响应，而不是错误。
-- 权限请求的字段、四种 `PermissionOptionKind`、两种 `outcome` 均已锁定；ACP-1 只提供 `allow_once` / `reject_once`。
+- 权限请求的字段、四种 `PermissionOptionKind`、两种 `outcome` 均已锁定；当前实现提供 `allow_once` / `allow_always` / `reject_once` / `reject_always`（always 选项带会话级记忆）。
 - 错误码：`-32700/-32600/-32601/-32602/-32603/-32800/-32000/-32002`；请求在初始化前到达返回 `-32600`；未知会话返回 `-32002` 且 `data.sessionId`。
 - `session/new`/`session/resume`/`session/load` 的 `mcpServers` 是必填数组；当 `[acp].allow_client_mcp = true` 时连接 stdio MCP servers 并注册 `mcp__<server>__<tool>`，默认关闭（保留警告忽略）。
 - `session/update` 变体以官方 schema 为准；ACP-1 仅发送基线/已实现子集，且 capability 门控的变体在客户端未声明能力时**不得发送**。
-- `ContentBlock` 基线必须支持 `text` 与 `resource_link`；`image`/`audio`/`embeddedContext` 通过 `promptCapabilities` 声明，本规划首期全部为 `false`。
+- `ContentBlock` 基线支持 `text` 与 `resource_link`；当前实现另声明并支持 `image` 与 `resource`（embeddedContext，text 与 image blob），`audio` 仍为 `false`。
 
 ### 1.3 参考来源
 
@@ -58,14 +58,14 @@
 说明：
 
 - Agent 必须声明/返回的 `agentCapabilities`（ACP-1）：
-  - `loadSession: false`
-  - `promptCapabilities: { image: false, audio: false, embeddedContext: false }`
+  - `loadSession: true`
+  - `promptCapabilities: { image: true, audio: false, embeddedContext: true }`
   - `mcpCapabilities: { http: false, sse: false }`
-  - `sessionCapabilities: { close: {} }`（其余 list/delete/resume/options/systemPrompt/additionalDirectories 等均不声明）
+  - `sessionCapabilities: { close: {}, resume: {}, list: {}, delete: {} }`（options/systemPrompt/additionalDirectories 等未声明）
   - `auth: {}`（不声明 logout/status）
   - `authMethods: []`
   - `agentInfo: { name: "clawseed", title: "ClawSeed", version: 包版本 }`
-- 规范中未声明能力的可选方法/通知，调用方不得调用；被调用时按 `-32601` 处理（如 `session/load`、`authenticate`）。未知会话返回 `-32002` 且 `data: { sessionId }`。
+- 规范中未声明能力的可选方法/通知，调用方不得调用；被调用时按 `-32601` 处理（如 `authenticate`）。未知会话返回 `-32002` 且 `data: { sessionId }`。
 - ClawSeed 实现自定义错误码（位于规范保留范围之外）：`-33000` 会话忙（并发 prompt）、`-33001` 会话数超限。测试锁定这两个码。
 
 ### 2.2 ContentBlock（Prompt 输入）
@@ -74,9 +74,9 @@
 |---|---|---|---|
 | `text` | `text` | 必须 | 按顺序拼入用户消息 |
 | `resource_link` | `uri`、`name`、可选 `mimeType`/`title`/`description`/`size`/`annotations` | 必须 | 不自动抓取 URI；以确定性文本引用附加到用户消息，例如 `[resource_link: <name> (<uri>)]`，保持块顺序 |
-| `image` | `data`、`mimeType` | 不声明 | 返回 `-32602`（`promptCapabilities.image=false`） |
+| `image` | `data`、`mimeType` | 可选 | 准入会话媒体并作为 vision `ImageAttachment` 传入当前 turn |
 | `audio` | `data`、`mimeType` | 不声明 | 返回 `-32602`（`promptCapabilities.audio=false`） |
-| `resource`（嵌入式） | `resource`（text/blob） | 不声明 | 返回 `-32602`（`embeddedContext=false`） |
+| `resource`（嵌入式） | `resource`（text/blob） | 可选 | text 追加到用户消息；image blob 走图片准入 |
 
 多块拼接顺序保持输入顺序；`resource_link` 不触发网络请求。
 
