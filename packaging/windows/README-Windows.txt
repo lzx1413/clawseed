@@ -6,7 +6,10 @@ per-user under:
   %LOCALAPPDATA%\Programs\ClawSeed\clawseed.exe
 and a sample %USERPROFILE%\.clawseed\clawseed.toml is created on first
 install only if you do not already have one (existing config is never
-overwritten). Uninstall from Windows Settings > Apps.
+overwritten). The install directory is added to the per-user PATH so ACP
+clients can start the agent with Command "clawseed" (Args "acp"). Uninstall
+from Windows Settings > Apps; uninstall removes the PATH entry and keeps
+user config/workspace data.
 
 Contents
 --------
@@ -43,9 +46,14 @@ Quick start (dsh-Go on Windows)
 
 3. Add ClawSeed as a Custom ACP Agent in dsh-Go:
      Label:   ClawSeed
-     Command: (installer) %LOCALAPPDATA%\Programs\ClawSeed\clawseed.exe
+     Command: (installer, after restarting dsh-Go) clawseed
+              (installer full path) %LOCALAPPDATA%\Programs\ClawSeed\clawseed.exe
               (zip)       C:\Tools\clawseed\clawseed.exe
      Args:    acp
+     The installer adds %LOCALAPPDATA%\Programs\ClawSeed to your per-user PATH.
+     Sign out/in or restart Windows Explorer and dsh-Go after installing so the
+     new PATH is inherited. If your client does not resolve PATH names or PATH
+     is stale, use the full path above.
      Then bind/select the model channel you configured in dsh-Go for this
      custom agent so dsh-Go injects OPENAI_* / ANTHROPIC_* / GEMINI_* env.
      (or Args: acp --config C:\Private\clawseed.toml for explicit config)

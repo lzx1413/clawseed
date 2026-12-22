@@ -15,6 +15,12 @@ Unicode true
 !endif
 
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
+!include "WinMessages.nsh"
+!include "StrFunc.nsh"
+
+${Using:StrFunc} StrStrAdv
+${Using:StrFunc} UnStrRep
 
 Name "ClawSeed ACP Agent"
 OutFile "${OUTFILE}"
@@ -63,6 +69,23 @@ Section "ClawSeed" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClawSeedACP" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClawSeedACP" "NoRepair" 1
 
+  ; Add the install directory to the per-user PATH if it is not already present.
+  ReadRegStr $0 HKCU "Environment" "Path"
+  ${StrStrAdv} $1 "$0" "$INSTDIR" ">" "<" "1" "0" "0"
+  ${If} $1 == ""
+    ${If} $0 == ""
+      StrCpy $0 "$INSTDIR"
+    ${Else}
+      StrCpy $2 $0 1 -1
+      ${If} $2 == ";"
+        StrCpy $0 "$0$INSTDIR"
+      ${Else}
+        StrCpy $0 "$0;$INSTDIR"
+      ${EndIf}
+    ${EndIf}
+    WriteRegExpandStr HKCU "Environment" "Path" "$0"
+  ${EndIf}
+
   ; Never overwrite an existing user configuration (which may contain credentials).
   CreateDirectory "$PROFILE\.clawseed"
   IfFileExists "$PROFILE\.clawseed\clawseed.toml" config_exists
@@ -71,6 +94,21 @@ Section "ClawSeed" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; Remove this install directory from the per-user PATH.
+  ReadRegStr $0 HKCU "Environment" "Path"
+  ${If} $0 != ""
+    ${UnStrRep} $1 "$0" "$INSTDIR;" ""
+    ${If} $1 == "$0"
+      ${UnStrRep} $1 "$0" ";$INSTDIR" ""
+    ${EndIf}
+    ${If} $1 == "$0"
+      ${UnStrRep} $1 "$0" "$INSTDIR" ""
+    ${EndIf}
+    ${If} $1 != "$0"
+      WriteRegExpandStr HKCU "Environment" "Path" "$1"
+    ${EndIf}
+  ${EndIf}
+
   Delete "$INSTDIR\clawseed.exe"
   Delete "$INSTDIR\README-Windows.txt"
   Delete "$INSTDIR\clawseed.toml.example"
