@@ -125,7 +125,13 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var page by rememberSaveable { mutableStateOf<Int?>(null) }
+    var hasComposed by rememberSaveable { mutableStateOf(false) }
     val settingsListState = rememberLazyListState()
+
+    // Refresh counts/status when returning from a management screen such as MCP.
+    LaunchedEffect(Unit) {
+        if (hasComposed) viewModel.loadAll() else hasComposed = true
+    }
 
     LaunchedEffect(uiState.error) {
         uiState.error?.let {
