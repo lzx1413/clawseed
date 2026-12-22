@@ -71,4 +71,3 @@ END
         .manifest_optional()
         .expect("failed to embed Windows icon resource");
 }
-
