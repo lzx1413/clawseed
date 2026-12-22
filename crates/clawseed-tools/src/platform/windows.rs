@@ -475,7 +475,7 @@ async fn execute_command(
 type ProcessJob = Option<JobObject>;
 
 #[cfg(not(windows))]
-type ProcessJob = ();
+struct ProcessJob;
 
 #[cfg(windows)]
 fn attach_job(child: &tokio::process::Child) -> ProcessJob {
@@ -487,7 +487,9 @@ fn attach_job(child: &tokio::process::Child) -> ProcessJob {
 }
 
 #[cfg(not(windows))]
-fn attach_job(_child: &tokio::process::Child) -> ProcessJob {}
+fn attach_job(_child: &tokio::process::Child) -> ProcessJob {
+    ProcessJob
+}
 
 async fn terminate_process_tree(job: &ProcessJob, child: &mut tokio::process::Child) {
     #[cfg(windows)]
