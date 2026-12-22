@@ -911,6 +911,25 @@ impl Agent {
         Ok(())
     }
 
+    /// Select a reasoning-effort level for the active profile/model without
+    /// changing conversation history or tool definitions.
+    pub fn set_reasoning_effort(
+        &mut self,
+        config: &clawseed_config::schema::Config,
+        id: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut selected = config.clone();
+        let profile = selected
+            .providers
+            .models
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown model channel"))?;
+        profile.reasoning_effort = effort.map(str::to_owned);
+        self.select_chat_model(&selected, id, model)
+    }
+
     /// Build an agent from the full config.
     pub async fn from_config(config: &clawseed_config::schema::Config) -> anyhow::Result<Self> {
         Self::from_config_with_registry(config, None).await

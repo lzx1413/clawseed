@@ -53,6 +53,7 @@ dsh-Go Windows UI
 | 后台任务锁竞争回退 | 已实现 | 多进程共享 workspace 时锁竞争回退为进程内内存存储，不再禁用后台任务；Windows 测试通过 |
 | 显式环境变量覆盖 | 已实现 | `CLAWSEED_PROVIDER/MODEL/API_KEY/PROVIDER_URL` 更新 active profile，优先级高于 dsh-Go env 与 TOML |
 | ACP 模型 configOptions | 已实现 | `session/new`/`session/resume` 返回模型 select configOptions；支持 `session/set_config_option` 切换模型 |
+| ACP thought_level | 已实现 | 对 DeepSeek/MiniMax/GPT-5 或显式 reasoning 配置模型暴露 `thought_level` select configOption；支持 `session/set_config_option` 切换 reasoning effort 并发送 `config_option_update` |
 | ACP usage_update | 已实现 | `TurnEvent::Metrics` 映射为 `usage_update`（used/size），供 dsh-Go 显示上下文用量 |
 | ACP 图片输入与媒体准入 | 已实现 | `initialize` 声明 `promptCapabilities.image=true`；解析 ACP `image` block 并准入会话媒体；ACP 绑定本地 `MediaAdmitter`，`read_image`/`media_read` 可用；DeepSeek 默认支持 vision，工具媒体映射到 `tool_call_update` |
 | ACP 结构化会话恢复 | 已实现 | `session/resume` 持久化并逐字节恢复 provider-visible 完整历史（系统提示、enriched user 内容与动态上下文标记、assistant tool_calls/tool results、media/attachment 引用）；旧版纯文本 transcript 保持兼容 |

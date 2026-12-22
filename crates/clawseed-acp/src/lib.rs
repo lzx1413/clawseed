@@ -168,6 +168,7 @@ struct Session {
     agent: Mutex<Agent>,
     active: Mutex<Option<ActiveTurn>>,
     current_model: std::sync::Mutex<String>,
+    current_effort: std::sync::Mutex<Option<String>>,
     context_window_tokens: std::sync::Mutex<Option<usize>>,
 }
 
@@ -824,19 +825,86 @@ fn collect_models(config: &Config, current: &str) -> Vec<String> {
     models
 }
 
-fn config_options_for(config: &Config, current_model: &str) -> Value {
+fn default_reasoning_effort(config: &Config, model: &str) -> Option<String> {
+    let profile = find_model_profile(config, model).and_then(|id| config.providers.models.get(&id));
+    profile
+        .and_then(|profile| profile.reasoning_effort.clone())
+        .or_else(|| config.providers.reasoning_effort.clone())
+        .or_else(|| config.runtime.reasoning_effort.clone())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            model
+                .to_ascii_lowercase()
+                .contains("deepseek")
+                .then(|| "auto".to_string())
+        })
+}
+
+fn reasoning_levels_for(config: &Config, model: &str) -> Option<Vec<String>> {
+    let profile = find_model_profile(config, model).and_then(|id| config.providers.models.get(&id));
+    if let Some(levels) = profile.and_then(|profile| profile.reasoning_levels.as_ref()) {
+        if levels.is_empty() {
+            return None;
+        }
+        return Some(levels.clone());
+    }
+    let explicitly_configured = profile
+        .and_then(|profile| profile.reasoning_effort.as_ref())
+        .is_some()
+        || config.providers.reasoning_effort.is_some()
+        || config.runtime.reasoning_effort.is_some();
+    let lower = model.to_ascii_lowercase();
+    let reasoning_capable =
+        lower.contains("deepseek") || lower.contains("minimax") || lower.contains("gpt-5");
+    if explicitly_configured || reasoning_capable {
+        Some(
+            ["auto", "none", "low", "medium", "high", "xhigh"]
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect(),
+        )
+    } else {
+        None
+    }
+}
+
+fn config_options_for(config: &Config, current_model: &str, current_effort: Option<&str>) -> Value {
     let options: Vec<Value> = collect_models(config, current_model)
         .into_iter()
         .map(|model| json!({ "value": model, "name": model }))
         .collect();
-    json!([{
+    let mut config_options = vec![json!({
         "id": "model",
         "name": "Model",
         "type": "select",
         "category": "model",
         "currentValue": current_model,
         "options": options
-    }])
+    })];
+    if let Some(levels) = reasoning_levels_for(config, current_model) {
+        let current = current_effort
+            .map(|value| value.to_ascii_lowercase())
+            .or_else(|| default_reasoning_effort(config, current_model))
+            .unwrap_or_else(|| "auto".to_string());
+        let mut values = levels;
+        if !values.iter().any(|level| level == &current) {
+            values.insert(0, current.clone());
+        }
+        let effort_options: Vec<Value> = values
+            .into_iter()
+            .map(|level| json!({ "value": level, "name": level }))
+            .collect();
+        config_options.push(json!({
+            "id": "thought_level",
+            "name": "Reasoning effort",
+            "type": "select",
+            "category": "thought_level",
+            "currentValue": current,
+            "options": effort_options
+        }));
+    }
+    Value::Array(config_options)
 }
 
 fn find_model_profile(config: &Config, model: &str) -> Option<String> {
@@ -993,6 +1061,7 @@ async fn build_session(
         }
     }
     let current_model = default_model_name(&state.config);
+    let current_effort = default_reasoning_effort(&state.config, &current_model);
     let context_window_tokens = agent.context_window_tokens();
     Ok(Arc::new(Session {
         id: session_id,
@@ -1001,6 +1070,7 @@ async fn build_session(
         agent: Mutex::new(agent),
         active: Mutex::new(None),
         current_model: std::sync::Mutex::new(current_model),
+        current_effort: std::sync::Mutex::new(current_effort),
         context_window_tokens: std::sync::Mutex::new(context_window_tokens),
     }))
 }
@@ -1035,7 +1105,13 @@ async fn handle_session_new(state: &Arc<ServerState>, params: Value) -> Result<V
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let config_options = config_options_for(&state.config, &current_model);
+    let current_effort = session
+        .current_effort
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options =
+        config_options_for(&state.config, &current_model, current_effort.as_deref());
     sessions.insert(session_id.clone(), session);
     Ok(json!({ "sessionId": session_id, "configOptions": config_options }))
 }
@@ -1084,7 +1160,13 @@ async fn handle_session_resume(state: &Arc<ServerState>, params: Value) -> Resul
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let config_options = config_options_for(&state.config, &current_model);
+    let current_effort = session
+        .current_effort
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options =
+        config_options_for(&state.config, &current_model, current_effort.as_deref());
     sessions.insert(session_id, session);
     Ok(json!({ "configOptions": config_options }))
 }
@@ -1132,7 +1214,13 @@ async fn handle_session_load(state: &Arc<ServerState>, params: Value) -> Result<
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let config_options = config_options_for(&state.config, &current_model);
+    let current_effort = session
+        .current_effort
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options =
+        config_options_for(&state.config, &current_model, current_effort.as_deref());
     replay_session_history(state, &session_id, &updated, &cwd);
     sessions.insert(session_id, session);
     Ok(json!({ "configOptions": config_options }))
@@ -1427,7 +1515,7 @@ async fn handle_session_set_config_option(
         .get("value")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("Missing value"))?;
-    if config_id != "model" {
+    if !matches!(config_id, "model" | "thought_level") {
         return Err(RpcError::invalid_params(format!(
             "Unsupported config option: {config_id}"
         )));
@@ -1445,27 +1533,79 @@ async fn handle_session_set_config_option(
     if session.active.lock().await.is_some() {
         return Err(RpcError::new(ERR_SESSION_BUSY, "Session busy"));
     }
-    let profile_id = find_model_profile(&state.config, value)
-        .ok_or_else(|| RpcError::invalid_params(format!("Unsupported model: {value}")))?;
-    {
-        let mut agent = session.agent.lock().await;
-        agent
-            .select_chat_model(&state.config, &profile_id, value)
-            .map_err(|error| {
-                tracing::warn!(%error, model = value, "ACP failed to switch model");
-                RpcError::invalid_params(format!("Failed to select model: {error}"))
-            })?;
-        let context_window = agent.context_window_tokens();
-        *session
-            .context_window_tokens
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = context_window;
-    }
-    *session
+    let current_model = session
         .current_model
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = value.to_string();
-    let config_options = config_options_for(&state.config, value);
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if config_id == "model" {
+        let profile_id = find_model_profile(&state.config, value)
+            .ok_or_else(|| RpcError::invalid_params(format!("Unsupported model: {value}")))?;
+        {
+            let mut agent = session.agent.lock().await;
+            agent
+                .select_chat_model(&state.config, &profile_id, value)
+                .map_err(|error| {
+                    tracing::warn!(%error, model = value, "ACP failed to switch model");
+                    RpcError::invalid_params(format!("Failed to select model: {error}"))
+                })?;
+            let context_window = agent.context_window_tokens();
+            *session
+                .context_window_tokens
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = context_window;
+        }
+        *session
+            .current_model
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = value.to_string();
+        let default_effort = default_reasoning_effort(&state.config, value);
+        *session
+            .current_effort
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = default_effort;
+    } else {
+        let levels = reasoning_levels_for(&state.config, &current_model).ok_or_else(|| {
+            RpcError::invalid_params("Reasoning effort is not available for this model")
+        })?;
+        let normalized = value.trim().to_ascii_lowercase();
+        if !levels.iter().any(|level| level == &normalized) {
+            return Err(RpcError::invalid_params(format!(
+                "Unsupported thought_level: {value}"
+            )));
+        }
+        let profile_id = find_model_profile(&state.config, &current_model).ok_or_else(|| {
+            RpcError::invalid_params(format!("Unsupported model: {current_model}"))
+        })?;
+        let mut agent = session.agent.lock().await;
+        agent
+            .set_reasoning_effort(
+                &state.config,
+                &profile_id,
+                &current_model,
+                Some(normalized.as_str()),
+            )
+            .map_err(|error| {
+                tracing::warn!(%error, effort = %normalized, "ACP failed to set reasoning effort");
+                RpcError::invalid_params(format!("Failed to set reasoning effort: {error}"))
+            })?;
+        *session
+            .current_effort
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(normalized);
+    }
+    let current_model = session
+        .current_model
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let current_effort = session
+        .current_effort
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let config_options =
+        config_options_for(&state.config, &current_model, current_effort.as_deref());
     state.send_notification(
         "session/update",
         json!({

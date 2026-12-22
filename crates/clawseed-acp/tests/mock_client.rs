@@ -2271,3 +2271,82 @@ async fn session_cancel_cancels_pending_client_request() {
     assert!(saw_fs_request);
     assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
 }
+
+#[tokio::test]
+async fn thought_level_config_option_controls_reasoning_effort() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let base_url = start_capturing_mock_openai(Arc::clone(&captured)).await;
+    let mut client =
+        start_server_with_config(mock_deepseek_vision_config(temp.path(), &base_url)).await;
+    client
+        .request("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let options = created["result"]["configOptions"].as_array().unwrap();
+    let thought = options
+        .iter()
+        .find(|option| option["id"] == "thought_level")
+        .expect("thought_level config option missing");
+    assert_eq!(thought["category"], "thought_level");
+    assert_eq!(thought["currentValue"], "auto");
+    assert!(
+        thought["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["value"] == "high")
+    );
+
+    let switched = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": sid, "configId": "thought_level", "value": "high" }),
+        )
+        .await;
+    let thought = switched["result"]["configOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["id"] == "thought_level")
+        .unwrap();
+    assert_eq!(thought["currentValue"], "high");
+    assert!(client.messages.iter().any(|message| {
+        message["method"] == "session/update"
+            && message["params"]["update"]["sessionUpdate"] == "config_option_update"
+            && message["params"]["update"]["configOptions"]
+                .as_array()
+                .is_some_and(|options| {
+                    options.iter().any(|option| {
+                        option["id"] == "thought_level" && option["currentValue"] == "high"
+                    })
+                })
+    }));
+
+    let response = client
+        .request(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let bodies = captured.lock().unwrap().join("\n");
+    assert!(bodies.contains("\"reasoning_effort\":\"high\""), "{bodies}");
+    assert!(
+        bodies.contains("\"thinking\":{\"type\":\"enabled\"}"),
+        "{bodies}"
+    );
+
+    let bad = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": sid, "configId": "thought_level", "value": "turbo" }),
+        )
+        .await;
+    assert_eq!(bad["error"]["code"], -32602);
+}
