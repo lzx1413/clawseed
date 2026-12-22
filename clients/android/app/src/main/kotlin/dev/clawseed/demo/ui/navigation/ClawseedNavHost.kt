@@ -23,6 +23,7 @@ import dev.clawseed.demo.ui.settings.SettingsScreen
 import dev.clawseed.demo.ui.settings.SkillManagementScreen
 import dev.clawseed.demo.ui.settings.ToolManagementScreen
 import dev.clawseed.demo.ui.settings.McpServersScreen
+import dev.clawseed.demo.ui.settings.McpServerDetailScreen
 
 object Routes {
     const val CHAT = "chat"
@@ -34,6 +35,11 @@ object Routes {
     const val SKILL_MANAGEMENT = "skill_management"
     const val TOOL_MANAGEMENT = "tool_management"
     const val MCP_SERVERS = "mcp_servers"
+    const val MCP_SERVER_NAME_ARG = "name"
+    const val MCP_SERVER_DETAIL = "mcp_server_detail/{$MCP_SERVER_NAME_ARG}"
+
+    fun mcpServerDetail(name: String): String =
+        "mcp_server_detail/${java.net.URLEncoder.encode(name, "UTF-8")}"
     const val PERSONA_NAME_ARG = "name"
     const val PERSONA_DETAIL = "personas/{$PERSONA_NAME_ARG}"
 
@@ -102,7 +108,22 @@ fun ClawseedNavHost(
             AppPageBackdrop { ToolManagementScreen(onBack = { navController.popBackStack() }) }
         }
         composable(Routes.MCP_SERVERS) {
-            AppPageBackdrop { McpServersScreen(onBack = { navController.popBackStack() }) }
+            AppPageBackdrop {
+                McpServersScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenDetail = { name -> navController.navigate(Routes.mcpServerDetail(name)) },
+                )
+            }
+        }
+        composable(Routes.MCP_SERVER_DETAIL) { backStackEntry ->
+            val encoded = backStackEntry.arguments?.getString(Routes.MCP_SERVER_NAME_ARG).orEmpty()
+            val name = java.net.URLDecoder.decode(encoded, "UTF-8")
+            AppPageBackdrop {
+                McpServerDetailScreen(
+                    serverName = name,
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
         composable(Routes.MEMORY_MANAGEMENT) {
             AppPageBackdrop { MemoryManagementScreen(onBack = { navController.popBackStack() }) }

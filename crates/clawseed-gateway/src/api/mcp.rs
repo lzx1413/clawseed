@@ -5,11 +5,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
 };
+use base64::Engine as _;
 use clawseed_agent::mcp::McpServerStatus;
 use clawseed_config::schema::{Config, McpReconnectConfig, McpServerConfig, McpTransport};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct McpServerInput {
@@ -600,4 +602,340 @@ pub async fn handle_api_mcp_set_tool_filters(
         "server": server_view(&state, &server, status),
     }))
     .into_response()
+}
+
+const MAX_PREVIEW_TEXT_CHARS: usize = 64 * 1024;
+
+#[derive(Debug, Deserialize)]
+pub struct McpResourceReadRequest {
+    pub uri: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct McpPromptGetRequest {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Option<Value>,
+}
+
+fn take_chars(value: &str, budget: &mut usize) -> (String, bool) {
+    let chars: Vec<char> = value.chars().collect();
+    if *budget == 0 {
+        return (String::new(), !chars.is_empty());
+    }
+    if chars.len() <= *budget {
+        let out = chars.into_iter().collect();
+        *budget -= value.chars().count();
+        (out, false)
+    } else {
+        let out: String = chars.into_iter().take(*budget).collect();
+        *budget = 0;
+        (out, true)
+    }
+}
+
+fn preview_resource_contents(raw: &Value) -> Value {
+    let mut budget = MAX_PREVIEW_TEXT_CHARS;
+    let mut contents = Vec::new();
+    if let Some(items) = raw.get("contents").and_then(Value::as_array) {
+        for item in items {
+            let uri = item.get("uri").and_then(Value::as_str).unwrap_or("");
+            let mime = item
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream");
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                let (text, truncated) = take_chars(text, &mut budget);
+                contents.push(json!({
+                    "uri": uri,
+                    "mime_type": mime,
+                    "text": text,
+                    "truncated": truncated,
+                }));
+            } else if let Some(blob) = item.get("blob").and_then(Value::as_str) {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(blob)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(blob.len() * 3 / 4);
+                contents.push(json!({
+                    "uri": uri,
+                    "mime_type": mime,
+                    "blob_bytes": bytes,
+                    "truncated": false,
+                }));
+            } else {
+                contents.push(json!({
+                    "uri": uri,
+                    "mime_type": mime,
+                    "truncated": false,
+                }));
+            }
+        }
+    }
+    json!({ "contents": contents })
+}
+
+fn preview_prompt_result(raw: &Value) -> Value {
+    let mut budget = MAX_PREVIEW_TEXT_CHARS;
+    let mut messages = Vec::new();
+    if let Some(items) = raw.get("messages").and_then(Value::as_array) {
+        for item in items {
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
+            let mut parts: Vec<String> = Vec::new();
+            let mut blocks: Vec<&Value> = Vec::new();
+            match item.get("content") {
+                Some(Value::String(text)) => parts.push(text.clone()),
+                Some(Value::Array(items)) => blocks.extend(items.iter()),
+                Some(block @ Value::Object(_)) => blocks.push(block),
+                Some(other) if !other.is_null() => parts.push(other.to_string()),
+                _ => {}
+            }
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            parts.push(text.to_string());
+                        }
+                    }
+                    Some("image") => {
+                        let mime = block
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream");
+                        parts.push(format!("[image: {mime}]"));
+                    }
+                    Some("resource") => {
+                        let resource = block.get("resource");
+                        if let Some(text) = resource
+                            .and_then(|resource| resource.get("text"))
+                            .and_then(Value::as_str)
+                        {
+                            parts.push(text.to_string());
+                        } else if let Some(uri) = resource
+                            .and_then(|resource| resource.get("uri"))
+                            .and_then(Value::as_str)
+                        {
+                            parts.push(format!("[MCP resource: {uri}]"));
+                        }
+                    }
+                    Some(other) => parts.push(format!("[{other} content omitted]")),
+                    None => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            parts.push(text.to_string());
+                        }
+                    }
+                }
+            }
+            let joined = parts.join("\n");
+            let (text, truncated) = take_chars(&joined, &mut budget);
+            messages.push(json!({
+                "role": role,
+                "text": text,
+                "truncated": truncated,
+            }));
+        }
+    }
+    json!({
+        "description": raw.get("description").cloned().unwrap_or(Value::Null),
+        "messages": messages,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn check_server_capability(
+    state: &AppState,
+    name: &str,
+    kind: &str,
+    supports: impl Fn(&McpServerStatus) -> bool,
+) -> Result<Arc<clawseed_agent::mcp::McpRegistry>, Response> {
+    let exists = state
+        .config
+        .lock()
+        .mcp
+        .servers
+        .iter()
+        .any(|server| server.name == name);
+    if !exists {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            format!("MCP server '{name}' not found"),
+        ));
+    }
+    let registry = state.mcp_registry.read().clone();
+    let status = registry
+        .server_statuses()
+        .into_iter()
+        .find(|status| status.name == name);
+    let Some(status) = status else {
+        return Err(api_error(
+            StatusCode::BAD_GATEWAY,
+            "unavailable",
+            format!("MCP server '{name}' has no connection state"),
+        ));
+    };
+    if status.state != clawseed_agent::mcp::McpServerState::Connected {
+        return Err(api_error(
+            StatusCode::BAD_GATEWAY,
+            "unavailable",
+            status
+                .last_error
+                .unwrap_or_else(|| format!("MCP server '{name}' is not connected")),
+        ));
+    }
+    if !supports(&status) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported",
+            format!("MCP server '{name}' does not advertise {kind}"),
+        ));
+    }
+    Ok(registry)
+}
+
+/// GET /api/mcp/servers/{name}/resources — list resources and templates.
+pub async fn handle_api_mcp_resources(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let registry = match check_server_capability(&state, &name, "resources", |status| {
+        status.supports_resources
+    }) {
+        Ok(registry) => registry,
+        Err(response) => return response,
+    };
+    let resources = match registry.list_resources_for(&name).await {
+        Ok(value) => value.get("resources").cloned().unwrap_or_else(|| json!([])),
+        Err(error) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "mcp-error",
+                format!("Failed to list resources: {error:#}"),
+            );
+        }
+    };
+    let templates = match registry.list_resource_templates_for(&name).await {
+        Ok(value) => value
+            .get("resourceTemplates")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        Err(error) => {
+            tracing::warn!(server = %name, error = %error, "MCP resource templates unavailable");
+            json!([])
+        }
+    };
+    Json(json!({
+        "resources": resources,
+        "resource_templates": templates,
+    }))
+    .into_response()
+}
+
+/// POST /api/mcp/servers/{name}/resources/read — preview one resource.
+pub async fn handle_api_mcp_read_resource(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<McpResourceReadRequest>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let uri = body.uri.trim();
+    if uri.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid-request",
+            "uri is required",
+        );
+    }
+    let registry = match check_server_capability(&state, &name, "resources", |status| {
+        status.supports_resources
+    }) {
+        Ok(registry) => registry,
+        Err(response) => return response,
+    };
+    match registry.read_resource_for(&name, uri).await {
+        Ok(raw) => Json(preview_resource_contents(&raw)).into_response(),
+        Err(error) => api_error(
+            StatusCode::BAD_GATEWAY,
+            "mcp-error",
+            format!("Failed to read resource: {error:#}"),
+        ),
+    }
+}
+
+/// GET /api/mcp/servers/{name}/prompts — list prompts and arguments.
+pub async fn handle_api_mcp_prompts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let registry =
+        match check_server_capability(&state, &name, "prompts", |status| status.supports_prompts) {
+            Ok(registry) => registry,
+            Err(response) => return response,
+        };
+    match registry.list_prompts_for(&name).await {
+        Ok(value) => Json(json!({
+            "prompts": value.get("prompts").cloned().unwrap_or_else(|| json!([])),
+        }))
+        .into_response(),
+        Err(error) => api_error(
+            StatusCode::BAD_GATEWAY,
+            "mcp-error",
+            format!("Failed to list prompts: {error:#}"),
+        ),
+    }
+}
+
+/// POST /api/mcp/servers/{name}/prompts/get — render one prompt.
+pub async fn handle_api_mcp_get_prompt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<McpPromptGetRequest>,
+) -> Response {
+    if let Err(error) = require_auth(&state, &headers) {
+        return error.into_response();
+    }
+    let prompt_name = body.name.trim();
+    if prompt_name.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid-request",
+            "name is required",
+        );
+    }
+    if let Some(arguments) = &body.arguments
+        && !arguments.is_null()
+        && !arguments.is_object()
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid-request",
+            "arguments must be an object",
+        );
+    }
+    let registry =
+        match check_server_capability(&state, &name, "prompts", |status| status.supports_prompts) {
+            Ok(registry) => registry,
+            Err(response) => return response,
+        };
+    let arguments = body.arguments.filter(|value| !value.is_null());
+    match registry.get_prompt_for(&name, prompt_name, arguments).await {
+        Ok(raw) => Json(preview_prompt_result(&raw)).into_response(),
+        Err(error) => api_error(
+            StatusCode::BAD_GATEWAY,
+            "mcp-error",
+            format!("Failed to get prompt: {error:#}"),
+        ),
+    }
 }

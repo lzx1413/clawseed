@@ -522,6 +522,47 @@ impl McpRegistry {
         client.call_tool(&tool, arguments).await
     }
 
+    fn connected_client(&self, server: &str) -> anyhow::Result<Arc<McpClient>> {
+        let entry = self
+            .server_entry(server)
+            .ok_or_else(|| anyhow::anyhow!("MCP server '{server}' is not configured"))?;
+        entry
+            .runtime
+            .lock()
+            .client
+            .clone()
+            .ok_or_else(|| Self::unavailable_error(&entry))
+    }
+
+    pub async fn list_resources_for(&self, server: &str) -> anyhow::Result<Value> {
+        self.connected_client(server)?.list_resources().await
+    }
+
+    pub async fn list_resource_templates_for(&self, server: &str) -> anyhow::Result<Value> {
+        self.connected_client(server)?
+            .list_resource_templates()
+            .await
+    }
+
+    pub async fn read_resource_for(&self, server: &str, uri: &str) -> anyhow::Result<Value> {
+        self.connected_client(server)?.read_resource(uri).await
+    }
+
+    pub async fn list_prompts_for(&self, server: &str) -> anyhow::Result<Value> {
+        self.connected_client(server)?.list_prompts().await
+    }
+
+    pub async fn get_prompt_for(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: Option<Value>,
+    ) -> anyhow::Result<Value> {
+        self.connected_client(server)?
+            .get_prompt(name, arguments)
+            .await
+    }
+
     /// Build ready-to-register tool instances tagged with their MCP source.
     pub fn build_tools(self: &Arc<Self>) -> Vec<(Arc<dyn Tool>, ToolSource)> {
         let names = self.tool_names();
@@ -1061,62 +1102,62 @@ async fn map_prompt_result(
                 .unwrap_or("user");
             let content = message.get("content");
             let mut texts = Vec::new();
+            let mut blocks: Vec<&Value> = Vec::new();
             match content {
                 Some(Value::String(text)) => texts.push(text.clone()),
-                Some(Value::Array(blocks)) => {
-                    for block in blocks {
-                        match block.get("type").and_then(Value::as_str) {
-                            Some("text") => {
-                                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                    texts.push(text.to_string());
-                                }
-                            }
-                            Some("image") => {
-                                let data = block.get("data").and_then(Value::as_str).unwrap_or("");
-                                let mime = block
-                                    .get("mimeType")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("application/octet-stream");
-                                match base64::engine::general_purpose::STANDARD.decode(data) {
-                                    Ok(bytes) => {
-                                        if let Some(admitted) =
-                                            admit_bytes(ctx, "mcp-prompt-image", mime, bytes)
-                                                .await?
-                                        {
-                                            media.push(admitted);
-                                            texts.push("[image]".into());
-                                        } else {
-                                            texts.push(format!("[image omitted: {mime}]"));
-                                        }
-                                    }
-                                    Err(_) => texts.push("[invalid image content omitted]".into()),
-                                }
-                            }
-                            Some("resource") => {
-                                let resource = block.get("resource");
-                                if let Some(text) = resource
-                                    .and_then(|resource| resource.get("text"))
-                                    .and_then(Value::as_str)
+                Some(Value::Array(items)) => blocks.extend(items.iter()),
+                Some(block @ Value::Object(_)) => blocks.push(block),
+                Some(other) if !other.is_null() => texts.push(other.to_string()),
+                _ => {}
+            }
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            texts.push(text.to_string());
+                        }
+                    }
+                    Some("image") => {
+                        let data = block.get("data").and_then(Value::as_str).unwrap_or("");
+                        let mime = block
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream");
+                        match base64::engine::general_purpose::STANDARD.decode(data) {
+                            Ok(bytes) => {
+                                if let Some(admitted) =
+                                    admit_bytes(ctx, "mcp-prompt-image", mime, bytes).await?
                                 {
-                                    texts.push(text.to_string());
-                                } else if let Some(uri) = resource
-                                    .and_then(|resource| resource.get("uri"))
-                                    .and_then(Value::as_str)
-                                {
-                                    texts.push(format!("[MCP resource: {uri}]"));
+                                    media.push(admitted);
+                                    texts.push("[image]".into());
+                                } else {
+                                    texts.push(format!("[image omitted: {mime}]"));
                                 }
                             }
-                            Some(other) => texts.push(format!("[{other} content omitted]")),
-                            None => {
-                                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                    texts.push(text.to_string());
-                                }
-                            }
+                            Err(_) => texts.push("[invalid image content omitted]".into()),
+                        }
+                    }
+                    Some("resource") => {
+                        let resource = block.get("resource");
+                        if let Some(text) = resource
+                            .and_then(|resource| resource.get("text"))
+                            .and_then(Value::as_str)
+                        {
+                            texts.push(text.to_string());
+                        } else if let Some(uri) = resource
+                            .and_then(|resource| resource.get("uri"))
+                            .and_then(Value::as_str)
+                        {
+                            texts.push(format!("[MCP resource: {uri}]"));
+                        }
+                    }
+                    Some(other) => texts.push(format!("[{other} content omitted]")),
+                    None => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            texts.push(text.to_string());
                         }
                     }
                 }
-                Some(other) if !other.is_null() => texts.push(other.to_string()),
-                _ => {}
             }
             if !texts.is_empty() {
                 parts.push(format!("## {role}\n{}", texts.join("\n")));

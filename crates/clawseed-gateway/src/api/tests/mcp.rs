@@ -177,7 +177,7 @@ fn mcp_secrets_are_masked_and_restored_through_config_api() {
     assert!(hydrated.mcp.servers.is_empty());
 }
 
-async fn mock_mcp_http(listener: tokio::net::TcpListener) {
+async fn mock_mcp_http(listener: tokio::net::TcpListener, full: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     loop {
         let Ok((mut socket, _)) = listener.accept().await else {
@@ -234,10 +234,19 @@ async fn mock_mcp_http(listener: tokio::net::TcpListener) {
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
             let result = match method {
-                "initialize" => serde_json::json!({
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}}
-                }),
+                "initialize" => {
+                    if full {
+                        serde_json::json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {"tools": {}, "resources": {}, "prompts": {}}
+                        })
+                    } else {
+                        serde_json::json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {"tools": {}}
+                        })
+                    }
+                }
                 "tools/list" => serde_json::json!({"tools": [{
                     "name": "ping",
                     "description": "Ping the remote peer",
@@ -246,6 +255,35 @@ async fn mock_mcp_http(listener: tokio::net::TcpListener) {
                 "tools/call" => serde_json::json!({
                     "content": [{"type": "text", "text": "pong"}]
                 }),
+                "resources/list" => serde_json::json!({"resources": [{
+                    "uri": "file:///doc.txt",
+                    "name": "doc",
+                    "description": "A document",
+                    "mimeType": "text/plain"
+                }]}),
+                "resources/templates/list" => serde_json::json!({"resourceTemplates": [{
+                    "uriTemplate": "file:///{path}",
+                    "name": "file",
+                    "mimeType": "text/plain"
+                }]}),
+                "resources/read" => serde_json::json!({"contents": [
+                    {"uri": message["params"]["uri"], "mimeType": "text/plain", "text": "resource body"},
+                    {"uri": "file:///image.png", "mimeType": "image/png", "blob": "aGVsbG8="}
+                ]}),
+                "prompts/list" => serde_json::json!({"prompts": [{
+                    "name": "greet",
+                    "description": "Greeting",
+                    "arguments": [{"name": "who", "description": "Name", "required": true}]
+                }]}),
+                "prompts/get" => {
+                    let who = message["params"]["arguments"]["who"]
+                        .as_str()
+                        .unwrap_or("world");
+                    serde_json::json!({
+                        "description": "Greeting",
+                        "messages": [{"role": "user", "content": {"type": "text", "text": format!("hello {who}")}}]
+                    })
+                }
                 _ => serde_json::json!({}),
             };
             let payload = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
@@ -264,7 +302,7 @@ async fn mock_mcp_http(listener: tokio::net::TcpListener) {
 async fn mcp_create_connects_http_server_and_exposes_source() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(mock_mcp_http(listener));
+    let server = tokio::spawn(mock_mcp_http(listener, false));
     let mut config = clawseed_config::schema::Config::default();
     config.mcp.enabled = true;
     let state = test_state(config);
@@ -396,4 +434,114 @@ async fn mcp_create_connects_http_server_and_exposes_source() {
     assert_eq!(wrong_server.status(), StatusCode::BAD_REQUEST);
 
     server.abort();
+}
+
+#[tokio::test]
+async fn mcp_resources_and_prompts_endpoints_return_previews() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(mock_mcp_http(listener, true));
+    let mut config = clawseed_config::schema::Config::default();
+    config.mcp.enabled = true;
+    let state = test_state(config);
+    let mut create = input("docs", McpTransport::StreamableHttp, true);
+    create.url = Some(format!("http://{addr}/mcp"));
+    let created = crate::api::handle_api_mcp_create(
+        State(state.clone()),
+        HeaderMap::new(),
+        axum::Json(create),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created_body = response_json(created).await;
+    assert_eq!(created_body["server"]["supports_resources"], true);
+    assert_eq!(created_body["server"]["supports_prompts"], true);
+    assert_eq!(created_body["server"]["tool_count"], 6);
+
+    let resources = crate::api::handle_api_mcp_resources(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("docs".into()),
+    )
+    .await;
+    assert_eq!(resources.status(), StatusCode::OK);
+    let resources_body = response_json(resources).await;
+    assert_eq!(resources_body["resources"][0]["uri"], "file:///doc.txt");
+    assert_eq!(resources_body["resource_templates"][0]["name"], "file");
+
+    let read = crate::api::handle_api_mcp_read_resource(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("docs".into()),
+        axum::Json(crate::api::McpResourceReadRequest {
+            uri: "file:///doc.txt".into(),
+        }),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let read_body = response_json(read).await;
+    assert_eq!(read_body["contents"][0]["text"], "resource body");
+    assert_eq!(read_body["contents"][1]["blob_bytes"], 5);
+    assert!(read_body["contents"][1].get("blob").is_none());
+
+    let prompts = crate::api::handle_api_mcp_prompts(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("docs".into()),
+    )
+    .await;
+    assert_eq!(prompts.status(), StatusCode::OK);
+    let prompts_body = response_json(prompts).await;
+    assert_eq!(prompts_body["prompts"][0]["name"], "greet");
+    assert_eq!(prompts_body["prompts"][0]["arguments"][0]["required"], true);
+
+    let prompt = crate::api::handle_api_mcp_get_prompt(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("docs".into()),
+        axum::Json(crate::api::McpPromptGetRequest {
+            name: "greet".into(),
+            arguments: Some(serde_json::json!({"who": "Ada"})),
+        }),
+    )
+    .await;
+    assert_eq!(prompt.status(), StatusCode::OK);
+    let prompt_body = response_json(prompt).await;
+    assert_eq!(prompt_body["messages"][0]["role"], "user");
+    assert_eq!(prompt_body["messages"][0]["text"], "hello Ada");
+
+    let bad_uri = crate::api::handle_api_mcp_read_resource(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("docs".into()),
+        axum::Json(crate::api::McpResourceReadRequest { uri: "   ".into() }),
+    )
+    .await;
+    assert_eq!(bad_uri.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response_json(bad_uri).await["code"], "invalid-request");
+
+    // A tool-only server rejects resource/prompt endpoints as unsupported.
+    let tool_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tool_addr = tool_listener.local_addr().unwrap();
+    let tool_server = tokio::spawn(mock_mcp_http(tool_listener, false));
+    let mut tool_create = input("tools-only", McpTransport::StreamableHttp, true);
+    tool_create.url = Some(format!("http://{tool_addr}/mcp"));
+    let tool_created = crate::api::handle_api_mcp_create(
+        State(state.clone()),
+        HeaderMap::new(),
+        axum::Json(tool_create),
+    )
+    .await;
+    assert_eq!(tool_created.status(), StatusCode::CREATED);
+    let unsupported = crate::api::handle_api_mcp_resources(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("tools-only".into()),
+    )
+    .await;
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response_json(unsupported).await["code"], "unsupported");
+
+    server.abort();
+    tool_server.abort();
 }

@@ -97,6 +97,10 @@ request/response shapes, or authentication behavior.
 - `POST /api/mcp/reload` — Reconnect all configured MCP servers
 - `PATCH /api/mcp/servers/{name}/tools` — Body `{"tool":"mcp__<server>__<tool>","enabled":bool}`; toggles one MCP tool through `agent.mcp_tool_filters` (`!tool` negation) and applies it to new and live sessions at the next turn boundary
 - `PUT /api/mcp/servers/{name}/tool-filters` — Body `{"filters":["pattern","!excluded"]}`; replaces raw per-server filter patterns
+- `GET /api/mcp/servers/{name}/resources` — List resources and resource templates exposed by the server (requires the `resources` capability)
+- `POST /api/mcp/servers/{name}/resources/read` — Body `{"uri":"..."}`; returns a bounded preview (`text` limited to 64 KiB, binary blobs reported as `blob_bytes` without base64)
+- `GET /api/mcp/servers/{name}/prompts` — List prompts and their arguments (requires the `prompts` capability)
+- `POST /api/mcp/servers/{name}/prompts/get` — Body `{"name":"...","arguments":{...}}`; returns rendered prompt messages as bounded text
 
 Server views also report `tools` (`name`, `description`, `enabled`), `tool_filters`, `supports_resources`, and `supports_prompts`. MCP tool definitions are part of the static tool prefix: reloads affect new connections, while existing sessions keep their previous MCP tool generation. `/api/tools` lists MCP tools with `source_type: "mcp"` and `source` set to the server name.
 

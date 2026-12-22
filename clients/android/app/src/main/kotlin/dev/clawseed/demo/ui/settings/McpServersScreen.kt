@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,13 +111,18 @@ private data class McpEditorState(
 }
 
 @Composable
-fun McpServersScreen(onBack: () -> Unit) {
+fun McpServersScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit = {}) {
     val viewModel: SettingsViewModel = viewModel()
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var editor by remember { mutableStateOf<McpEditorState?>(null) }
     var deleteTarget by remember { mutableStateOf<McpServerInfo?>(null) }
+    var hasComposed by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        if (hasComposed) viewModel.refreshMcpServers() else hasComposed = true
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -227,6 +233,7 @@ fun McpServersScreen(onBack: () -> Unit) {
                         onToggleTool = { toolName, enabled ->
                             viewModel.toggleMcpTool(server.name, toolName, enabled)
                         },
+                        onDetails = { onOpenDetail(server.name) },
                         onEdit = { editor = McpEditorState.edit(server) },
                         onReconnect = { viewModel.reconnectMcpServer(server.name) },
                         onDelete = { deleteTarget = server },
@@ -277,6 +284,7 @@ private fun McpServerCard(
     busy: Boolean,
     onToggle: (Boolean) -> Unit,
     onToggleTool: (String, Boolean) -> Unit,
+    onDetails: () -> Unit,
     onEdit: () -> Unit,
     onReconnect: () -> Unit,
     onDelete: () -> Unit,
@@ -346,6 +354,9 @@ private fun McpServerCard(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ClawSeedTextButton(onClick = onDetails, enabled = !busy) {
+                    Text(stringResource(R.string.settings_mcp_details))
+                }
                 ClawSeedTextButton(onClick = onEdit, enabled = !busy) {
                     Text(stringResource(R.string.settings_mcp_edit))
                 }
@@ -371,13 +382,13 @@ private fun McpServerCard(
 }
 
 @Composable
-private fun mcpTransportLabel(transport: String): String = when (transport) {
+internal fun mcpTransportLabel(transport: String): String = when (transport) {
     "stdio" -> stringResource(R.string.settings_mcp_transport_stdio)
     else -> stringResource(R.string.settings_mcp_transport_http)
 }
 
 @Composable
-private fun mcpStatusLabel(status: String?): String = when (status) {
+internal fun mcpStatusLabel(status: String?): String = when (status) {
     "connected" -> stringResource(R.string.settings_mcp_status_connected)
     "failed" -> stringResource(R.string.settings_mcp_status_failed)
     "disabled" -> stringResource(R.string.settings_mcp_status_disabled)

@@ -108,4 +108,58 @@ class McpClientApiTest {
             assertEquals("/api/mcp/servers/docs", deleteRequest.path)
         }
     }
+    @Test
+    fun browsesMcpResourcesAndPrompts() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val client = GatewayClient(server.url("").toString().trimEnd('/'), "token-1")
+
+            server.enqueue(MockResponse().setBody("""
+                {"resources":[{"uri":"file:///doc.txt","name":"doc","description":"A doc","mimeType":"text/plain"}],
+                 "resource_templates":[{"uriTemplate":"file:///{path}","name":"file","mimeType":"text/plain"}]}
+            """.trimIndent()))
+            val resources = client.mcpResources("docs").getOrThrow()
+            assertEquals("file:///doc.txt", resources.resources.single().uri)
+            assertEquals("file:///{path}", resources.resourceTemplates.single().uriTemplate)
+            assertEquals("/api/mcp/servers/docs/resources", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""
+                {"contents":[
+                  {"uri":"file:///doc.txt","mime_type":"text/plain","text":"resource body","truncated":false},
+                  {"uri":"file:///img.png","mime_type":"image/png","blob_bytes":12,"truncated":false}
+                ]}
+            """.trimIndent()))
+            val read = client.readMcpResource("docs", "file:///doc.txt").getOrThrow()
+            assertEquals("resource body", read.contents[0].text)
+            assertEquals(12L, read.contents[1].blobBytes)
+            val readRequest = server.takeRequest()
+            assertEquals("POST", readRequest.method)
+            assertEquals("/api/mcp/servers/docs/resources/read", readRequest.path)
+            val readPayload = Json.parseToJsonElement(readRequest.body.readUtf8()).jsonObject
+            assertEquals("file:///doc.txt", readPayload["uri"]?.toString()?.trim('"'))
+
+            server.enqueue(MockResponse().setBody("""
+                {"prompts":[{"name":"greet","description":"Greeting","arguments":[
+                  {"name":"who","description":"Name","required":true}
+                ]}]}
+            """.trimIndent()))
+            val prompts = client.mcpPrompts("docs").getOrThrow()
+            assertEquals("greet", prompts.prompts.single().name)
+            assertTrue(prompts.prompts.single().arguments.single().required)
+            assertEquals("/api/mcp/servers/docs/prompts", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""
+                {"description":"Greeting","messages":[{"role":"user","text":"hello Ada","truncated":false}]}
+            """.trimIndent()))
+            val prompt = client.getMcpPrompt("docs", "greet", mapOf("who" to "Ada")).getOrThrow()
+            assertEquals("hello Ada", prompt.messages.single().text)
+            val promptRequest = server.takeRequest()
+            assertEquals("POST", promptRequest.method)
+            assertEquals("/api/mcp/servers/docs/prompts/get", promptRequest.path)
+            val promptPayload = Json.parseToJsonElement(promptRequest.body.readUtf8()).jsonObject
+            assertEquals("greet", promptPayload["name"]?.toString()?.trim('"'))
+            assertEquals("Ada", promptPayload["arguments"]?.let { Json.parseToJsonElement(it.toString()).jsonObject["who"]?.toString()?.trim('"') })
+        }
+    }
+
 }

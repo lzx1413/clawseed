@@ -917,6 +917,22 @@ pub async fn run_gateway(
             "/api/mcp/servers/{name}/tool-filters",
             put(api::handle_api_mcp_set_tool_filters),
         )
+        .route(
+            "/api/mcp/servers/{name}/resources",
+            get(api::handle_api_mcp_resources),
+        )
+        .route(
+            "/api/mcp/servers/{name}/resources/read",
+            post(api::handle_api_mcp_read_resource),
+        )
+        .route(
+            "/api/mcp/servers/{name}/prompts",
+            get(api::handle_api_mcp_prompts),
+        )
+        .route(
+            "/api/mcp/servers/{name}/prompts/get",
+            post(api::handle_api_mcp_get_prompt),
+        )
         .route("/api/mcp/reload", post(api::handle_api_mcp_reload))
         .route("/api/plugins/config", patch(api::handle_api_plugins_config))
         .route("/api/plugins/reload", post(api::handle_api_plugins_reload))

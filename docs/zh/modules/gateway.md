@@ -93,6 +93,10 @@
 - `POST /api/mcp/reload` — 重连全部已配置 MCP server
 - `PATCH /api/mcp/servers/{name}/tools` — Body `{"tool":"mcp__<server>__<tool>","enabled":bool}`；通过 `agent.mcp_tool_filters`（`!tool` 排除）切换单个 MCP 工具，并让新会话及已有会话在下一回合边界生效
 - `PUT /api/mcp/servers/{name}/tool-filters` — Body `{"filters":["pattern","!excluded"]}`；替换该 server 的原始过滤模式
+- `GET /api/mcp/servers/{name}/resources` — 列出该 server 暴露的资源和资源模板（需要 `resources` 能力）
+- `POST /api/mcp/servers/{name}/resources/read` — Body `{"uri":"..."}`；返回有界预览（文本上限 64 KiB，二进制以 `blob_bytes` 报告且不返回 base64）
+- `GET /api/mcp/servers/{name}/prompts` — 列出提示词及其参数（需要 `prompts` 能力）
+- `POST /api/mcp/servers/{name}/prompts/get` — Body `{"name":"...","arguments":{...}}`；返回有界文本形式的渲染结果
 
 server 视图同时返回 `tools`（`name`、`description`、`enabled`）、`tool_filters`、`supports_resources` 与 `supports_prompts`。MCP 工具定义属于静态工具前缀：重载只影响新连接，已建立会话保留原 MCP 工具代际。`/api/tools` 中 MCP 工具显示 `source_type: "mcp"`，`source` 为 server 名称。
 

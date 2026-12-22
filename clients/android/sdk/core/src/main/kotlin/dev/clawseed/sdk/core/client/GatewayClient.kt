@@ -52,6 +52,10 @@ import dev.clawseed.sdk.core.model.McpServerInfo
 import dev.clawseed.sdk.core.model.McpServerInput
 import dev.clawseed.sdk.core.model.McpServerList
 import dev.clawseed.sdk.core.model.McpToolInfo
+import dev.clawseed.sdk.core.model.McpResources
+import dev.clawseed.sdk.core.model.McpResourceRead
+import dev.clawseed.sdk.core.model.McpPromptList
+import dev.clawseed.sdk.core.model.McpPromptResult
 import dev.clawseed.sdk.core.model.ProfileImportStrategy
 import dev.clawseed.sdk.core.model.WebhookResponse
 import dev.clawseed.sdk.core.model.WorkspaceInfo
@@ -1033,6 +1037,75 @@ class GatewayClient(
                 .build()
             val body = execute(req).getOrThrow()
             parseMcpServer(body)
+        }
+    }
+
+    /** Lists resources and resource templates exposed by one MCP server. */
+    suspend fun mcpResources(server: String): Result<McpResources> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/resources")
+                .addAuth()
+                .build()
+            val body = execute(req).getOrThrow()
+            json.decodeFromString<McpResources>(body)
+        }
+    }
+
+    /** Reads and previews one MCP resource by URI. */
+    suspend fun readMcpResource(server: String, uri: String): Result<McpResourceRead> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("uri", kotlinx.serialization.json.JsonPrimitive(uri))
+            }.toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/resources/read")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            json.decodeFromString<McpResourceRead>(body)
+        }
+    }
+
+    /** Lists prompts exposed by one MCP server. */
+    suspend fun mcpPrompts(server: String): Result<McpPromptList> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/prompts")
+                .addAuth()
+                .build()
+            val body = execute(req).getOrThrow()
+            json.decodeFromString<McpPromptList>(body)
+        }
+    }
+
+    /** Renders one MCP prompt with string arguments. */
+    suspend fun getMcpPrompt(
+        server: String,
+        name: String,
+        arguments: Map<String, String>,
+    ): Result<McpPromptResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(server, "UTF-8")
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("name", kotlinx.serialization.json.JsonPrimitive(name))
+                put("arguments", kotlinx.serialization.json.buildJsonObject {
+                    arguments.forEach { (key, value) ->
+                        put(key, kotlinx.serialization.json.JsonPrimitive(value))
+                    }
+                })
+            }.toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/mcp/servers/$encoded/prompts/get")
+                .addAuth()
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val body = execute(req).getOrThrow()
+            json.decodeFromString<McpPromptResult>(body)
         }
     }
 

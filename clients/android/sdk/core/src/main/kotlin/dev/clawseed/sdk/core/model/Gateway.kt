@@ -101,6 +101,74 @@ data class McpServerInfo(
 )
 
 @Serializable
+data class McpResourceInfo(
+    val uri: String = "",
+    val name: String = "",
+    val description: String? = null,
+    @SerialName("mimeType") val mimeType: String? = null,
+)
+
+@Serializable
+data class McpResourceTemplateInfo(
+    @SerialName("uriTemplate") val uriTemplate: String = "",
+    val name: String = "",
+    val description: String? = null,
+    @SerialName("mimeType") val mimeType: String? = null,
+)
+
+@Serializable
+data class McpResources(
+    val resources: List<McpResourceInfo> = emptyList(),
+    @SerialName("resource_templates") val resourceTemplates: List<McpResourceTemplateInfo> = emptyList(),
+)
+
+@Serializable
+data class McpResourceContent(
+    val uri: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    val text: String? = null,
+    @SerialName("blob_bytes") val blobBytes: Long? = null,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class McpResourceRead(
+    val contents: List<McpResourceContent> = emptyList(),
+)
+
+@Serializable
+data class McpPromptArgument(
+    val name: String = "",
+    val description: String? = null,
+    val required: Boolean = false,
+)
+
+@Serializable
+data class McpPromptInfo(
+    val name: String = "",
+    val description: String? = null,
+    val arguments: List<McpPromptArgument> = emptyList(),
+)
+
+@Serializable
+data class McpPromptList(
+    val prompts: List<McpPromptInfo> = emptyList(),
+)
+
+@Serializable
+data class McpPromptMessage(
+    val role: String = "user",
+    val text: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class McpPromptResult(
+    val description: String? = null,
+    val messages: List<McpPromptMessage> = emptyList(),
+)
+
+@Serializable
 data class McpServerList(
     val enabled: Boolean = false,
     @SerialName("deferred_loading") val deferredLoading: Boolean = false,
