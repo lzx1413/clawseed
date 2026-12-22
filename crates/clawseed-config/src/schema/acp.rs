@@ -14,10 +14,12 @@ pub struct AcpConfig {
     /// Permission request timeout; timeouts are treated as denial.
     #[serde(default = "default_permission_timeout_secs")]
     pub permission_timeout_secs: u64,
-    /// Reserved for ACP-2 client filesystem capability.
+    /// Route file_read/file_write/file_edit through the ACP client
+    /// filesystem when the client advertises fs capabilities.
     #[serde(default)]
     pub allow_client_fs: bool,
-    /// Reserved for ACP-2 client terminal capability.
+    /// Route the shell tool through the ACP client terminal when the client
+    /// advertises terminal capability.
     #[serde(default)]
     pub allow_client_terminal: bool,
     /// Allow connecting stdio MCP servers provided by the ACP client.

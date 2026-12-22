@@ -60,6 +60,7 @@ dsh-Go Windows UI
 | ACP 权限与工具事件增强 | 已实现 | 权限支持 `allow_once`/`allow_always`/`reject_once`/`reject_always` 及会话级记忆；工具事件包含 `in_progress`、`locations`、text/image `content` 与 file diff |
 | ACP 会话与内容块扩展 | 已实现 | `session/load` 历史回放、`session/list`/`session/delete`、`config_option_update` 通知、`resource`/embeddedContext 文本与图片 blob 输入；`loadSession=true` |
 | ACP MCP Client | 已实现（默认关闭） | `[acp].allow_client_mcp=true` 时连接客户端 `mcpServers`（stdio JSON-RPC `initialize`/`tools/list`/`tools/call`），注册为 `mcp__<server>__<tool>` 并走现有工具审批 gate；会话/子进程 drop 自动终止 |
+| ACP 客户端 fs/terminal 桥接 | 已实现（默认关闭） | `[acp].allow_client_fs=true` + 客户端 `fs.readTextFile/writeTextFile` 能力时，`file_read`/`file_write`/`file_edit` 通过 `fs/*` 请求执行；`[acp].allow_client_terminal=true` + `terminal` 能力时 `shell` 通过 `terminal/create`/`wait_for_exit`/`output`/`release` 执行；均保留服务端路径策略与审批 gate |
 | Windows 文件路径测试 | 已实现 | 含空格/中文 workspace、`子目录/笔记 文件.txt` 读写、glob/content_search、junction 逃逸拒绝 |
 | Windows shell 边界测试 | 已实现 | 空格/中文路径、非零退出、输出截断、PowerShell UTF-8、Git Bash/cmd/PowerShell 配置选择 |
 | `pdf_read` Windows 启用 | 已实现 | 增加 `rag-pdf` feature 传播（clawseed → agent/gateway → tools），Windows 构建启用 `acp,rag-pdf`；无 feature 时不再注册该工具 |
@@ -75,7 +76,7 @@ dsh-Go Windows UI
 - Windows CI 与构建脚本已加入，但尚未在 GitHub Actions 实际跑过；MSVC 发布流程待验证；
 - Windows 上使用 `--no-default-features --features acp` 规避 `local-embedding`，本地 ONNX embedding 不可用；
 - API key 当前存在明文 `clawseed.toml`；
-- ACP 的 MCP Client 需显式配置 `[acp].allow_client_mcp = true`；客户端 fs/terminal 桥接与 `authenticate`/多用户认证仍未实现（默认关闭）；
+- ACP 的 MCP Client 与客户端 fs/terminal 桥接均需显式配置（默认关闭）；`authenticate`/多用户认证仍按本地单用户 stdio 定位保持未实现；
 
 ## 3. 阶段路线
 

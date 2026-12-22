@@ -11,6 +11,7 @@ publish = false
 clawseed-api = { workspace = true }
 clawseed-agent = { workspace = true }
 clawseed-config = { workspace = true }
+clawseed-tools = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }

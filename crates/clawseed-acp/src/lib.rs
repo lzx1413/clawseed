@@ -4,6 +4,7 @@
 //! session/new, session/close, session/prompt, session/update, session/cancel,
 //! $/cancel_request and session/request_permission.
 
+mod client_tools;
 mod mcp;
 mod media;
 
@@ -94,6 +95,8 @@ where
         initialized: AtomicBool::new(false),
         sessions: Mutex::new(HashMap::new()),
         pending_permissions: Mutex::new(HashMap::new()),
+        pending_client_requests: Mutex::new(HashMap::new()),
+        client_capabilities: std::sync::Mutex::new(client_tools::ClientCapabilities::default()),
         next_server_id: AtomicI64::new(1_000_000),
     });
 
@@ -130,6 +133,7 @@ where
         }
     }
     state.cancel_all_permissions().await;
+    state.cancel_all_client_requests().await;
     drop(state);
     let _ = writer_task.await;
     Ok(())
@@ -142,7 +146,14 @@ struct ServerState {
     initialized: AtomicBool,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     pending_permissions: Mutex<HashMap<i64, PendingPermission>>,
+    pending_client_requests: Mutex<HashMap<i64, PendingClientRequest>>,
+    client_capabilities: std::sync::Mutex<client_tools::ClientCapabilities>,
     next_server_id: AtomicI64,
+}
+
+struct PendingClientRequest {
+    session_id: String,
+    tx: oneshot::Sender<Result<Value, RpcError>>,
 }
 
 struct PendingPermission {
@@ -493,6 +504,69 @@ impl ServerState {
             let _ = entry.tx.send(PermissionOutcome::Cancelled);
         }
     }
+
+    async fn request_client(
+        &self,
+        session_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let id = self.next_server_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending_client_requests.lock().await.insert(
+            id,
+            PendingClientRequest {
+                session_id: session_id.to_string(),
+                tx,
+            },
+        );
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }));
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(RpcError::new(
+                ERR_INTERNAL,
+                format!("Client request '{method}' was cancelled"),
+            )),
+            Err(_) => {
+                self.pending_client_requests.lock().await.remove(&id);
+                Err(RpcError::new(
+                    ERR_INTERNAL,
+                    format!("Client request '{method}' timed out"),
+                ))
+            }
+        }
+    }
+
+    async fn cancel_client_requests_for(&self, session_id: &str) {
+        let mut pending = self.pending_client_requests.lock().await;
+        let ids: Vec<i64> = pending
+            .iter()
+            .filter(|(_, entry)| entry.session_id == session_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(entry) = pending.remove(&id) {
+                let _ = entry
+                    .tx
+                    .send(Err(RpcError::new(ERR_INTERNAL, "Client request cancelled")));
+            }
+        }
+    }
+
+    async fn cancel_all_client_requests(&self) {
+        let mut pending = self.pending_client_requests.lock().await;
+        for (_, entry) in pending.drain() {
+            let _ = entry
+                .tx
+                .send(Err(RpcError::new(ERR_INTERNAL, "Client request cancelled")));
+        }
+    }
 }
 
 async fn handle_message(state: Arc<ServerState>, message: Value) {
@@ -506,9 +580,28 @@ async fn handle_message(state: Arc<ServerState>, message: Value) {
     let Some(method) = object.get("method").and_then(Value::as_str) else {
         // Response to a server-initiated request (e.g. session/request_permission).
         if let Some(id) = object.get("id").and_then(Value::as_i64) {
-            let outcome = parse_permission_outcome(object.get("result"), object.get("error"));
             if let Some(pending) = state.pending_permissions.lock().await.remove(&id) {
+                let outcome = parse_permission_outcome(object.get("result"), object.get("error"));
                 let _ = pending.tx.send(outcome);
+                return;
+            }
+            if let Some(pending) = state.pending_client_requests.lock().await.remove(&id) {
+                let result = match object.get("error") {
+                    Some(error) if !error.is_null() => Err(RpcError {
+                        code: error
+                            .get("code")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(ERR_INTERNAL),
+                        message: error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Client request failed")
+                            .to_string(),
+                        data: error.get("data").cloned(),
+                    }),
+                    _ => Ok(object.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = pending.tx.send(result);
             }
         }
         return;
@@ -539,6 +632,7 @@ async fn handle_notification(state: &Arc<ServerState>, method: &str, params: Val
                     active.cancel.cancel();
                 }
                 state.cancel_permissions_for(session_id).await;
+                state.cancel_client_requests_for(session_id).await;
             }
         }
         "$/cancel_request" => {
@@ -559,6 +653,7 @@ async fn handle_notification(state: &Arc<ServerState>, method: &str, params: Val
                         active.cancel.cancel();
                     }
                     state.cancel_permissions_for(&session.id).await;
+                    state.cancel_client_requests_for(&session.id).await;
                 }
             }
         }
@@ -604,6 +699,11 @@ fn handle_initialize(state: &Arc<ServerState>, params: Value) -> Result<Value, R
     let _ = protocol_version;
     let negotiated = ACP_PROTOCOL_VERSION;
     state.initialized.store(true, Ordering::SeqCst);
+    *state
+        .client_capabilities
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) =
+        client_tools::parse_client_capabilities(&params);
     Ok(json!({
         "protocolVersion": negotiated,
         "agentCapabilities": {
@@ -815,6 +915,18 @@ async fn build_session(
     // ACP stdio is not an interactive TTY; the default CLI ask_user handler
     // would always fail, so never advertise ask_user to the model here.
     agent.unregister_tool("ask_user");
+    let client_caps = *state
+        .client_capabilities
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let bridge_tools = client_tools::client_tools(state, &session_id, client_caps);
+    if !bridge_tools.is_empty() {
+        tracing::info!(
+            count = bridge_tools.len(),
+            "registered ACP client capability bridge tools"
+        );
+        agent.add_remote_tools(bridge_tools, format!("acp-client:{session_id}"));
+    }
     if let Some(persisted) = persisted {
         if !persisted.history.is_empty() {
             let mut history = persisted.history.clone();
@@ -1257,6 +1369,7 @@ async fn handle_session_delete(state: &Arc<ServerState>, params: Value) -> Resul
             active.cancel.cancel();
         }
         state.cancel_permissions_for(session_id).await;
+        state.cancel_client_requests_for(session_id).await;
     }
     if let Some(path) = session_file(state, session_id) {
         match std::fs::remove_file(&path) {
@@ -1288,6 +1401,7 @@ async fn handle_session_close(state: &Arc<ServerState>, params: Value) -> Result
             active.cancel.cancel();
         }
         state.cancel_permissions_for(session_id).await;
+        state.cancel_client_requests_for(session_id).await;
     }
     Ok(json!({}))
 }

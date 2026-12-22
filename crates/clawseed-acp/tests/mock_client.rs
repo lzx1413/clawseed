@@ -1906,3 +1906,368 @@ async fn session_list_load_replays_history_and_delete_removes_it() {
         .await;
     assert_eq!(resumed["error"]["code"], -32002);
 }
+
+async fn run_prompt_with_client_requests(
+    client: &mut FakeClient,
+    session_id: &str,
+    prompt: &str,
+    mut respond: impl FnMut(&str, &Value) -> Option<Value>,
+) -> (Value, Vec<Value>, Vec<(String, Value)>) {
+    let request_id = client.next_id;
+    client.next_id += 1;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": prompt }]
+                }
+            }))
+            .unwrap(),
+        )
+        .await;
+    let mut updates = Vec::new();
+    let mut requests = Vec::new();
+    let response = loop {
+        let message = client.recv().await;
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
+            if let Some(id) = message.get("id").cloned() {
+                let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+                requests.push((method.to_string(), params.clone()));
+                if let Some(result) = respond(method, &params) {
+                    client
+                        .send_raw(
+                            &serde_json::to_string(&json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": result
+                            }))
+                            .unwrap(),
+                        )
+                        .await;
+                }
+                continue;
+            }
+            if method == "session/update" {
+                updates.push(message);
+            }
+            continue;
+        }
+        if message.get("id") == Some(&json!(request_id)) {
+            break message;
+        }
+    };
+    (response, updates, requests)
+}
+
+#[tokio::test]
+async fn client_filesystem_bridge_uses_client_requests_when_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "note.txt", "content": "from model"});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_write",
+        &args,
+        "call_fw",
+    ))
+    .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.acp.allow_client_fs = true;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": false
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, updates, requests) =
+        run_prompt_with_client_requests(&mut client, &sid, "write note", |method, params| {
+            match method {
+                "fs/write_text_file" => Some(json!({})),
+                "fs/read_text_file" => Some(
+                    json!({"content": params.get("path").and_then(Value::as_str).unwrap_or("")}),
+                ),
+                _ => None,
+            }
+        })
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let write = requests
+        .iter()
+        .find(|(method, _)| method == "fs/write_text_file")
+        .expect("fs/write_text_file request missing");
+    assert!(
+        write.1["path"].as_str().unwrap_or("").ends_with("note.txt"),
+        "{:?}",
+        write.1
+    );
+    assert_eq!(write.1["content"], "from model");
+    assert!(
+        !cwd.join("note.txt").exists(),
+        "client bridge must not write local file"
+    );
+    assert!(updates.iter().any(|update| {
+        let value = &update["params"]["update"];
+        value["sessionUpdate"] == "tool_call_update"
+            && value["status"] == "completed"
+            && value["rawOutput"]
+                .as_str()
+                .is_some_and(|output| output.contains("Wrote note.txt"))
+    }));
+}
+
+#[tokio::test]
+async fn client_bridge_disabled_keeps_local_file_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "local.txt", "content": "local content"});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_write",
+        &args,
+        "call_lw",
+    ))
+    .await;
+    let mut client = start_server_with_config(mock_provider_config(temp.path(), &base_url)).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": true
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, _updates, requests) =
+        run_prompt_with_client_requests(&mut client, &sid, "write local", |_, _| None).await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert!(
+        requests.is_empty(),
+        "client bridge must stay disabled: {requests:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("local.txt")).unwrap(),
+        "local content"
+    );
+}
+
+#[tokio::test]
+async fn client_terminal_bridge_executes_via_client_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"command": "touch terminal_local.txt"});
+    let base_url =
+        start_mock_openai_script(tool_server_responses_with_args("shell", &args, "call_term"))
+            .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.acp.allow_client_terminal = true;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": true
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let (response, updates, requests) = run_prompt_with_client_requests(
+        &mut client,
+        &sid,
+        "run terminal",
+        |method, _| match method {
+            "terminal/create" => Some(json!({"terminalId": "term_1"})),
+            "terminal/wait_for_exit" => Some(json!({"exitCode": 0})),
+            "terminal/output" => Some(json!({
+                "output": "client terminal output\n",
+                "truncated": false,
+                "exitStatus": {"exitCode": 0}
+            })),
+            "terminal/release" => Some(json!({})),
+            "terminal/kill" => Some(json!({})),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    let methods: Vec<&str> = requests.iter().map(|(method, _)| method.as_str()).collect();
+    assert!(methods.contains(&"terminal/create"), "{methods:?}");
+    assert!(methods.contains(&"terminal/wait_for_exit"), "{methods:?}");
+    assert!(methods.contains(&"terminal/output"), "{methods:?}");
+    assert!(methods.contains(&"terminal/release"), "{methods:?}");
+    assert!(
+        !cwd.join("terminal_local.txt").exists(),
+        "terminal bridge must not execute locally"
+    );
+    assert!(updates.iter().any(|update| {
+        let value = &update["params"]["update"];
+        value["sessionUpdate"] == "tool_call_update"
+            && value["status"] == "completed"
+            && value["rawOutput"]
+                .as_str()
+                .is_some_and(|output| output.contains("client terminal output"))
+    }));
+}
+
+#[tokio::test]
+async fn client_file_edit_bridge_reads_and_writes_through_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "doc.txt", "old_string": "old", "new_string": "new"});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_edit",
+        &args,
+        "call_fe",
+    ))
+    .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.acp.allow_client_fs = true;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": false
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let mut content = "old content\n".to_string();
+    let mut writes = Vec::new();
+    let (response, _updates, requests) = run_prompt_with_client_requests(
+        &mut client,
+        &sid,
+        "edit doc",
+        |method, params| match method {
+            "fs/read_text_file" => Some(json!({"content": content})),
+            "fs/write_text_file" => {
+                content = params["content"].as_str().unwrap_or("").to_string();
+                writes.push(params.clone());
+                Some(json!({}))
+            }
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(content, "new content\n");
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0]["path"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("doc.txt")
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(method, _)| method == "fs/read_text_file")
+    );
+    assert!(!cwd.join("doc.txt").exists());
+}
+
+#[tokio::test]
+async fn session_cancel_cancels_pending_client_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let args = json!({"path": "remote.txt"});
+    let base_url = start_mock_openai_script(tool_server_responses_with_args(
+        "file_read",
+        &args,
+        "call_fr",
+    ))
+    .await;
+    let mut config = mock_provider_config(temp.path(), &base_url);
+    config.acp.allow_client_fs = true;
+    let mut client = start_server_with_config(config).await;
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": false
+                }
+            }),
+        )
+        .await;
+    let created = client
+        .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let request_id = client.next_id;
+    client.next_id += 1;
+    client
+        .send_raw(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": sid,
+                    "prompt": [{ "type": "text", "text": "read remote" }]
+                }
+            }))
+            .unwrap(),
+        )
+        .await;
+    let mut saw_fs_request = false;
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = client.recv().await;
+            if message.get("method") == Some(&json!("fs/read_text_file")) {
+                saw_fs_request = true;
+                client
+                    .notify("session/cancel", json!({ "sessionId": sid }))
+                    .await;
+                continue;
+            }
+            if message.get("id") == Some(&json!(request_id)) {
+                break message;
+            }
+        }
+    })
+    .await
+    .expect("pending client request should cancel without waiting for timeout");
+    assert!(saw_fs_request);
+    assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+}

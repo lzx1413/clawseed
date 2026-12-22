@@ -504,6 +504,7 @@ dependencies = [
  "clawseed-agent",
  "clawseed-api",
  "clawseed-config",
+ "clawseed-tools",
  "hex",
  "image",
  "regex",
