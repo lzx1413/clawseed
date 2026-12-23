@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.5.0 — 2026-12-23
+
+### Android
+
+- Added MCP server management under Settings → Tools and capabilities → MCP Servers: add/edit/delete, enable/disable, test connection, reconnect, connection status and sanitized errors, write-only secrets, and a per-server detail page for tools, resources, resource templates, and prompts with bounded previews.
+- MCP tool availability is controlled per persona by whole server (`mcp__<server>__*`); persona tool access groups MCP tools by server, while the MCP settings pages remain read-only for tools.
+- Added MCP SDK client/model APIs and unit tests, and refreshed MCP settings state after returning from server pages.
+- Added embedding version repair progress UI and memory settings dialog updates.
+- Updated the app to `versionCode` 32 / `versionName` 2.5.0; `SDK_VERSION` tracks `clawseed-agent` 0.8.0.
+
+### MCP runtime and gateway
+
+- Implemented an outbound MCP client in `clawseed-agent` for `stdio` and `streamable-http`: initialize handshake, paginated `tools/list`, `tools/call`, timeouts and cancellation, 256 KiB text output cap, image content admission into session media, lazy reconnect with exponential backoff, and `notifications/tools/list_changed` refresh.
+- Added capability-gated MCP resources, resource templates, and prompts; `deferred_loading` hides MCP tools behind `tool_search` and activates matches on demand.
+- Added shared gateway `McpManager` and authenticated `/api/mcp/*` management APIs (list, create, update, delete, reconnect, reload) with write-only secrets and sanitized errors. MCP tools register through both the shared registry and each connection's agent registry, going through existing hooks, approvals, and security policy.
+- Android stdio MCP servers run through the Linux runtime long-lived process lane and report `runtime-not-ready` when the runtime is unavailable.
+
+### Memory and runtime
+
+- Upgraded memory extraction, ranking, entity and temporal recall, namespaced stores, and fact-level evaluation.
+- Added embedding version detection and repair with recorded embedding dimensions in evals; added a configurable idle-summary delta budget, payload caps, and once-per-session pending exchange summarization.
+
+### ACP, Windows, providers, and tools
+
+- Expanded the ACP stdio adapter: permissions, cumulative tool progress streaming, full stop reasons and sanitized errors, session methods/replay/titles, image prompts and media admission, structured provider history for cache-consistent resume, model config options, and opt-in client filesystem/terminal bridges plus client `mcpServers`.
+- Added a configurable Windows host shell backend, Windows Job Object cleanup, content-search/git/path root fixes, runtime-capability-based tool registration, `pdf_read` and Windows `content_search` fixes, and environment fallbacks including `DEEPSEEK_API_KEY` and dsh-Go model-channel overrides.
+- Added a per-user NSIS installer, portable ZIP packaging, SHA-256 checksums, ClawSeed icon/version resources, and the Windows release workflow.
+
+### Crates and docs
+
+- Adopted independent crate versioning: `clawseed-api`, `clawseed-config`, `clawseed-providers`, `clawseed-memory`, `clawseed-tools`, `clawseed-agent`, `clawseed-gateway`, and `clawseed-acp` are explicitly versioned at 0.8.0; `clawseed-memory` and `clawseed-tools` no longer inherit the workspace package version.
+- Updated `.github/workflows/crates-publish.yml` to read each crate's manifest version, publish only versions missing from crates.io in dependency order, skip unchanged crates, and support an optional manual crate filter or `crates-v*` tag trigger.
+- Updated `README.md` / `README_zh.md` news, `CLAUDE.md` MCP status, and the build-and-test, MCP, memory, platform, gateway, and ACP documentation.
+
+### Verification
+
+- Rust formatting, Clippy (`-D warnings`), all-features and no-default-features checks, release build, and 2,011 workspace tests pass via `./tools/ci-local.sh` on the release-prep commit.
+- `cargo package --locked --no-verify` succeeded for all 7 publishable crates at 0.8.0; crates-publish workflow YAML and shell script syntax validated.
+- Android `:sdk:core:test`, `:sdk:android:testDebugUnitTest`, and `:app:testDebugUnitTest` pass; one initial `MediaV2ClientTest` run hit a MockWebServer shutdown timeout and passed on rerun.
+- `assembleRelease` builds `versionCode` 32 / `versionName` 2.5.0 with `SDK_VERSION` 0.8.0 (unsigned locally, signed by CI).
+- No provider-visible prompt changes in this release prep: no added context tokens and no prompt-cache impact.
+
 ## 2.4.8 — 2026-12-20
 
 ### Android

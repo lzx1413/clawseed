@@ -13,7 +13,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.7.6"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lzx1413/clawseed"
@@ -21,15 +21,15 @@ homepage = "https://github.com/lzx1413/clawseed"
 rust-version = "1.95"
 
 [workspace.dependencies]
-clawseed-api = { version = "0.7.8", path = "crates/clawseed-api" }
-clawseed-config = { version = "0.7.7", path = "crates/clawseed-config" }
-clawseed-providers = { version = "0.7.8", path = "crates/clawseed-providers" }
-clawseed-memory = { version = "0.7.6", path = "crates/clawseed-memory" }
-clawseed-tools = { version = "0.7.6", path = "crates/clawseed-tools" }
-clawseed-agent = { version = "0.7.8", path = "crates/clawseed-agent" }
-clawseed-gateway = { version = "0.7.8", path = "crates/clawseed-gateway" }
-clawseed = { version = "0.7.6", path = "crates/clawseed" }
-clawseed-acp = { version = "0.7.6", path = "crates/clawseed-acp" }
+clawseed-api = { version = "0.8.0", path = "crates/clawseed-api" }
+clawseed-config = { version = "0.8.0", path = "crates/clawseed-config" }
+clawseed-providers = { version = "0.8.0", path = "crates/clawseed-providers" }
+clawseed-memory = { version = "0.8.0", path = "crates/clawseed-memory" }
+clawseed-tools = { version = "0.8.0", path = "crates/clawseed-tools" }
+clawseed-agent = { version = "0.8.0", path = "crates/clawseed-agent" }
+clawseed-gateway = { version = "0.8.0", path = "crates/clawseed-gateway" }
+clawseed = { version = "0.8.0", path = "crates/clawseed" }
+clawseed-acp = { version = "0.8.0", path = "crates/clawseed-acp" }
 
 # Shared external dependencies
 serde = { version = "1.0", default-features = false, features = ["derive"] }

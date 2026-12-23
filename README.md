@@ -56,7 +56,7 @@ Download the `ClawSeed-Setup-<version>-x64.exe` installer or portable ZIP from t
 
 ## News
 
-- **ClawSeed Android 2.4.8** — hardened the agent turn loop against stream errors, cancellation races, truncated tool calls and tool-iteration overruns; made the system prompt byte-stable for provider prompt caching by moving user profile, stable memory references, skill index and active skill instructions into append-only, section-delta context with resume deduplication; reduced context growth and kept internal context blocks out of Android chat bubbles, on Rust runtime 0.7.8. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.5.0** — added MCP support across the runtime, gateway and Android app (server management, tool/resource/prompt browsing, per-persona server gating, Streamable HTTP and Linux-runtime stdio); upgraded memory extraction, ranking, temporal/entity recall and embedding repair; expanded the ACP adapter and Windows desktop agent; on Rust runtime 0.8.0 with independent crate versioning. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

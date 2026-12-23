@@ -111,7 +111,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - `Agent::from_config_with_shared_components()` is used by gateway paths and reuses shared `AppState` provider, memory, observer, model, temperature, and BuiltIn tool instances.
 - Gateway has two tool registries: shared `AppState.tool_registry` for `/api/tools`, and per-agent `Agent.tool_registry` for actual dispatch.
 - Remote tools must be visible in the shared registry and injected into the per-connection agent before use.
-- MCP is not a usable capability yet. `ToolSource::Mcp` and config/schema/filtering exist, but MCP client types are stubs.
+- MCP is an outbound client capability under `[mcp]`: `stdio` and `streamable-http` tools are registered as `ToolSource::Mcp`, with resources/prompts, deferred loading, and per-persona server gating on Android.
 
 ## Conventions
 
