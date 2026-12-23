@@ -186,7 +186,7 @@ Agent2Agent server through the separate `clawseed a2a-serve` subcommand:
 
 Tasks are persisted in `<workspace>/gateway/a2a_server_tasks.db`, run through
 `LocalA2aExecutor` (real ClawSeed Agent), and stream SSE updates/progress. Optional bearer auth is configured with
-`--token-env`; non-loopback binds without a token are refused. Gateway REST
+`--token-env`; non-loopback binds without a token log a warning but are allowed. Gateway REST
 also exposes `/api/a2a/agents` (GET/POST), `/api/a2a/agents/{id}`
 (PATCH/DELETE), `/api/a2a/agents/{id}/refresh`, and the persisted task API
 under `/api/a2a/tasks` (GET list/prune POST), `/api/a2a/tasks/{id}`

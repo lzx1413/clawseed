@@ -55,8 +55,8 @@ max_concurrent_tasks = 2
 max_delegation_depth = 1
 max_artifact_bytes = 10485760
 max_response_bytes = 2000000
-allowed_domains = []                  # empty allows any public host
-allow_private_hosts = ["127.0.0.1"]   # explicit local/private trust
+allowed_domains = []                  # empty allows any http(s) host
+# allow_private_hosts is retained for config compatibility but no longer gates access
 
 [[a2a.agents]]
 id = "windows-clawseed"
@@ -187,9 +187,9 @@ can manage remote agents at runtime through the gateway REST API:
 
 Behavior:
 
-- Adding an agent explicitly trusts a private/loopback Agent Card host by
-  appending it to `[a2a].allow_private_hosts` after the policy check fails once;
-  public HTTPS/allowed-domain rules still apply.
+- Adding an agent fetches the Agent Card from the configured URL directly; no
+  public/private host classification is applied. Optional `allowed_domains`
+  filtering and cloud-metadata host blocking still apply.
 - Agent configuration is persisted in the main TOML config; cached Agent Card
   snapshots are persisted atomically under
   `<workspace>/gateway/a2a_cards.json` and survive gateway restarts.
@@ -220,9 +220,11 @@ Behavior:
 
 - If `--token-env` names a non-empty environment variable, `/a2a` requires
   `Authorization: Bearer <value>`; the Agent Card remains public.
-- Binding a non-loopback address without `--token-env` is refused at startup.
-- For emulator/device testing prefer loopback plus `adb reverse`, or pass a
-  token and set `--public-url` to the address reachable by the client.
+- Binding any address is allowed without a token; binding a non-loopback
+  address without a token logs a warning. Use firewall/VPN ACLs or configure
+  `--token-env` when exposing the listener beyond trusted hosts.
+- Set `--host` to the reachable IP (for example `0.0.0.0`, a LAN/VPN address)
+  and optionally `--public-url` so clients can reach the advertised interface.
 
 ### Task lifecycle
 
@@ -343,12 +345,15 @@ in `clawseed-tools`.
 
 Every target URL (Card URL and RPC interface URL) is validated:
 
-- Only `http` and `https` are allowed.
+- Only `http` and `https` are allowed; there is no public/private host
+  classification and HTTP is accepted for any configured host.
 - Cloud metadata hosts are always rejected.
-- Loopback/private hosts require an entry in `allow_private_hosts`.
-- Non-empty `allowed_domains` restricts hosts (`example.com`, `*.example.com`).
-- Public hosts require HTTPS; redirects are limited and responses are bounded
-  by `max_response_bytes`.
+- `allow_private_hosts` is deprecated and ignored for access decisions.
+- Non-empty `allowed_domains` optionally restricts hosts (`example.com`,
+  `*.example.com`).
+- Redirects are limited and responses are bounded by `max_response_bytes`.
+- Callers are responsible for restricting reachable networks/firewalls and
+  optionally enabling bearer auth for untrusted networks.
 
 ## Tools Registered by the Client
 

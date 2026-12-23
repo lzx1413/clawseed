@@ -417,18 +417,19 @@ async fn missing_streaming_capability_and_size_limit_are_reported() {
 }
 
 #[tokio::test]
-async fn private_host_policy_blocks_unlisted_loopback() {
+async fn loopback_and_http_are_allowed_without_allow_private_hosts() {
     let server = MockServer::start().await;
-    let mut config = A2aConfig {
+    mount_card(&server, card_value(&server, true, "1.0")).await;
+    let config = A2aConfig {
         enabled: true,
+        allow_private_hosts: Vec::new(),
         agents: vec![agent_config(&server, None)],
         ..A2aConfig::default()
     };
-    config.allow_private_hosts.clear();
     let agent = config.agents[0].clone();
     let client = A2aClient::new(config).unwrap();
-    let err = client.discover(&agent).await.unwrap_err();
-    assert_eq!(err.category(), "policy_denied");
+    let card = client.discover(&agent).await.unwrap();
+    assert_eq!(card.name, "Desktop Agent");
 }
 
 struct DummyCtx;

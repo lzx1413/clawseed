@@ -228,37 +228,16 @@ fn choose_agent_id(
     ))
 }
 
-/// Discover a card, explicitly trusting a private/loopback host if needed by
-/// appending the URL host to `allow_private_hosts` and retrying once.
+/// Discover a card using the current A2A client configuration. Host access
+/// is no longer classified as public/private; only optional allowed_domains
+/// and cloud-metadata blocking apply.
 async fn discover_for_agent(
     agent: &A2aAgentConfig,
-    mut a2a: A2aConfig,
+    a2a: A2aConfig,
 ) -> Result<(AgentCard, A2aConfig), A2aError> {
     let client = A2aClient::new(a2a.clone())?;
-    match client.discover(agent).await {
-        Ok(card) => Ok((card, a2a)),
-        Err(err) if err.category() == "policy_denied" => {
-            let Some(host) = resolve_card_url(&agent.agent_card_url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_string))
-                .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
-            else {
-                return Err(err);
-            };
-            if a2a
-                .allow_private_hosts
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&host))
-            {
-                return Err(err);
-            }
-            a2a.allow_private_hosts.push(host);
-            let client = A2aClient::new(a2a.clone())?;
-            let card = client.discover(agent).await?;
-            Ok((card, a2a))
-        }
-        Err(err) => Err(err),
-    }
+    let card = client.discover(agent).await?;
+    Ok((card, a2a))
 }
 
 #[derive(Debug, Deserialize)]
@@ -551,18 +530,7 @@ pub async fn handle_api_a2a_agent_refresh(
     let mut cache = load_card_cache(&current);
     let existing = cache.cards.get(&agent_id).cloned();
     match discover_for_agent(&agent, current.a2a.clone()).await {
-        Ok((card, updated_a2a)) => {
-            if updated_a2a.allow_private_hosts != current.a2a.allow_private_hosts {
-                let mut new_config = current.clone();
-                new_config.a2a = updated_a2a;
-                new_config.a2a.enabled = current.a2a.enabled;
-                if let Err(error) = new_config.save() {
-                    tracing::warn!(%error, "failed to persist A2A private-host trust update");
-                } else {
-                    *state.config.lock() = new_config.clone();
-                    sync_a2a_tools(&state, &new_config);
-                }
-            }
+        Ok((card, _updated_a2a)) => {
             let snapshot = CardSnapshot {
                 agent_card_url: agent.agent_card_url.clone(),
                 fetched_at: Some(now_iso()),

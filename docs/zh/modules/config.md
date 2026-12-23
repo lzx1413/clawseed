@@ -75,8 +75,8 @@ pub struct A2aConfig {
     pub max_delegation_depth: u32,      // 默认 1
     pub max_artifact_bytes: usize,      // 默认 10 MiB
     pub max_response_bytes: usize,      // 默认 2 MB
-    pub allowed_domains: Vec<String>,   // 空表示允许任意公网主机
-    pub allow_private_hosts: Vec<String>,
+    pub allowed_domains: Vec<String>,   // 空表示允许任意 http(s) 主机
+    pub allow_private_hosts: Vec<String>, // 已废弃的兼容字段
     pub agents: Vec<A2aAgentConfig>,
     pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
     pub server: A2aServerConfig,
@@ -122,7 +122,6 @@ pub struct A2aAuthProfileConfig {
 ```toml
 [a2a]
 enabled = true
-allow_private_hosts = ["127.0.0.1"]
 
 [[a2a.agents]]
 id = "windows-clawseed"

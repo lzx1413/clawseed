@@ -76,8 +76,8 @@ pub struct A2aConfig {
     pub max_delegation_depth: u32,      // default 1
     pub max_artifact_bytes: usize,      // default 10 MiB
     pub max_response_bytes: usize,      // default 2 MB
-    pub allowed_domains: Vec<String>,   // empty allows any public host
-    pub allow_private_hosts: Vec<String>,
+    pub allowed_domains: Vec<String>,   // empty allows any http(s) host
+    pub allow_private_hosts: Vec<String>, // deprecated compatibility field
     pub agents: Vec<A2aAgentConfig>,
     pub auth_profiles: HashMap<String, A2aAuthProfileConfig>,
     pub server: A2aServerConfig,
@@ -123,7 +123,6 @@ Example:
 ```toml
 [a2a]
 enabled = true
-allow_private_hosts = ["127.0.0.1"]
 
 [[a2a.agents]]
 id = "windows-clawseed"

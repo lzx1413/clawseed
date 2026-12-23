@@ -1833,11 +1833,11 @@ pub async fn run_server(config: Config, options: A2aServerOptions) -> anyhow::Re
                 options.host, options.port
             )
         })?;
-    let is_loopback = addr.ip().is_loopback();
-    if !is_loopback && token.is_none() {
-        anyhow::bail!(
-            "refusing to bind non-loopback A2A address {addr} without authentication; \
-             bind 127.0.0.1 and use adb reverse, or configure --token-env"
+    if !addr.ip().is_loopback() && token.is_none() {
+        tracing::warn!(
+            address = %addr,
+            "A2A server is binding a non-loopback address without bearer authentication; \
+             restrict access with firewall/VPN ACLs or configure --token-env"
         );
     }
     let listener = TcpListener::bind(addr)

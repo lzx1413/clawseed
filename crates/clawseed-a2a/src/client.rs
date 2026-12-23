@@ -1,7 +1,6 @@
 //! A2A v1 JSON-RPC/HTTP+SSE client.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -631,16 +630,6 @@ pub fn validate_target_url(raw: &str, config: &A2aConfig) -> Result<Url, A2aErro
             "cloud metadata host is not allowed: {host}"
         )));
     }
-    let private = is_private_host(&host);
-    let private_allowed = config
-        .allow_private_hosts
-        .iter()
-        .any(|entry| host_matches(&host, entry));
-    if private && !private_allowed {
-        return Err(A2aError::BlockedUrl(format!(
-            "private or loopback host is not allowlisted: {host}"
-        )));
-    }
     if !config.allowed_domains.is_empty()
         && !config
             .allowed_domains
@@ -650,11 +639,6 @@ pub fn validate_target_url(raw: &str, config: &A2aConfig) -> Result<Url, A2aErro
         return Err(A2aError::BlockedUrl(format!(
             "host is not in allowed_domains: {host}"
         )));
-    }
-    if url.scheme() == "http" && !private {
-        return Err(A2aError::BlockedUrl(
-            "HTTPS is required for non-local hosts".into(),
-        ));
     }
     Ok(url)
 }
@@ -686,44 +670,6 @@ fn is_metadata_host(host: &str) -> bool {
     )
 }
 
-fn is_private_host(host: &str) -> bool {
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host.ends_with(".home.arpa")
-    {
-        return true;
-    }
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => is_private_v4(ip),
-        Ok(IpAddr::V6(ip)) => is_private_v6(ip),
-        Err(_) => false,
-    }
-}
-
-fn is_private_v4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || octets[0] == 0
-        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
-}
-
-fn is_private_v6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    if ip.is_loopback() || ip.is_unspecified() {
-        return true;
-    }
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_private_v4(mapped);
-    }
-    (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,14 +679,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_private_and_metadata_hosts_by_default() {
+    fn allows_any_http_or_https_host_except_metadata() {
         let config = default_config();
-        assert_eq!(
-            validate_target_url("http://127.0.0.1:8080/a2a", &config)
-                .unwrap_err()
-                .category(),
-            "policy_denied"
-        );
+        assert!(validate_target_url("http://127.0.0.1:8080/a2a", &config).is_ok());
+        assert!(validate_target_url("http://192.168.1.20:18080", &config).is_ok());
+        assert!(validate_target_url("http://example.com/a2a", &config).is_ok());
+        assert!(validate_target_url("https://example.com/a2a", &config).is_ok());
         assert_eq!(
             validate_target_url("https://169.254.169.254/latest", &config)
                 .unwrap_err()
@@ -753,30 +697,23 @@ mod tests {
                 .category(),
             "policy_denied"
         );
-        assert_eq!(
-            validate_target_url("https://example.com/a2a", &config)
-                .unwrap()
-                .host_str(),
-            Some("example.com")
-        );
+        assert!(validate_target_url("ftp://example.com/a2a", &config).is_err());
     }
 
     #[test]
-    fn requires_https_for_public_http_and_honors_allowlists() {
-        let config = default_config();
-        assert!(validate_target_url("http://example.com/a2a", &config).is_err());
-
+    fn optional_allowed_domains_still_filters_hosts() {
         let mut config = default_config();
         config.allowed_domains = vec!["*.example.com".into()];
+        assert!(validate_target_url("http://api.example.com/a2a", &config).is_ok());
         assert!(validate_target_url("https://api.example.com/a2a", &config).is_ok());
         assert!(validate_target_url("https://example.com/a2a", &config).is_err());
         assert!(validate_target_url("https://evil.test/a2a", &config).is_err());
 
+        // allow_private_hosts is accepted for config compatibility but does
+        // not gate access or override metadata blocking.
         let mut config = default_config();
         config.allow_private_hosts = vec!["127.0.0.1".into()];
-        assert!(validate_target_url("http://127.0.0.1:8080/a2a", &config).is_ok());
-        assert!(validate_target_url("http://localhost:8080/a2a", &config).is_err());
-        // Metadata is blocked even when private hosts are allowed.
+        assert!(validate_target_url("http://localhost:8080/a2a", &config).is_ok());
         config.allow_private_hosts.push("169.254.169.254".into());
         assert!(validate_target_url("http://169.254.169.254/latest", &config).is_err());
     }

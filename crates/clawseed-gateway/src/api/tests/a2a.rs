@@ -96,13 +96,6 @@ async fn a2a_agent_crud_persists_card_and_syncs_tools() {
                 .allowed_skills
                 .contains(&"assistant".to_string())
         );
-        assert!(
-            config
-                .a2a
-                .allow_private_hosts
-                .iter()
-                .any(|host| host == "127.0.0.1")
-        );
     }
     assert!(config_path.exists());
     assert!(tmp.path().join("gateway/a2a_cards.json").exists());

@@ -54,8 +54,8 @@ max_concurrent_tasks = 2
 max_delegation_depth = 1
 max_artifact_bytes = 10485760
 max_response_bytes = 2000000
-allowed_domains = []                  # 空表示允许任意公网主机
-allow_private_hosts = ["127.0.0.1"]   # 显式信任的本机/私网主机
+allowed_domains = []                  # 空表示允许任意 http(s) 主机
+# allow_private_hosts 仅为配置兼容保留，不再参与访问限制
 
 [[a2a.agents]]
 id = "windows-clawseed"
@@ -179,9 +179,8 @@ REST API 在运行时管理远端 Agent：
 
 行为说明：
 
-- 添加 Agent 时如果私有/回环 Agent Card 主机被策略拦截，会在显式添加操作中
-  将该主机追加到 `[a2a].allow_private_hosts` 后重试一次；公网 HTTPS 与域名
-  白名单规则保持不变。
+- 添加 Agent 时直接按配置的 URL 拉取 Agent Card，不再区分公网/私网主机；仅保留
+  可选的 `allowed_domains` 过滤和云元数据地址拦截。
 - Agent 配置保存到主 TOML 配置；缓存的 Agent Card 快照原子写入
   `<workspace>/gateway/a2a_cards.json`，服务重启后仍可读取。
 - 每次变更都会根据新的 `[a2a]` 配置重建固定 A2A 工具，标记为
@@ -210,9 +209,10 @@ REST API 在运行时管理远端 Agent：
 
 - 如果 `--token-env` 指向非空环境变量，`/a2a` 要求
   `Authorization: Bearer <value>`；Agent Card 仍公开。
-- 绑定非回环地址且未配置 `--token-env` 时，服务端拒绝启动。
-- 模拟器/设备测试推荐使用回环地址配合 `adb reverse`，或者配置 token 并将
-  `--public-url` 设置为客户端可达地址。
+- 任意地址都可以无 token 绑定；绑定非回环地址且未配置 token 时仅记录警告。
+  对外暴露时请使用防火墙/VPN ACL，或配置 `--token-env`。
+- 将 `--host` 设置为客户端可达的 IP（如 `0.0.0.0`、局域网/VPN 地址），并可配置
+  `--public-url` 让 Card 发布可达接口地址。
 
 ### 任务生命周期
 
@@ -310,11 +310,12 @@ REST API 在运行时管理远端 Agent：
 
 每个目标 URL（Agent Card URL 与 RPC 接口 URL）都会校验：
 
-- 只允许 `http`/`https`；
+- 只允许 `http`/`https`；不再区分公网/私网，任意配置主机都允许 HTTP；
 - 始终拒绝云元数据主机；
-- 回环/私网地址必须在 `allow_private_hosts` 中；
-- `allowed_domains` 非空时限制主机名（支持 `example.com`、`*.example.com`）；
-- 公网主机强制 HTTPS；限制重定向次数并按 `max_response_bytes` 限制响应大小。
+- `allow_private_hosts` 已废弃，不再影响访问判断；
+- `allowed_domains` 非空时可限制主机名（支持 `example.com`、`*.example.com`）；
+- 限制重定向次数并按 `max_response_bytes` 限制响应大小；
+- 网络可达范围与访问控制由部署方通过防火墙/网络策略和可选 Bearer 鉴权负责。
 
 ## 客户端注册的工具
 

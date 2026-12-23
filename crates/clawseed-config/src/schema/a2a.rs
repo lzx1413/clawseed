@@ -25,12 +25,13 @@ pub struct A2aConfig {
     /// Maximum JSON/SSE response bytes read from a remote agent.
     #[serde(default = "default_max_response_bytes")]
     pub max_response_bytes: usize,
-    /// Optional outbound host allowlist. Empty allows any public host.
+    /// Optional outbound host allowlist. Empty allows any http(s) host.
     /// Supports exact hosts and `*.example.com` suffixes.
     #[serde(default)]
     pub allowed_domains: Vec<String>,
-    /// Private/loopback hosts explicitly trusted for local agents. Cloud
-    /// metadata hosts are always rejected even if listed here.
+    /// Deprecated compatibility field. Hosts are no longer classified as
+    /// public/private; this list is parsed but no longer gates outbound A2A
+    /// access. Cloud metadata hosts remain blocked regardless.
     #[serde(default)]
     pub allow_private_hosts: Vec<String>,
     /// Configured remote agents.
