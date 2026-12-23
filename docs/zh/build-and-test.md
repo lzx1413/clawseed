@@ -384,32 +384,34 @@ cargo test -- --ignored
 
 `clawseed-api` → `clawseed-config` → `clawseed-providers` → `clawseed-memory` → `clawseed-tools` → `clawseed-agent` → `clawseed-gateway`
 
-`clawseed` 是私有二进制 crate（`publish = false`），不会上传。
+`clawseed` 与 `clawseed-acp` 是私有 crate（`publish = false`），不会上传。
+
+crate 采用独立版本号：每个 crate 在自己的 `Cargo.toml` 中声明显式 `version`，`[workspace.dependencies]` 中记录对应内部依赖版本。每次发布只 bump 并发布有改动的 crate；Android 展示的 `SDK_VERSION` 跟随 `clawseed-agent` 版本。
 
 ### 触发方式
 
-- 手动：**Actions → Publish Crates → Run workflow**，可选填写 `version` 与 `dry_run`。
-- Tag：推送 `crates-v<version>` tag，例如 `crates-v0.7.6`。不要使用 `v*` tag，因为 `v*` 会触发 Android APK workflow。
+- 手动：**Actions → Publish Crates → Run workflow**，可选填写 `crate`（逗号分隔的 crate 名称；留空处理全部 crate）与 `dry_run`。
+- Tag：推送 `crates-v*` tag（例如 `crates-v0.8.0`），发布所有 manifest 版本尚未出现在 crates.io 的 crate。不要使用 `v*` tag，因为 `v*` 会触发 Android APK workflow。
 
 ### 配置
 
 - 在仓库 Secrets 中添加 `CARGO_REGISTRY_TOKEN`，使用具备 publish-new 和 publish-update 权限的 crates.io API token。
 - 如需人工审批，创建名为 `crates-io` 的 GitHub Environment 并配置 required reviewers。
-- 运行前保证 `[workspace.package] version` 与 `[workspace.dependencies]` 中内部依赖版本一致。
+- 发布前只 bump 有改动的 crate 版本，并保证该 crate 的 `version` 与 `[workspace.dependencies]` 中对应条目一致。
 
-workflow 会校验输入版本 / tag 是否与 `Cargo.toml` 一致，使用 `cargo package --workspace --locked --no-verify` 预检查打包，然后按顺序执行 `cargo publish --locked`，并在确认前一个 crate 已出现在 crates.io sparse index 后再发布下一个。已发布的版本会自动跳过，失败后可重新运行续传；dry run 仅执行打包检查。crates.io 对新 crate 的发布限流为 burst 5 个、之后每 10 分钟恢复 1 个额度；workflow 会识别限流错误并自动等待重试。
+对每个选中的 crate，workflow 会读取其 manifest 版本并查询 crates.io sparse index：版本已发布则直接跳过（未更新的 crate 不会重发）；版本尚未发布时，使用 `cargo package --locked --no-verify -p <crate>` 预检查打包，再执行 `cargo publish --locked`，并等待该版本出现在 sparse index 后才按依赖顺序发布下一个 crate。失败后可重新运行续传；dry run 仅执行打包检查。crates.io 对新 crate 的发布限流为 burst 5 个、之后每 10 分钟恢复 1 个额度；workflow 会识别限流错误并自动等待重试。
 
 等效手动命令：
 
 ```bash
 cargo login
 cargo publish --locked -p clawseed-api
-# 等待该版本在 crates.io index 可见
+# 等待新版本在 crates.io index 可见
 cargo publish --locked -p clawseed-config
-# 按依赖顺序继续
+# 仅按依赖顺序发布版本有变化的 crate
 ```
 
-crates.io 可能对新 crate 发布限流；workflow 会自动处理限流等待重试，手动重新运行也会跳过已发布的 crate。
+crates.io 可能对新 crate 发布限流；workflow 会自动处理限流等待重试，手动重新运行也会跳过已发布的版本。
 
 ## 代码质量工具
 

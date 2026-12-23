@@ -3,8 +3,8 @@ name: Publish Crates
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Version to publish (must match Cargo.toml; empty uses the workspace version)
+      crate:
+        description: Comma-separated crate names to publish (empty publishes every crate with an unpublished version)
         required: false
         default: ''
         type: string
@@ -29,7 +29,7 @@ env:
 
 jobs:
   publish:
-    name: Publish workspace crates
+    name: Publish updated crates
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: crates-io
@@ -44,49 +44,11 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Resolve and validate version
-        id: version
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version || '' }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run || false }}
-        run: |
-          set -euo pipefail
-          MANIFEST_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
-          if [[ -z "${MANIFEST_VERSION}" ]]; then
-            echo "::error::Unable to resolve workspace version from Cargo.toml"
-            exit 1
-          fi
-
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            if [[ "${GITHUB_REF_NAME}" != crates-v* ]]; then
-              echo "::error::Unexpected tag ${GITHUB_REF_NAME}; expected crates-v<version>"
-              exit 1
-            fi
-            VERSION="${GITHUB_REF_NAME#crates-v}"
-            DRY_RUN="false"
-          else
-            VERSION="${INPUT_VERSION:-${MANIFEST_VERSION}}"
-            DRY_RUN="${INPUT_DRY_RUN}"
-          fi
-
-          if [[ "${VERSION}" != "${MANIFEST_VERSION}" ]]; then
-            echo "::error::Requested version ${VERSION} does not match Cargo.toml workspace version ${MANIFEST_VERSION}"
-            exit 1
-          fi
-
-          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "dry_run=${DRY_RUN}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved version ${VERSION} (dry_run=${DRY_RUN})"
-
-      - name: Verify workspace packages
-        run: cargo package --workspace --locked --no-verify
-
       - name: Publish crates in dependency order
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+          INPUT_CRATE: ${{ inputs.crate || '' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run || false }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
@@ -100,17 +62,41 @@ jobs:
             clawseed-gateway
           )
 
-          if [[ "${DRY_RUN}" == "true" ]]; then
-            echo "Dry run enabled; skipping crates.io upload."
-            exit 0
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            DRY_RUN="false"
+          else
+            DRY_RUN="${INPUT_DRY_RUN}"
           fi
 
-          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
-            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured."
-            exit 1
+          declare -A VERSIONS=()
+          while read -r name version; do
+            VERSIONS["${name}"]="${version}"
+          done < <(
+            cargo metadata --no-deps --format-version 1 \
+              | python3 -c 'import json, sys; d = json.load(sys.stdin); [print(p["name"], p["version"]) for p in d["packages"]]'
+          )
+
+          declare -A REQUESTED=()
+          if [[ -n "${INPUT_CRATE}" ]]; then
+            IFS=',' read -ra RAW_CRATES <<< "${INPUT_CRATE}"
+            for raw in "${RAW_CRATES[@]}"; do
+              name="${raw//[[:space:]]/}"
+              if [[ -z "${name}" ]]; then
+                continue
+              fi
+              if [[ -z "${VERSIONS[${name}]:-}" ]]; then
+                echo "::error::Unknown crate: ${name}"
+                exit 1
+              fi
+              if [[ " ${CRATES[*]} " != *" ${name} "* ]]; then
+                echo "::error::Crate is not publishable: ${name}"
+                exit 1
+              fi
+              REQUESTED["${name}"]=1
+            done
           fi
 
-          version_in_index() {
+          index_url() {
             local crate="$1"
             local len=${#crate}
             local prefix
@@ -120,25 +106,32 @@ jobs:
               3) prefix="3/${crate:0:1}" ;;
               *) prefix="${crate:0:2}/${crate:2:2}" ;;
             esac
+            printf 'https://index.crates.io/%s/%s' "${prefix}" "${crate}"
+          }
 
+          version_in_index() {
+            local crate="$1"
+            local version="$2"
             local index
-            index="$(curl -fsS -A "clawseed-crates-publish" \
-              "https://index.crates.io/${prefix}/${crate}" 2>/dev/null)" || return 1
-            grep -Fq "\"vers\":\"${VERSION}\"" <<< "${index}"
+            if ! index="$(curl -fsS -A "clawseed-crates-publish" "$(index_url "${crate}")" 2>/dev/null)"; then
+              return 1
+            fi
+            grep -Fq "\"vers\":\"${version}\"" <<< "${index}"
           }
 
           wait_for_version() {
             local crate="$1"
+            local version="$2"
             local attempt
             for attempt in $(seq 1 60); do
-              if version_in_index "${crate}"; then
-                echo "${crate} ${VERSION} is available in the crates.io sparse index."
+              if version_in_index "${crate}" "${version}"; then
+                echo "${crate} ${version} is available in the crates.io sparse index."
                 return 0
               fi
-              echo "Waiting for ${crate} ${VERSION} in the crates.io sparse index (${attempt}/60)..."
+              echo "Waiting for ${crate} ${version} in the crates.io sparse index (${attempt}/60)..."
               sleep 10
             done
-            echo "::error::Timed out waiting for ${crate} ${VERSION} in the crates.io sparse index."
+            echo "::error::Timed out waiting for ${crate} ${version} in the crates.io sparse index."
             return 1
           }
 
@@ -167,14 +160,44 @@ jobs:
             return 1
           }
 
+          TO_PUBLISH=()
           for crate in "${CRATES[@]}"; do
-            if version_in_index "${crate}"; then
-              echo "${crate} ${VERSION} is already published; skipping."
+            if (( ${#REQUESTED[@]} > 0 )) && [[ -z "${REQUESTED[${crate}]:-}" ]]; then
+              continue
+            fi
+            version="${VERSIONS[${crate}]}"
+            if version_in_index "${crate}" "${version}"; then
+              echo "${crate} ${version} is already published; skipping unchanged version."
+              continue
+            fi
+            echo "${crate} ${version} is not published yet; queued."
+            TO_PUBLISH+=("${crate}@${version}")
+          done
+
+          if (( ${#TO_PUBLISH[@]} == 0 )); then
+            echo "No crate versions need publishing."
+            exit 0
+          fi
+
+          if [[ "${DRY_RUN}" != "true" && -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured."
+            exit 1
+          fi
+
+          for entry in "${TO_PUBLISH[@]}"; do
+            crate="${entry%@*}"
+            version="${entry##*@}"
+            echo "::group::Packaging check ${crate} ${version}"
+            cargo package --locked --no-verify -p "${crate}"
+            echo "::endgroup::"
+
+            if [[ "${DRY_RUN}" == "true" ]]; then
+              echo "Dry run enabled; skipping upload of ${crate} ${version}."
               continue
             fi
 
-            echo "::group::Publishing ${crate} ${VERSION}"
+            echo "::group::Publishing ${crate} ${version}"
             publish_with_rate_limit_retry "${crate}"
             echo "::endgroup::"
-            wait_for_version "${crate}"
+            wait_for_version "${crate}" "${version}"
           done

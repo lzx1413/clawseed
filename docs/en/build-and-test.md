@@ -385,36 +385,38 @@ All five jobs run on ubuntu-latest with Rust 1.95.0. Lint is the fast gate; Buil
 
 ## Publishing Crates
 
-The **Publish Crates** workflow (`.github/workflows/crates-publish.yml`) uploads the publishable workspace crates to crates.io in dependency order:
+The **Publish Crates** workflow (`.github/workflows/crates-publish.yml`) uploads publishable workspace crates to crates.io in dependency order:
 
 `clawseed-api` → `clawseed-config` → `clawseed-providers` → `clawseed-memory` → `clawseed-tools` → `clawseed-agent` → `clawseed-gateway`
 
-`clawseed` is the private binary crate (`publish = false`) and is not uploaded.
+`clawseed` and `clawseed-acp` are private crates (`publish = false`) and are not uploaded.
+
+Crates are versioned independently: each crate has its own explicit `version` in its `Cargo.toml`, and `[workspace.dependencies]` records the matching version for each internal dependency. A release only bumps and publishes the crates that changed. The Android app's displayed `SDK_VERSION` tracks `clawseed-agent`.
 
 ### Triggers
 
-- Manual: **Actions → Publish Crates → Run workflow**, optionally providing `version` and `dry_run`.
-- Tag: push a `crates-v<version>` tag, for example `crates-v0.7.6`. Do not use `v*` tags, which trigger the Android APK workflow.
+- Manual: **Actions → Publish Crates → Run workflow**, optionally providing `crate` (comma-separated crate names; empty processes all crates) and `dry_run`.
+- Tag: push a `crates-v*` tag (for example `crates-v0.8.0`) to publish every crate whose manifest version is not yet on crates.io. Do not use `v*` tags, which trigger the Android APK workflow.
 
 ### Configuration
 
 - Add a repository secret `CARGO_REGISTRY_TOKEN` containing a crates.io API token with publish-new and publish-update permissions.
 - Create a GitHub Environment named `crates-io` with required reviewers if manual approval is desired.
-- Keep `[workspace.package] version` and the internal dependency versions in `[workspace.dependencies]` in sync before running the workflow.
+- Bump the version of each crate that changed and keep its `version` and its `[workspace.dependencies]` entry in sync before running the workflow.
 
-The workflow checks that the requested version (or tag) matches `Cargo.toml`, validates packaging with `cargo package --workspace --locked --no-verify`, then publishes each crate with `cargo publish --locked` after confirming the previous crate is visible in the crates.io sparse index. Already-published versions are skipped, so a failed run can be resumed; a dry run only performs the packaging check. crates.io allows a burst of 5 new crates and then refills one new-crate slot every 10 minutes; the workflow detects rate-limit errors, waits, and retries automatically.
+For each selected crate, the workflow reads its manifest version and checks the crates.io sparse index. If that version is already published, the crate is skipped (so unchanged crates are not republished). For versions that are not yet published, it validates packaging with `cargo package --locked --no-verify -p <crate>`, publishes with `cargo publish --locked`, and waits until the version is visible in the sparse index before moving to the next crate in dependency order. A failed run can be resumed and a dry run only performs the packaging checks. crates.io allows a burst of 5 new crates and then refills one new-crate slot every 10 minutes; the workflow detects rate-limit errors, waits, and retries automatically.
 
 Manual equivalent:
 
 ```bash
 cargo login
 cargo publish --locked -p clawseed-api
-# wait until the version is visible in the crates.io index
+# wait until the new version is visible in the crates.io index
 cargo publish --locked -p clawseed-config
-# continue in dependency order
+# continue in dependency order for the crates whose versions changed
 ```
 
-crates.io may rate-limit new crate publishing; the workflow handles this automatically, and a manual re-run also skips already-published crates.
+crates.io may rate-limit new crate publishing; the workflow handles this automatically, and a manual re-run also skips already-published versions.
 
 ## Code Quality Tools
 
