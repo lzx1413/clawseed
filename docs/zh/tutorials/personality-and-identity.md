@@ -209,14 +209,10 @@ SystemPromptBuilder
   ├── ToolsSection          — 可用工具描述
   ├── MemorySection         — 长期记忆使用指引
   ├── SafetySection         — 安全规则（感知自主等级）
-  ├── ToolHonestySection    — 工具诚实性约束
-  ├── SkillsIndexSection    — 技能索引
-  ├── UserProfileSection    — 用户画像（身份/偏好/目标等权威当前状态）
-  ├── StableMemorySection   — 稳定核心记忆的检索键
-  └── ActiveSkillsSection   — 当前激活的技能
+  └── ToolHonestySection    — 工具诚实性约束
 ```
 
-> `DateTimeSection` 已移除：当前时间改为以 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀附加在每条用户消息前，使系统提示保持 100% 稳定，便于 Provider 前缀缓存。
+> 可变上下文（Skill 索引、用户画像、稳定记忆引用、已激活 Skill 指令）不放在系统提示中：Skill 索引、画像和稳定记忆引用在对应节变化时以 `[Context]` / `[Context update]` 增量追加到最新用户消息；激活的 Skill 指令放在 `Skill` 工具结果中。这样缓存的系统提示前缀保持字节稳定。当前时间以 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀附加在每条用户消息前。
 
 `IdentitySection` 是 `PromptSection` 的实现，按上述优先级选取唯一身份来源（互斥，不叠加）：
 1. AIEOS 配置且渲染成功 → 仅返回 AIEOS 身份

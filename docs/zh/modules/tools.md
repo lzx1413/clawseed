@@ -10,7 +10,9 @@ ClawSeed 的动态工具也采用 CETP 语义：Linux Runtime 中的 Python/Node
 
 Linux Runtime 插件目录包含 manifest，声明入口、协议版本、运行时、工作区/网络权限和资源限制；Gateway/Agent 只注册通过校验且满足配置白名单的插件。插件以独立子进程运行，通过 CETP over stdio 返回工具规格和执行结果。
 
-`permissions.workspace` 有四种取值：`none` 不映射；`read` 把整棵 workspace 复制为临时快照并以 `/workspace` 提供，写入落在副本上并在进程结束后丢弃；`write` 直接挂载真实 workspace；`fetch` 不挂载 `/workspace` 也不做快照，由宿主在启动插件前，把 `permissions.workspace_paths` 白名单内、且被工具 JSON Schema 中 `x-clawseed-workspace-path: true` 标注的参数所请求的单个文件，复制进 `/plugin/.clawseed-input/<call_id>/workspace/`，并通过 `params.context.workspace_files` 告知插件。`fetch` 只复制常规文件，拒绝目录与任何符号链接分量，默认每次调用 64 MiB、20 个文件，单文件上限 32 MiB；越权或超配额在进程启动前失败。契约细节见[插件开发计划](../plugin-development-plan.md)。
+`permissions.workspace` 有四种取值：`none` 不映射；`read` 把整棵 workspace 复制为临时快照并以 `/workspace` 提供，写入落在副本上并在进程结束后丢弃；`write` 直接挂载真实 workspace；`fetch` 不挂载 `/workspace` 也不做快照，由宿主在启动插件前，把 `permissions.workspace_paths` 白名单内、且被工具 JSON Schema 中 `x-clawseed-workspace-path: true` 标注的参数所请求的单个文件，复制进 `/plugin/.clawseed-input/<call_id>/workspace/`，并通过 `params.context.workspace_files` 告知插件。`fetch` 只复制常规文件，拒绝目录与任何符号链接分量，默认每次调用 64 MiB、20 个文件，单文件上限 32 MiB；越权或超配额在进程启动前失败，错误码为 `WORKSPACE_FETCH_DENIED`、`WORKSPACE_FETCH_NOT_FOUND`、`WORKSPACE_FETCH_NOT_FILE`、`WORKSPACE_FETCH_TOO_LARGE` 或 `WORKSPACE_FETCH_QUOTA`。
+
+`params.context.workspace_files` 始终存在，每项包含 `path`、`guest_path`、`name`、`size_bytes`、`sha256`，可带 `excerpt`（最多 2000 个 UTF-8 字符）。`plugin_validate` 使用与实际执行一致的 Linux runtime（tawcroot 优先，失败回退 PRoot），runtime 未就绪时直接报错，不回退宿主；guest 解释器为 `/opt/python/bin/python3` 和 `/opt/node/bin/node`，不是宿主的 `python3`/`node`。CETP stdio 使用 JSONL：`negotiate` 返回 `selected_version` 和 `session_token`，`list_tools` 返回 `parameters`（不是 `inputSchema`），`execute_tool` 使用 `params.tool_name` 和 `params.args`，日志只写 stderr。`plugin_create` 成功后自动重载；手工编辑入口文件后调用 `POST /api/plugins/reload`。详见 [Gateway 模块](gateway.md) 与 [CETP v2](../external-tool-protocol-v2.md)。
 
 Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工具；这些工具由 SDK 发现后包装为 RemoteTool，和内置工具使用同一个 Agent 调度路径。CETP v1/v2 的 Android 传输规范见[外部工具协议](../external-tool-protocol.md)。
 

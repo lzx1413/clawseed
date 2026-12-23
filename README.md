@@ -32,8 +32,8 @@ The same Rust runtime also ships as a Windows x64 **ACP v1 stdio agent backend f
 - **dsh-Go desktop ACP agent** — Windows x64 `clawseed acp` stdio backend with session resume, permissions, images, streaming tool progress, model/thought-level config, and dsh-Go model-channel environment integration
 - **Streaming chat with rich media** — content-addressed media for images, audio, video, and documents (PDF, DOCX, Markdown, text, CSV), with streamed uploads, resumable reads, LaTeX, Markdown, tables, and code highlighting
 - **Personas** — focused assistants with their own personality, model, thinking mode, memory, tools, skills, plugin admission, and a generated workspace
-- **Skills** — reusable multi-step workflows loaded on demand, permission-scoped, and kept active across context compaction
-- **Memory that accumulates** — conversation memory, a structured user profile, and knowledge-graph memory across sessions
+- **Skills** — reusable multi-step workflows loaded on demand, permission-scoped, and appended to conversation history as tool results
+- **Memory that accumulates** — conversation memory, a structured user profile, and a manually maintained knowledge graph
 - **Scheduled tasks & voice** — repeatable scheduled prompts (daily / weekday / once) and optional text-to-speech playback
 - **Cross-app tools** — capabilities exposed by other Android apps through CETP, such as Jiucaihua portfolio and market data
 - **On-device & Linux tools** — device info and location built in; an optional arm64 or x86_64 Linux runtime runs Python/Node.js plugins and CLI tools, with plugin hot-reload and per-call file staging

@@ -209,14 +209,10 @@ SystemPromptBuilder
   ├── ToolsSection          — Available tool descriptions
   ├── MemorySection         — Long-term memory usage guidance
   ├── SafetySection         — Safety rules (autonomy-level-aware)
-  ├── ToolHonestySection    — Tool honesty constraints
-  ├── SkillsIndexSection    — Skills index
-  ├── UserProfileSection    — User profile (authoritative current state of identity/preferences/goals)
-  ├── StableMemorySection   — Lookup keys for stable core memories
-  └── ActiveSkillsSection   — Currently active skills
+  └── ToolHonestySection    — Tool honesty constraints
 ```
 
-> `DateTimeSection` has been removed: the current time is now prefixed to each user message as `[YYYY-MM-DD HH:MM:SS TZ]`, keeping the system prompt 100% stable for provider prefix caching.
+> Mutable context (skill index, user profile, stable memory references, and activated skill instructions) is not placed in the system prompt. The skill index, profile, and stable-memory references are appended to the newest user message as `[Context]` / `[Context update]` deltas when their section changes; activated skill instructions are returned in the `Skill` tool result. This keeps the cached system-prompt prefix byte-stable. The current time is prefixed to each user message as `[YYYY-MM-DD HH:MM:SS TZ]`.
 
 The `IdentitySection` is a `PromptSection` implementation that picks a single identity source by the priority above (mutually exclusive, never stacked):
 1. AIEOS configured and rendered successfully → return the AIEOS identity only

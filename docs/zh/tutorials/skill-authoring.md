@@ -4,7 +4,7 @@
 
 ## 什么是 Skill？
 
-Skill 是一个包含 `manifest.toml`（元数据）和 `SKILL.md`（工作流指令）的目录。当 LLM 遇到匹配 Skill 触发词的用户请求时，会调用 `Skill` 工具将完整指令加载到系统提示中。
+Skill 是一个包含 `manifest.toml`（元数据）和 `SKILL.md`（工作流指令）的目录。当 LLM 遇到匹配 Skill 触发词的用户请求时，会调用 `Skill` 工具；完整指令作为工具结果返回并追加到对话历史。系统提示保持静态，使已缓存前缀的字节保持稳定。
 
 Skill 编排工具 —— 它们不定义新工具。Skill 告诉 LLM *如何*使用现有工具完成多步骤工作流。
 
@@ -95,7 +95,7 @@ You are a systematic code reviewer. Follow this workflow for every review.
 - **定义清晰的步骤顺序。** 编号步骤引导 LLM 按工作流执行。
 - **包含判断条件。** 告诉 LLM 何时继续、何时询问用户、何时停止。
 - **设定范围边界。** 说明 Skill 不做什么，防止范围蔓延。
-- **保持简洁。** SKILL.md 中的每个 token 在激活时都会添加到系统提示中。
+- **保持简洁。** SKILL.md 中的每个 token 在激活时会通过 `Skill` 工具结果追加到历史，因此加载的指令应尽量精简。
 
 ## 第 4 步：添加 Frontmatter（可选）
 
@@ -126,7 +126,7 @@ You are a systematic code reviewer...
 clawseed chat
 ```
 
-Skill 索引包含在系统提示中。你应该看到类似内容：
+Skill 索引会在 skills 节变化时作为动态上下文注入最新用户消息（不属于系统提示）。你应该看到类似内容：
 
 ```xml
 <available_skills>
@@ -235,5 +235,5 @@ max_active = 3  # 较小的上下文窗口可减小此值
 | 激活失败，权限错误 | 在配置中添加所需工具，或从 Skill 中移除该权限 |
 | 激活失败，max_active 限制 | 先停用一个已激活的 Skill，或在配置中增加 `max_active` |
 | Skill 指令未被遵循 | 改进 SKILL.md —— 更具体地描述步骤和判断条件 |
-| 多轮对话后 Skill 内容丢失 | 这不应该发生 —— 激活的 Skill 持久化在系统提示中，而非对话历史 |
+| 多轮对话后 Skill 内容丢失 | 查看对话历史中较早的 `Skill` 工具结果（正常上下文压缩可能摘要旧消息，因此 SKILL.md 应保持简洁） |
 | 日志中出现 `[[tools]]` 警告 | 从 manifest.toml 中移除已弃用的 `[[tools]]` 部分 —— 它会被忽略 |

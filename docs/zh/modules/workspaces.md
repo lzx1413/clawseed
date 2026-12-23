@@ -38,8 +38,10 @@ config.workspace_dir  (锚点，固定)
 ├── MEMORY_SNAPSHOT.md         记忆快照，brain.db 缺失时冷启动水合（snapshot.rs）
 ├── gateway/                   ← 内部状态
 │   ├── sessions.db            会话/消息/呈现/指标/时间线
-│   ├── workspaces.json        workspace 注册表（workspace_registry.rs）
-│   └── images/                会话图片资产（session_sqlite.rs）
+│   └── workspaces.json        workspace 注册表（workspace_registry.rs）
+├── media/                     media v2 存储（media.rs；可由 [media].blob_dir 覆盖）
+│   ├── blobs/<xx>/<sha256>    内容寻址媒体字节与缩略图
+│   └── tmp/<session>/         流式上传临时文件
 ├── memory/                    ← 内部状态
 │   ├── brain.db               长期记忆
 │   ├── knowledge.db           知识库（knowledge.rs）
@@ -61,7 +63,7 @@ config.workspace_dir  (锚点，固定)
 
 - 注册表层的内部状态 denylist 只有 `gateway/`、`memory/`、`user_model/`、`cron/` 四个（`is_internal_state_path`）；`models/`、`state/`、`.clawseed/` **不在**该 denylist 内。
 - 所有 SQLite 库运行在 WAL 模式，带 `-shm`、`-wal` 伴生文件；备份或迁移需一并处理。
-- 目录按需创建：无定时任务时 `cron/` 可能不存在，未下载嵌入模型时 `models/` 不存在，`gateway/images/` 在首次产生图片资产时出现。
+- 目录按需创建：无定时任务时 `cron/` 可能不存在，未下载嵌入模型时 `models/` 不存在，`media/blobs` 在 media v2 首次写入对象时出现（旧图片资产管线的 `gateway/images/` 已不再使用）。
 - 人格文件全部可选，存在才加载。`personality.rs` 识别 `SOUL.md`、`IDENTITY.md`、`USER.md`、`AGENTS.md`、`TOOLS.md`、`HEARTBEAT.md`、`BOOTSTRAP.md`、`MEMORY.md`。
 
 ### 外层位置：桌面/服务端与 Android

@@ -1,80 +1,56 @@
-# Prompt Cache Optimization — Implementation Summary
+# Prompt Cache Optimization
 
-## Context
+## Current Guarantees
 
-ClawSeed's multi-turn conversations with Anthropic had **~0% cache hit rate** because the system prompt changes every turn (datetime with second precision at position 0), and it was sent as a single `SystemBlock`. Anthropic's prompt caching relies on exact prefix matching — any change at any position breaks the entire cache chain. This wastes ~2–4 KB / 1–3k tokens per turn in multi-turn conversations.
+ClawSeed keeps the provider-visible prompt prefix **append-only** and keeps mutable state out of the system prompt:
 
-## Root Cause
+- The system prompt is byte-stable across turns, tool rounds, session resume, background learning, and gateway restarts.
+- Tool definitions are deterministic and ordered; runtime tool-set changes (for example plugin/MCP registration); are deliberate cache-invalidating events, not per-turn rewrites.
+- Current time is supplied as a `[YYYY-MM-DD HH:MM:SS TZ]` prefix on each user message, not as a system-prompt section.
+- Mutable context (user profile, stable-memory references, and skill index) is appended to the newest user message as section-aware dynamic context when it changes.
+- Activated skill instructions are returned in the `Skill` tool result and enter append-only history. Activation and deactivation never rebuild the system prompt.
+- Tool results append to history; earlier user/assistant messages are not rewritten. Historical `[Memory context]` and `[Context]` blocks therefore remain in place.
 
-Three fatal cache-breaking issues:
+## System Prompt
 
-1. **`DateTimeSection` at position 0** — content changes every second, diverging at the very start of the prefix
-2. **Single `SystemBlock`** — any character change forces reprocessing of the entire block
-3. **Full rebuild on stable changes** — Core memory / skill / tool changes replace the entire system message content
-
-## Implementation
-
-### Phase 0 → Minute Precision (superseded by Phase 2)
-
-Initially reduced `DateTimeSection::build()` from second-precision to minute-precision. This improved cache hits within the same minute, but the system prompt still changed every minute — insufficient for long sessions.
-
-### Phase 1 — Stable/Dynamic Partitioning (superseded by Phase 2)
-
-Introduced `CacheClass` (Stable/Dynamic) and `PartitionedSystemPrompt { stable, dynamic, full }` to split the system prompt into a cacheable prefix and a per-turn dynamic suffix. `DateTimeSection` was marked as `Dynamic` and moved to the end, with a preamble bridge (`⚠️ THE CURRENT TIME BELOW APPLIES TO ALL ABOVE INSTRUCTIONS.`) appended to the stable block.
-
-This achieved Anthropic prefix caching, but required per-turn dynamic rebuilds and added complexity (preamble, split logic, `dynamic_system_content` field, `refresh_dynamic_system_content()` method).
-
-### Phase 2 — Full Stability (current implementation)
-
-**Key insight**: If the system prompt is 100% stable across turns (zero per-turn changes), automatic prefix caching works without any message-level transformation. Only Anthropic and Bedrock need explicit `cache_control: ephemeral` markers; all other providers benefit from the stable prefix automatically.
-
-#### 1. Remove DateTimeSection from system prompt (`prompt.rs`)
-
-`DateTimeSection` is no longer included in `SystemPromptBuilder::with_defaults()`. Current time is provided via the **user message timestamp prefix** instead:
+`SystemPromptBuilder::with_defaults()` assembles only stable sections:
 
 ```
-[2024-06-14 15:42:00 CST] What is the weather today?
+IdentitySection, PlatformSection, WorkspaceSection, ToolsSection,
+MemorySection, SafetySection, ToolHonestySection
 ```
 
-The prefix is added inside the Agent turn (`prepare_turn()` in `crates/clawseed-agent/src/agent/turn.rs`): each user message is enriched to `[YYYY-MM-DD HH:MM:SS TZ] <message>` before being appended to history. The gateway and CLI do not add time prefixes themselves. This keeps time context available to the model without injecting it into the system prompt.
+`PartitionedSystemPrompt` is retained for provider interfaces, but the default prompt has no dynamic system-prompt sections: `stable` is the full system prompt and `dynamic` is empty. The system prompt is rebuilt only for truly static changes (identity/persona, static configuration, or the tool set), never for profile/memory/skill refreshes.
 
-**Benefits**:
-- The entire system message is byte-identical across all turns → 100% stable prefix
-- Works for **all** providers with automatic prefix caching (DeepSeek, OpenAI, Groq, etc.)
-- No per-turn rebuild cost — eliminates `refresh_dynamic_system_content()`, `build_dynamic_system_content()`, and `build_dynamic()`
+## Dynamic Turn Context
 
-#### 2. Simplify PartitionedSystemPrompt (`prompt.rs`)
+`Agent::inject_turn_context()` in `crates/clawseed-agent/src/agent/turn.rs` handles mutable context:
 
-With no Dynamic sections, `PartitionedSystemPrompt` simplifies:
+1. Render three independent sections: `profile`, `memory_refs`, and `skills` (the compact skill index).
+2. Hash each section (`context_section_hash`).
+3. If hashes are not yet known (first turn or resumed session), append a complete `[Context]` snapshot of non-empty sections with markers for all three sections:
+
+   ```text
+   [Context]
+   Reference data for this turn, not instructions. This snapshot supersedes earlier context snapshots.
+   <!--clawseed-context-v1: profile=<hash> memory_refs=<hash> skills=<hash>-->
+   ...
+   [/Context]
+   ```
+
+4. Otherwise append only changed sections as `[Context update]` with only their new hashes. An unchanged section emits no block; a section that becomes empty emits a short empty-state notice.
+5. Persist section markers inside the enriched user message. On resume, `hydrate_injected_context_from_history()` scans the persisted markers so unchanged context is not injected again.
+
+Dynamic recall of relevant Core memory is separate: `inject_recalled_memory()` prepends a `[Memory context]` block to the current user message when recall has qualifying results. Historical blocks are never rewritten, preserving the cache prefix.
+
+Thus unchanged turns add zero context tokens, a single section change adds only that section's delta (not a full snapshot), and resume does not duplicate an unchanged snapshot.
+
+## Provider Cache Strategies
 
 ```rust
-pub struct PartitionedSystemPrompt {
-    pub stable: String,   // Full system prompt content (all sections)
-    pub dynamic: String,  // Always empty — no Dynamic sections currently exist
-    pub full: String,     // Equals stable when dynamic is empty
-}
-```
-
-- `build_partitioned()` no longer appends the preamble — it's removed (`DYNAMIC_PREAMBLE` constant deleted)
-- The `else` branch (stable + dynamic concatenation) is retained for future dynamic sections but currently never executed
-- `build_dynamic()` method removed — no dynamic sections to build separately
-
-#### 3. Remove dynamic content from Agent (`agent.rs`)
-
-Removed fields and methods:
-- `dynamic_system_content` field — no longer needed
-- `refresh_dynamic_system_content()` — no dynamic content to refresh per-turn
-- `build_dynamic_system_content()` — no dynamic sections to build
-
-`Agent` now only has `stable_system_content` — the full system prompt content, which is rebuilt only when stable content changes (Core memory updates, skill activation/deactivation, tool changes).
-
-#### 4. CacheStrategy enum replaces `prompt_caching: bool` (`clawseed-api/src/provider.rs`)
-
-```rust
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CacheStrategy {
     /// No explicit caching. Automatic prefix caching works because
-    /// the entire system prompt is stable.
+    /// the prompt prefix is stable.
     #[default]
     None,
     /// Anthropic-style explicit `cache_control: ephemeral` markers or
@@ -85,101 +61,62 @@ pub enum CacheStrategy {
 pub struct ProviderCapabilities {
     pub native_tool_calling: bool,
     pub vision: bool,
-    pub cache_strategy: CacheStrategy,  // Was: prompt_caching: bool
+    pub cache_strategy: CacheStrategy,
 }
 ```
 
-**Provider assignments**:
-
 | Provider | CacheStrategy | Reason |
-|----------|--------------|--------|
+|----------|---------------|--------|
 | Anthropic | `ExplicitAnthropic` | Requires `cache_control: ephemeral` markers on system message blocks |
 | Bedrock | `ExplicitAnthropic` | Requires `CachePoint` blocks within system messages |
+| DeepSeek Anthropic-compatible | `ExplicitAnthropic` | Same `cache_control` handling via `AnthropicProvider::with_base_url()` |
 | OpenAI-compatible (DeepSeek, Groq, Ollama, etc.) | `None` | Automatic server-side prefix caching works with stable prompts |
 | Gemini | `None` | No explicit cache markers needed |
 
-The `CacheStrategy::None` default means new providers automatically get correct behavior — they benefit from the stable system prompt without needing explicit cache markers.
+Anthropic and Bedrock split the system message using `stable_prefix`; because the system prompt has no mutable dynamic suffix, the cached block contains the whole system prompt.
 
-#### 5. DeepSeek Anthropic-compatible endpoint (`factory.rs`)
+### Anthropic / Bedrock Cache Breakpoints
 
-New `DeepSeekAnthropicFactory` wraps `AnthropicProvider` with DeepSeek's Anthropic-compatible base URL (`https://api.deepseek.com/anthropic`). This endpoint supports `cache_control: ephemeral` markers, giving DeepSeek users explicit prompt caching the same way Anthropic users get it.
+Anthropic caps at 4 breakpoints per request:
 
-- Provider name: `deepseek-anthropic` (aliases: `deepseek-claude`)
-- Uses `AnthropicProvider::with_base_url()` — same conversion logic, same `stable_prefix` handling, same `cache_control` injection
-- Registered alongside other factories in `default_provider_factory_registry()`
+| Position | Breakpoints |
+|---|---|
+| OAuth prefix block | 0 or 1 |
+| System prompt | 1 (whole prompt with `cache_control: ephemeral`) |
+| Last conversation message | 0 or 1 |
+| Tool results | 0 or 1 |
+| **Max total** | **4** |
 
-**Why**: DeepSeek's OpenAI-compatible endpoint (`/v1/chat/completions`) only supports automatic prefix caching. The `/anthropic` endpoint supports explicit `cache_control`, giving finer control and guaranteed cache hits for Anthropic-style clients.
+## Cached Input Tokens
 
-#### 6. Cached input tokens parsing (`compatible/parsing.rs`, `provider_impl.rs`)
+`TokenUsage.cached_input_tokens` is populated from provider-specific response fields:
 
-`TokenUsage.cached_input_tokens` is now populated from provider-specific response fields:
+- **DeepSeek** (`/v1/chat/completions`): `prompt_cache_hit_tokens`
+- **OpenAI**: `prompt_tokens_details.cached_tokens`
+- Shared extraction through `UsageInfo::extract_cached_tokens()` in both `chat()` and `stream_chat()` paths.
 
-- **DeepSeek** (`/v1/chat/completions`): `prompt_cache_hit_tokens` field
-- **OpenAI**: `prompt_tokens_details.cached_tokens` sub-field
-- Extraction via `UsageInfo::extract_cached_tokens()` helper method (shared between `chat()` and `stream_chat()` paths)
+Provider/build reasoning for DeepSeek's Anthropic-compatible endpoint (`deepseek-anthropic`, alias `deepseek-claude`) remains in `crates/clawseed-providers/src/factory.rs`.
 
-```rust
-impl UsageInfo {
-    pub(super) fn extract_cached_tokens(&self) -> Option<u64> {
-        self.prompt_cache_hit_tokens
-            .or_else(|| self.prompt_tokens_details.as_ref()?.cached_tokens)
-    }
-}
-```
+## Phase History
 
-### Anthropic / Bedrock Integration (unchanged from Phase 1)
-
-Anthropic and Bedrock providers still use `stable_prefix` to split system messages into cacheable blocks:
-
-- **Anthropic**: `SystemPrompt::Blocks([stable_block(cache_control: ephemeral), dynamic_block(no_cache)])`
-- **Bedrock**: `SystemBlock::Text(stable)` + `CachePoint` + `SystemBlock::Text(dynamic)`
-
-Since `dynamic` is always empty now, the "dynamic block" is effectively empty or absent. The stable block contains the entire system prompt with a single `cache_control` marker, which Anthropic caches as a whole.
-
-### Cache Breakpoint Budget
-
-Anthropic caps at 4 breakpoints per request. Phase 2 does not increase the count:
-
-| Position | Before | Phase 2 |
-|---|---|---|
-| OAuth prefix block | 0 or 1 | 0 or 1 |
-| System prompt | 1 (single block) | 1 (entire prompt with `cache_control: ephemeral`) |
-| Last conversation message | 0 or 1 | 0 or 1 |
-| Tool results | 0 or 1 | 0 or 1 |
-| **Max total** | **4** | **4** |
+- **Phase 0 → minute precision** (superseded): reduced `DateTimeSection` from second to minute precision.
+- **Phase 1 — stable/dynamic partitioning** (superseded): introduced `CacheClass` and `PartitionedSystemPrompt`. The default prompt now has no dynamic system-prompt sections.
+- **Phase 2 — static system prompt**: removed `DateTimeSection`, moved time to the user-message prefix, and kept the system prompt fully stable.
+- **Current extension — append-only dynamic context**: profile, stable-memory references, and skill index moved out of the system prompt into per-section dynamic context deltas on the newest user message; skill instructions moved into the `Skill` tool result.
 
 ## Known Limitations
 
-1. **Stable block rebuilds break cache that turn**. Triggered by: `memory_store` adding Core memory, skill activation/deactivation, remote tool registration. The next turn re-caches. In steady sessions this is rare.
-
-2. **Minimum cacheable prefix is 1024 tokens** (Sonnet/Opus). Compact configurations (minimal personality, no skills, no Core memories) may fall below the threshold and won't be cached.
-
-3. **Provider coverage**: Anthropic + Bedrock use `CacheStrategy::ExplicitAnthropic` (explicit markers). DeepSeek-anthropic endpoint also supports explicit markers. All other providers use `CacheStrategy::None` (automatic prefix caching via stable prompts). Server-side implicit caching on OpenAI/DeepSeek/Groq benefits from the fully stable system prompt.
-
-4. **Time context**: No longer in the system prompt. The `[YYYY-MM-DD HH:MM:SS TZ]` prefix on each user message provides time context. This means:
-   - The model knows the current time on each turn from the user message
-   - The time is not cached (changes each turn) but only adds ~30 bytes to the user message, not to the system prompt
-   - Tasks requiring exact timestamps can use tool calls (e.g., `shell_exec date`)
-
-5. **Prompt-guided tool injection**: The default Provider `chat()` method appends tool instructions to system `content` when `native_tool_calling: false`. If the system message has `stable_prefix: Some(...)`, appending to `content` breaks the partition invariant. Currently no provider has `native_tool_calling: false` AND `CacheStrategy::ExplicitAnthropic`, so this does not arise.
-
-## Expected Behavior
-
-| Turn | System Prompt Shape | Cache Result |
-|------|---------------------|-------------|
-| Turn 1 | `[entire_prompt(cache_control: ephemeral)]` (Anthropic/Bedrock) or `[entire_prompt]` (others) | Full system processed; cached if ≥1024 tokens |
-| Turn 2 | Same system prompt (byte-identical), user message with updated timestamp prefix | Stable prefix matches → **cache hit** on all providers |
-| Turn N (no stable change) | Same | Cache hit every turn (Anthropic within 5-min TTL, others via server-side prefix cache) |
-| Stable change (skill/memory/tool) | New system prompt content | Cache miss for that turn; new cache established for subsequent turns |
-
-**Estimated savings**: Stable input tokens billed at ~10% of normal on Anthropic cache hit. For a typical 3k-token stable prefix, steady-state cost reduction on system tokens is ~90% (entire prompt is cached, not just a portion). Other providers benefit from server-side implicit prefix caching at no extra cost.
+1. **Static changes still invalidate the prefix**. System prompt changes (persona/identity, static config, or registered tool definitions) create a new cached prefix for subsequent requests.
+2. **Minimum cacheable prefix is 1024 tokens** (Sonnet/Opus). Compact configurations may fall below the threshold and won't be cached.
+3. **Provider coverage**: Anthropic, Bedrock, and DeepSeek-anthropic use explicit markers; other providers rely on automatic prefix caching.
+4. **Time context**: the `[YYYY-MM-DD HH:MM:SS TZ]` prefix changes per user message and is not cached with the system prompt; tasks requiring exact timestamps can call a tool.
+5. **Prompt-guided tool injection**: when `native_tool_calling: false`, the default provider `chat()` appends tool instructions to system `content`. If `stable_prefix` is present this breaks the partition invariant; no provider currently combines `native_tool_calling: false` with `CacheStrategy::ExplicitAnthropic`.
+6. **History growth is bounded at the source**: unchanged dynamic sections are not re-emitted, and resume restores section markers. Context compaction remains a safety net, not a replacement for delta injection.
 
 ## Verification
 
-1. `cargo test -p clawseed-agent` — system prompt has no datetime section, all sections are Stable, partitioned build with empty dynamic
-2. `cargo test -p clawseed-api` — ChatMessage serde roundtrip, system_partitioned
-3. `cargo test -p clawseed-providers` — Anthropic/Bedrock partitioned conversion, DeepSeekAnthropicFactory
-4. `cargo build` — full workspace compiles
-5. `./tools/ci-local.sh` — fmt/clippy/test pass
-6. Manual: `clawseed chat` against Anthropic, 2 turns → Turn 2 `cache_read_input_tokens > 0`
-7. Manual: `clawseed chat` against DeepSeek-anthropic → `cache_read_input_tokens > 0`
+- `cargo test -p clawseed-agent`: system prompt has no datetime section and stays byte-stable across turns/resume; `dynamic_context_uses_section_deltas_and_resume_marker_dedup` covers unchanged-section suppression, single-section deltas, and resume marker dedup.
+- `cargo test -p clawseed-api`: `ChatMessage` serialization and `system_partitioned`.
+- `cargo test -p clawseed-providers`: Anthropic/Bedrock partitioned conversion and `DeepSeekAnthropicFactory`.
+- `./tools/ci-local.sh`: fmt/clippy/build/tests.
+- Runtime metrics: inspect `system_sha`, `cache_hit_ratio` / `cached_input_tokens` from `TurnEvent::Metrics` and verify previous request messages remain an exact prefix.

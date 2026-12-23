@@ -1,10 +1,10 @@
 # 个人 Agent 架构设计：移动端唯一入口与 A2A 跨平台调度
 
-> 状态：草案 v0.2（已纳入评审修订，待确认）
+> 状态：草案 v0.3（A2A 未实施；2026-12-23 更新基线：ACP 与核心 MCP Client 已实现，不再按“无实现/stub”描述）
 >
-> 版本：v0.2 · 2026-12-19（v0.1 · 2026-12-18）
+> 版本：v0.3 · 2026-12-23（v0.2 · 2026-12-19）
 >
-> 关联文档：[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Gateway 模块](../zh/modules/gateway.md)、[Tools 模块](../zh/modules/tools.md)、[CETP v2](../zh/external-tool-protocol-v2.md)、[CETP v1](../zh/external-tool-protocol.md)、[远程工具调用](../zh/remote-tool-call.md)、[ACP 独立实施规划](acp-development-plan.md)
+> 关联文档：[架构总览](../zh/architecture.md)、[Agent 模块](../zh/modules/agent.md)、[Gateway 模块](../zh/modules/gateway.md)、[Tools 模块](../zh/modules/tools.md)、[CETP v2](../zh/external-tool-protocol-v2.md)、[CETP v1](../zh/external-tool-protocol.md)、[远程工具调用](../zh/remote-tool-call.md)、[ACP Agent 指南](../zh/acp-agent.md)
 
 ## 1. 背景与核心判断
 
@@ -237,14 +237,14 @@ flowchart TB
 
 - 继续使用 ClawSeed 现有工具注册体系：`Tool` / `ToolRegistry` / `ToolSource` / hooks / `SecurityPolicy`；
 - CETP（Android 外部 App、Linux 插件 stdio）与远程工具桥保持不变，不经过 A2A；
-- MCP 在仓库中目前仍是占位类型，不能声称已支持；后续实现 MCP Client 后可作为本地工具来源，与 A2A 的远端 Agent 工具并列；
+- 核心 MCP Client 已实现（`[mcp]` 配置，`clawseed-agent/src/mcp/`），可作为本地工具来源，与 A2A 的远端 Agent 工具并列；
 - 如未来需要把 CETP 工具暴露给外部 MCP Host，在边缘适配器中转换，不侵入 CETP 核心线协议。
 
 ### 6.5 ACP（Zed）定位
 
-- `clawseed acp` 是独立方向：让编辑器/IDE 把 ClawSeed 当作编码 Agent 驱动，使用 stdio JSON-RPC；
+- `clawseed acp` 已实现，作为独立入口让编辑器/IDE 把 ClawSeed 当作编码 Agent 驱动，使用 stdio JSON-RPC；
 - 与"手机 Agent 通过 A2A 调度远端 Agent"正交；共享 Agent 核心与工具层，但协议、会话模型、权限呈现分别实现；
-- ACP 的实现范围、阶段与验收单独维护在 [ACP 实施规划](acp-development-plan.md)，不阻塞本方案的 A2A 里程碑。
+- ACP 已实现，当前能力与使用说明见 [ACP Agent 指南](../zh/acp-agent.md)，不阻塞本方案的 A2A 里程碑。
 
 ## 7. 身份、信任与安全模型
 
@@ -455,18 +455,18 @@ sequenceDiagram
 | 模块/位置 | 现状 | 本方案中的职责/改动方向 |
 |---|---|---|
 | `clawseed-api` | `Tool`、`ToolRegistry`、`ToolSource` 等核心 trait，无外部依赖 | 新增 A2A 相关的抽象类型/接口（远端 Agent、技能、任务事件、委托与审批凭证类型）；保持不依赖具体网络实现 |
-| `clawseed-agent` | Agent 循环、工具调度、hooks、安全策略、会话状态；`tools.rs` 中 MCP 为 stub | 移动端 Agent 规划与委派逻辑；A2A 远端 skill 作为工具来源；`TurnEvent`/工具执行与任务状态、审批交互对接；不要在此实现传输细节 |
+| `clawseed-agent` | Agent 循环、工具调度、hooks、安全策略、会话状态；MCP Client 已实现于 `mcp/` | 移动端 Agent 规划与委派逻辑；A2A 远端 skill 作为工具来源；`TurnEvent`/工具执行与任务状态、审批交互对接；不要在此实现传输细节 |
 | `clawseed-config` | TOML 配置 schema | 新增 `[a2a]` 配置：远端 Agent 列表、Agent Card URL、允许 skills、鉴权引用、预算/超时/白名单、信任级别、是否启用中继 |
 | `clawseed-tools` | 内置工具、CETP 插件等实现 | 保持 CETP/本地工具不变；可放置 A2A 工具适配器（或由独立 crate 提供）；实现 `Tool` 生成与结果映射 |
 | `clawseed-gateway` | Axum HTTP/WS 网关、会话、远程工具桥、认证 | 可选 A2A 中继/Server：托管 Agent Card、转发任务/事件、推送唤醒、鉴权入口；不承担审批决策 |
 | `clients/android` | Android Compose 客户端、会话、后台服务、通知 | 唯一交互 UI、任务看板/审批/输入回答、硬件 Keystore 与生物识别、持久任务/事件存储、后台恢复与通知 |
-| 新 crate（可选） | 当前 8 个 workspace crate | 倾向新增 `clawseed-a2a`（依赖 `clawseed-api`/config，封装 Agent Card、A2A v1 绑定、任务状态机），由 agent/tools/gateway 消费；若暂不新增 crate，可先在 tools 下模块化并保持接口可迁移 |
+| 新 crate（可选） | 当前 9 个 workspace crate（含 `clawseed-acp`） | 倾向新增 `clawseed-a2a`（依赖 `clawseed-api`/config，封装 Agent Card、A2A v1 绑定、任务状态机），由 agent/tools/gateway 消费；若暂不新增 crate，可先在 tools 下模块化并保持接口可迁移 |
 | 特性门控 | release 使用 `opt-level = "z"` + fat LTO | A2A/ACP 等可选能力使用 Cargo feature 门控，避免增大默认移动端二进制；默认关闭重型协议依赖或按需编译 |
 
 说明：
 
-- 现有 `clawseed-agent/src/tools.rs` 中的 MCP 类型是占位实现，A2A Client 是独立能力，不依赖 MCP 已完成；MCP Client 单独排期，不阻塞 A2A；
-- ACP 当前仓库中尚无实现，作为独立子项目排期，详细规划见 [ACP 实施规划](acp-development-plan.md)；M0 只锁定与 A2A 共享的 Agent 核心接口，两者不互相阻塞；
+- 核心 MCP Client 已实现，A2A Client 仍是独立能力，不依赖 MCP 的后续扩展；
+- ACP 已实现（见 [ACP Agent 指南](../zh/acp-agent.md)），A2A 仍未实施；M0 只锁定与 A2A 共享的 Agent 核心接口，两者不互相阻塞；
 - 现有 Android 后台重连/长任务设计（见相关设计文档）中的"持久任务、不可重放副作用、快照+游标续传"原则应直接复用于本方案的任务恢复；
 - 远端 Agent 的本地执行可以继续使用其自己的 MCP/CETP/系统 API，不需要改造成 ClawSeed 工具。
 
@@ -479,7 +479,7 @@ sequenceDiagram
 | **M2 移动端交互与安全** | 任务存储与事件日志；未知结果/恢复对账；审批 UI 与绑定签名；`input-required` 与 `auth-required` 回手机；后台恢复/通知；设备密钥接入；预算与有界委派 | 真机验证：锁屏/断网/进程重建后恢复且不重放副作用；审批防重放；远端文本不能绕过审批；日志无密钥 |
 | **M3 Gateway 中继与增强** | NAT 场景下中继/回调/推送；配对与发现；签名 Agent Card 校验；中继最小 E2EE 设计评审与实现；OAuth PKCE/Device Code、mTLS；产物下载与媒体接入 | 手机不可公网直连时可接收回调与恢复；中继无法替代审批；E2EE 评审通过；安全审计覆盖 |
 | **M4 A2A 绑定与互操作扩展** | REST/gRPC 绑定与 A2A 版本升级（v1.1 特性按准入条件）；可选 A2A Server 对外暴露 ClawSeed（独立能力开关） | 互操作测试、兼容性矩阵、性能与成本报告 |
-| **M5 独立方向（不阻塞 A2A）** | ACP server（见 [ACP 实施规划](acp-development-plan.md)）、MCP Client（替换 stub）、多入口/多设备身份模型（如需要） | 各自独立验收，不作为 A2A 里程碑前置条件 |
+| **M5 独立方向（不阻塞 A2A）** | 多入口/多设备身份模型（如需要）；ACP 与 MCP Client 已实现，见各自文档 | 各自独立验收，不作为 A2A 里程碑前置条件 |
 
 ## 12. 验收标准与测试
 
@@ -668,7 +668,7 @@ trait ApprovalSigner {
 ### 14.6 M4 / M5 与配置草案
 
 - **M4（A2A 绑定与互操作扩展）**：REST/gRPC 绑定（通过 `A2aClient`/传输抽象扩展）、A2A v1.1 特性按准入条件评估、可选 Gateway A2A Server（默认关闭、独立能力开关、不承载审批）、互操作/兼容矩阵与性能报告。
-- **M5（独立方向，不阻塞 A2A）**：ACP server（详见 [ACP 实施规划](acp-development-plan.md)）、MCP Client（替换 stub）、多入口/多设备身份模型。
+- **M5（独立方向，不阻塞 A2A）**：多入口/多设备身份模型；ACP 与核心 MCP Client 已实现，分别见 [ACP Agent 指南](../zh/acp-agent.md)和[架构总览](../zh/architecture.md)。
 
 配置草案（示意，字段名在 M0 冻结）：
 

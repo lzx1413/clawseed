@@ -60,6 +60,7 @@ and the boundary between read-only CETP v1 tools and alert-management extensions
 - [Build and Test](build-and-test.md) — get started with building the project
 - [Modules](modules/index.md) — dive into each crate's internals
 - [Workspaces and path policy](modules/workspaces.md) — anchor vs session cwd, runtime filesystem layout, registry and API, session binding and deletion, external storage roots
+- [Media (media v2)](modules/media.md) — content-addressed storage, opaque identity, media API, presentation v2 and plugin media contract
 - [Tutorials](tutorials/index.md) — hands-on guides for extending ClawSeed
 - [Android Demo](android-demo.md) — run the full agent stack on-device
 - [ACP Agent for dsh-Go Desktop](acp-agent.md) — run ClawSeed as a Windows x64 ACP v1 stdio agent backend

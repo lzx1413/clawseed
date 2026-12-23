@@ -38,8 +38,10 @@ The layout inside the anchor is identical on every platform; only its outer loca
 ├── MEMORY_SNAPSHOT.md         memory snapshot, cold-boot hydration when brain.db is missing (snapshot.rs)
 ├── gateway/                   ← internal state
 │   ├── sessions.db            sessions / messages / presentations / metrics / timelines
-│   ├── workspaces.json        workspace registry (workspace_registry.rs)
-│   └── images/                session image assets (session_sqlite.rs)
+│   └── workspaces.json        workspace registry (workspace_registry.rs)
+├── media/                     media v2 store (media.rs; [media].blob_dir overrides)
+│   ├── blobs/<xx>/<sha256>    content-addressed media bytes and thumbnails
+│   └── tmp/<session>/         streaming upload temporary files
 ├── memory/                    ← internal state
 │   ├── brain.db               long-term memory
 │   ├── knowledge.db           knowledge base (knowledge.rs)
@@ -61,7 +63,7 @@ Notes:
 
 - The registry-level internal-state denylist contains only `gateway/`, `memory/`, `user_model/` and `cron/` (`is_internal_state_path`). `models/`, `state/` and `.clawseed/` are **not** in that denylist.
 - All SQLite databases run in WAL mode and come with `-shm` / `-wal` sidecar files; backups and migrations must take them along.
-- Directories are created on demand: `cron/` may be absent without scheduled jobs, `models/` is absent until an embedding model is downloaded, and `gateway/images/` appears when the first image asset is produced.
+- Directories are created on demand: `cron/` may be absent without scheduled jobs, `models/` is absent until an embedding model is downloaded, and `media/blobs` appears when media v2 stores its first object (`gateway/images/` from the retired image-asset pipeline is no longer used).
 - Personality files are all optional and only loaded when present. `personality.rs` recognizes `SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md`, `HEARTBEAT.md`, `BOOTSTRAP.md` and `MEMORY.md`.
 
 ### Outer location: desktop/server vs Android

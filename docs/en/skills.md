@@ -6,9 +6,9 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 
 **Skill vs Tool**: A tool is an atomic operation (read a file, run a command). A skill is a multi-step workflow that guides the LLM through a structured process. Skills *consume* tools; they never *become* tools.
 
-**Index-first, load-on-demand**: The LLM sees a compact skill index in every system prompt. Full instructions are loaded only when the LLM calls the `Skill` tool. This keeps the base prompt small while making skills discoverable.
+**Index-first, load-on-demand**: The LLM sees a compact skill index in the append-only dynamic context of the newest user message. Full instructions are loaded only when the LLM calls the `Skill` tool.
 
-**System prompt persistence**: Once activated, skill content is injected into the system prompt (not conversation history). This means skill instructions survive context compaction — the LLM always has access to the workflow.
+**Append-only history**: Once activated, skill instructions are returned in the `Skill` tool result and appended to conversation history. The system prompt remains byte-stable for prefix caching: activation and deactivation never rebuild it or rewrite earlier messages.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 │                                                         │
 │  load_skill_index()  →  Vec<SkillIndexEntry>           │
 │  active_skills       =  []                              │
-│  system_prompt       =  base + skill_index              │
+│  system_prompt       =  static base sections            │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
                           │
@@ -25,22 +25,26 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 ┌─ Agent Loop ───────────────────────────────────────────┐
 │                                                         │
 │  1. build_system_prompt()                               │
-│     → base prompt + skill_index + active_skills         │
+│     → stable base prompt (no mutable skill content)     │
+│  2. inject_turn_context()                               │
+│     → append skill index to newest user message when    │
+│       the skills section changed                        │
 │                                                         │
-│  2. provider.chat(messages, tool_specs)                  │
+│  3. provider.chat(messages, tool_specs)                 │
 │     tool_specs includes the Skill tool                   │
 │                                                         │
-│  3. Parse response → (text, tool_calls)                 │
+│  4. Parse response → (text, tool_calls)                 │
 │                                                         │
-│  4. For each tool_call:                                 │
+│  5. For each tool_call:                                 │
 │     ├─ "Skill" → intercept in agent loop                │
-│     │    ├─ activate: load + permissions + prompt inject │
-│     │    └─ deactivate: remove + prompt rebuild          │
+│     │    ├─ activate: load + permissions + return       │
+│     │    │   instructions in the tool result            │
+│     │    └─ deactivate: remove + return a tool result   │
 │     │                                                    │
 │     └─ other → tool_registry.get_tool(name).execute()   │
 │                                                         │
-│  5. Format results → append to history                  │
-│  6. Loop until no tool_calls or max_iterations          │
+│  6. Format results → append to history                  │
+│  7. Loop until no tool_calls or max_iterations          │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -60,7 +64,11 @@ ClawSeed's skill system lets you define reusable workflows that the LLM can load
 2. active_skills = Vec::new()
 
 3. build_system_prompt()
-     → base prompt + <available_skills> index
+     → static base prompt
+
+4. inject_turn_context()
+     → append <available_skills> to the newest user message when the
+       skills section changed (no rewrite of system prompt or old history)
 ```
 
 ### Skill Activation
@@ -80,17 +88,17 @@ Agent intercepts the Skill tool call:
   2. load_skill_by_name("auto-coder") → read manifest.toml + SKILL.md
   3. Check permissions ["file_read", "file_write", "shell_exec"] → all satisfied
   4. active_skills.push(auto-coder)
-  5. rebuild_system_prompt() → base + index + <active_skill> content
-  6. Return: "Skill 'auto-coder' activated."
+  5. Return the activation confirmation plus <active_skill> content in the
+     Skill tool result (do not rebuild the system prompt)
   │
   ▼
-LLM now sees full auto-coder instructions in system prompt
+LLM sees the full auto-coder instructions in the Skill tool result appended to history
 LLM follows the workflow steps using available tools
 ```
 
 ### Subsequent Turns
 
-The system prompt includes active skill content on every turn. The LLM always has access to the workflow instructions — no re-activation needed.
+Earlier tool results remain in the append-only conversation history, and `active_skills` tracks the active set. The system prompt stays static; activating or deactivating a skill never changes the cached prefix. Normal context compaction may summarize older history, so keep SKILL.md concise.
 
 ### Skill Deactivation
 
@@ -98,8 +106,9 @@ The system prompt includes active skill content on every turn. The LLM always ha
 tool_call: Skill({ "skill": "auto-coder", "action": "deactivate" })
   │
   ▼
-Agent removes skill from active_skills, rebuilds system prompt
-Return: "Skill 'auto-coder' deactivated."
+Agent removes the skill from active_skills and returns a tool result telling the
+model not to follow its previously loaded instructions (the system prompt is not rebuilt)
+Return: "Skill 'auto-coder' deactivated. Do not follow its previously loaded instructions."
 ```
 
 ## Skill Discovery
@@ -200,9 +209,11 @@ You are an autonomous coding agent.
 
 SKILL.md supports YAML frontmatter delimited by `---`. Lists support both inline (`[a, b]`) and block style. When both `manifest.toml` and SKILL.md frontmatter exist, `manifest.toml` takes precedence.
 
-## System Prompt Rendering
+## Turn Context Rendering
 
-### Skill Index (always present)
+### Skill Index (dynamic turn context)
+
+The skill index is injected into the newest user message as append-only dynamic context when it changes. It is not part of the system prompt.
 
 ```xml
 <available_skills>
@@ -215,7 +226,7 @@ SKILL.md supports YAML frontmatter delimited by `---`. Lists support both inline
 </available_skills>
 ```
 
-### Active Skill Content (when activated)
+### Active Skill Content (in the Skill tool result)
 
 ```xml
 <active_skill name="auto-coder">
@@ -237,4 +248,4 @@ The built-in `Skill` tool accepts two parameters:
 | `skill` | string | Yes | Exact skill name from `<available_skills>` |
 | `action` | string | No | `"activate"` (default) or `"deactivate"` |
 
-The agent intercepts Skill tool calls in its turn loop. Activation loads the full skill content, checks permissions, and rebuilds the system prompt. The tool result contains a human-readable confirmation — no internal JSON is exposed to the LLM, hooks, or observers.
+The agent intercepts Skill tool calls in its turn loop. Activation loads the full skill content, checks permissions, and returns the instructions in the tool result so they enter append-only history. It does not rebuild the system prompt. The tool result contains a human-readable confirmation — no internal JSON is exposed to the LLM, hooks, or observers. Deactivation updates the active set and returns a deactivation notice; the system prompt and earlier history remain unchanged.

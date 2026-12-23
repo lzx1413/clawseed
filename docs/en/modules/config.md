@@ -407,7 +407,7 @@ config = { level = "info" }
 
 `user_model.enabled` controls structured local-user profiles. Profile data is stored in
 `<workspace>/user_model/profiles.db`; `max_prompt_items` limits the active, unexpired
-items injected into the Agent system prompt. `auto_infer` is an opt-in switch that runs
+items injected into the current turn's dynamic context (not the system prompt). `auto_infer` is an opt-in switch that runs
 low-temperature profile extraction after successful turns without delaying the response.
 Only non-sensitive items meeting `inference_min_confidence` are accepted, with at most
 `max_inferred_items_per_turn` writes per turn. Explicit, imported, and rejected items are

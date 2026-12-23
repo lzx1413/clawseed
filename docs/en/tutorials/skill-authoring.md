@@ -4,7 +4,7 @@ This tutorial walks through creating, testing, and deploying custom skills for C
 
 ## What is a Skill?
 
-A skill is a directory containing a `manifest.toml` (metadata) and a `SKILL.md` (workflow instructions). When the LLM encounters a user request matching a skill's trigger phrases, it calls the `Skill` tool to load the full instructions into its system prompt.
+A skill is a directory containing a `manifest.toml` (metadata) and a `SKILL.md` (workflow instructions). When the LLM encounters a user request matching a skill's trigger phrases, it calls the `Skill` tool, which returns the full instructions in the tool result appended to conversation history. The system prompt stays static so its cached prefix remains byte-stable.
 
 Skills orchestrate tools — they don't define new ones. A skill tells the LLM *how* to use existing tools to accomplish a multi-step workflow.
 
@@ -95,7 +95,7 @@ You are a systematic code reviewer. Follow this workflow for every review.
 - **Define a clear step order.** Numbered steps guide the LLM through the workflow.
 - **Include decision criteria.** Tell the LLM when to proceed, when to ask the user, and when to stop.
 - **Set scope boundaries.** State what the skill does NOT do to prevent scope creep.
-- **Keep it concise.** Every token in SKILL.md is added to the system prompt when active.
+- **Keep it concise.** Every token in SKILL.md is returned in the `Skill` tool result and appended to history when active; keep the loaded instructions lean.
 
 ## Step 4: Add Frontmatter (Optional)
 
@@ -126,7 +126,7 @@ Start a chat session and check that the skill appears in the index:
 clawseed chat
 ```
 
-The skill index is included in the system prompt. You should see something like:
+The skill index is injected into the newest user message as dynamic context when the skills section changes (it is not part of the system prompt). You should see something like:
 
 ```xml
 <available_skills>
@@ -235,5 +235,5 @@ When the limit is reached, the LLM must deactivate a skill before activating ano
 | Activation fails with permission error | Add the required tool to your config or remove the permission from the skill |
 | Activation fails with max_active limit | Deactivate an active skill first, or increase `max_active` in config |
 | Skill instructions not followed | Improve SKILL.md — be more specific about steps and decision criteria |
-| Skill content lost after many turns | This shouldn't happen — active skills persist in the system prompt, not conversation history |
+| Skill content lost after many turns | Look in the earlier `Skill` tool result in conversation history (normal context compaction may summarize old messages, so keep SKILL.md concise) |
 | `[[tools]]` warning in logs | Remove the deprecated `[[tools]]` section from manifest.toml — it's ignored |

@@ -487,14 +487,14 @@ private suspend fun waitUntilReady() {
 
 任务列表分别显示下次计划执行时间与上次执行时间；点击任务或详情图标可查看完整提示词、已保存的执行结果和错误。失败详情提供设置入口，不会自动重跑任务。编辑任务时，时间选择器按需弹出，重复模式与指定星期保留在紧凑表单内。
 
-应用支持基于 AlarmManager 的定时任务，可在指定时间唤醒设备、通过 WebSocket 执行 AI 提示，并通知用户结果。
+应用支持基于 AlarmManager 的定时任务，可在指定时间唤醒设备、通过 WebSocket 执行 AI 提示，并通知用户结果。实现细节、后台执行与重连边界见下文。
 
 ### 架构
 
-- `ScheduledTaskManager` — 通过 `AlarmManager.setExactAndAllowWhileIdle()` 管理闹钟调度
-- `ScheduledTaskStore` — DataStore 持久化，支持原子合并更新
-- `BootReceiver` — 设备重启后重新调度所有已启用任务（`RECEIVE_BOOT_COMPLETED`）
-- `ClawseedService` 任务模式 — 通过独立 WebSocket 会话执行任务，避免与聊天 UI 冲突
+- `ScheduledTaskManager` — 管理 AlarmManager 调度；允许精确闹钟时使用 `setExactAndAllowWhileIdle()`，Android 12+ 未授予精确闹钟权限时回退到 `setAndAllowWhileIdle()`
+- `ScheduledTaskStore` — DataStore 持久化，支持原子合并/领取更新和运行记录
+- `BootReceiver` — 设备重启、应用替换和时间/时区变化后重新调度已启用任务（`RECEIVE_BOOT_COMPLETED`）
+- `ClawseedService` 任务模式 — 通过 Gateway WebSocket 执行任务，把运行关联到应用级会话存储，并在执行期间持有工作租约和 WakeLock
 
 ### 任务模型
 
@@ -507,7 +507,13 @@ private suspend fun waitUntilReady() {
 | `repeat` | Enum | `ONCE`（一次）、`DAILY`（每天）、`WEEKDAY`（工作日）、`CUSTOM`（指定星期） |
 | `repeatDays` | List<Int> | `CUSTOM` 模式选中的星期，1 为周一，7 为周日 |
 | `enabled` | Boolean | 启用/禁用（不删除） |
-| `sessionId` | String? | 可选的目标会话 |
+| `persona` | String? | 执行任务的分身 |
+| `sessionMode` | `TaskSessionMode?` | `NEW`、`DEDICATED` 或 `EXISTING`；旧任务由 `migrateBinding()` 迁移 |
+| `sessionId` | String? | `DEDICATED`/`EXISTING` 任务的目标会话 |
+| `sessionIds` | List<String> | 任务创建/使用过的最近会话（有上限） |
+| `nextTriggerAt` | Long? | 持久化的计划触发时间，用于拒绝过期或重复的闹钟投递 |
+| `runs` | List<TaskRun> | 最近运行记录（`id`、`scheduledAt`、`startedAt`、`finishedAt`、`sessionId`、`persona`、`mode`、`status`、`summary`、`dispatched`；有上限） |
+| `lastRunAt` / `lastStatus` / `lastResult` / `lastError` | — | 任务列表和详情显示的最近一次运行结果 |
 
 ### 重复模式
 
@@ -516,15 +522,41 @@ private suspend fun waitUntilReady() {
 - **WEEKDAY** — 仅周一至周五触发
 - **CUSTOM**：仅在选中的星期触发，编辑和重启后保留选择。
 
+### 会话模式
+
+| 模式 | 到点执行时的行为 |
+|---|---|
+| `NEW` | 每次运行分配新会话 ID，并以配置的分身开始提示 |
+| `DEDICATED` | 首次运行创建任务专属会话，后续运行复用 |
+| `EXISTING` | 续接用户选中的已有聊天会话 |
+
 ### 执行流程
 
-1. `AlarmManager` 在定时时间触发
-2. `onTaskFired()` 通过 `Channel` 队列唤醒 `ClawseedService`
-3. 服务打开独立的 WebSocket 会话（非聊天 UI 的会话）
-4. 发送 AI 提示，可使用工具（device_info、get_location、CETP）
-5. 高优先级通知（带声音/振动）显示结果
-6. 点击通知跳转到任务对应会话的聊天界面
-7. 循环任务自动重新调度下一次闹钟
+1. `AlarmManager` 在计划时间触发（允许时精确触发，否则使用非精确回退）
+2. `onTaskFired()` 唤醒 `ClawseedService`；`ScheduledTaskStore.claim()` 原子校验 `nextTriggerAt`，并通过 `ScheduledTask.claimRun()` 追加一条 `TaskRun`
+3. 根据会话模式和分身解析目标会话
+4. 服务通过 Gateway WebSocket 连接、绑定运行 ID、发送提示并标记已派发；可使用设备工具和 CETP 工具
+5. 完成或失败会更新运行记录、最近运行字段和通知；失败不会自动重跑
+6. 循环任务重新调度下一次触发并持久化 `nextTriggerAt`；`ONCE` 任务自动禁用
+7. 点击通知打开该任务对应会话的聊天界面
+
+### 后台执行与重连
+
+- 定时任务通过 `ScheduledTaskStore.claim()` / `ScheduledTask.claimRun()` 原子校验计划时间并追加 `TaskRun`，重复或过期闹钟被忽略；旧任务绑定由 `migrateBinding()` 迁移，目标被删除时暂停并提示重新绑定。
+- `ClawseedService` 执行聊天、定时任务和后台命令时持有工作租约与 WakeLock；`WorkLeaseTracker` 按活动任务计数，单个任务结束不会释放其他任务的保活。
+- 网关用每会话 `SessionRuntime` 维护活跃 turn、事件序号 `seq`、`epoch` 和 `history_version`，生成生命周期不绑定到单个 WebSocket 连接；UI 断开或 Activity 重建后客户端用游标补发事件，并通过历史快照对账 `active_turn` 与 `history_version`。
+- 持久化 assistant 消息携带 `turn_id` 和状态，实时流与历史快照合并时不重复插入消息；进程被回收后不重放有副作用的操作，未完成 turn 通过状态对账显示为中断或允许用户重发。
+- 已验证核心路径和单元/集成测试；锁屏、Doze、切网、系统回收、跨时区、目标删除和长时间保活仍以真机实测记录为准。
+
+## 本地与 WebDAV 备份
+
+设置页的数据传输支持选择分类导出/导入到本地文件或 WebDAV。WebDAV 备份使用 AES-GCM 加密，可选登录密码由 Android Keystore 加密保存，服务端不会收到备份加密密码；配置只保存远端目录（例如 `OneDrive/clawseed`），文件名由应用自动生成。
+
+- 自动备份支持每天或每周、自定义时间、仅非计费网络、本地/WebDAV/两者同时保存，以及保留最近 N 个应用生成的备份；由前台服务执行并记录最近成功、失败原因和重试次数。
+- 本地自动备份目录通过系统文件夹选择器授权并持久化，避免使用卸载时会被清理的私有目录；恢复页面同时列出应用生成的本地备份，也可从系统文件选择器导入其他 ZIP。
+- WebDAV 使用 `PROPFIND` 列出应用生成的历史备份并恢复任意一个；设置中的“测试连接”依次检查 URL、认证、目录访问和写入权限。
+- 传输使用应用缓存文件和流式处理，避免将完整压缩包和明文/密文同时保存在内存中；网络恢复后支持手动重试。**暂未实现断点续传**，当前仅对可恢复的连接中断、超时和临时 HTTP 错误做有限重试。
+- 自动备份目录可通过系统文件夹选择器设置；不同 WebDAV 服务的目录创建和错误响应仍有兼容差异。备份可能包含配置中的 API 密钥和所选个人数据，请按敏感数据处理与分享。
 
 ## 外观设置
 
@@ -559,7 +591,7 @@ Soul 的实际编辑入口在分身编辑页（`PersonaManagerScreen`），每�
 
 聊天中的画像工具结果使用相同的结构化预览和动作控件，不解析模型文本。破坏性操作必须确认。
 
-画像和记忆均属于个人数据。启用隐私过滤的导出会同时排除 `USER_PROFILE` 与 `MEMORY`；完整归档可能以明文包含两者，必须按敏感数据存储和分享。应用覆盖升级不要求清除应用数据或从归档恢复。
+画像和记忆均属于个人数据。导出按所选分类显式执行：选择 `USER_PROFILE` 和/或 `MEMORY` 会把对应数据写入归档，配置文件也可能包含 API 密钥。完整归档可能以明文包含个人数据，必须按敏感数据存储和分享。应用覆盖升级不要求清除应用数据或从归档恢复。
 
 在 Android 16 上，应用会先请求 `NEARBY_WIFI_DEVICES`，再启动嵌入式回环 Gateway。Android 16 启用本地网络保护试验开关时会使用该权限；缺少权限会导致本地监听以 `EPERM` 失败。该权限的状态和申请入口同时显示在设置的“权限管理”页面。
 

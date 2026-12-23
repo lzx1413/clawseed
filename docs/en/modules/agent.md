@@ -68,7 +68,7 @@ Defines `Agent`, `AgentBuilder`, `TurnEvent`, and the configuration-based constr
 
 ### agent/state.rs — Conversation State and Prompt Context
 
-Owns conversation history, memory and user-profile refresh, skill activation, prompt rebuilding, remote tool registration, and history trimming. When `AgentConfig.context_compaction_enabled` is set, it also performs token-thresholded chunk summarization while retaining a stable summary prefix and recent raw tail.
+Owns conversation history, memory and user-profile refresh, skill activation, dynamic turn-context assembly, remote tool registration, and history trimming. When `AgentConfig.context_compaction_enabled` is set, it also performs token-thresholded chunk summarization while retaining a stable summary prefix and recent raw tail.
 
 ### agent/tool_execution.rs — Hook and Tool Execution
 
@@ -225,14 +225,10 @@ SystemPromptBuilder::with_defaults()
   ├── ToolsSection          — Available tool descriptions
   ├── MemorySection         — Memory system instructions
   ├── SafetySection         — Safety rules (autonomy-level-aware)
-  ├── ToolHonestySection    — Tool honesty constraints
-  ├── SkillsIndexSection    — Available skill definitions
-  ├── UserProfileSection    — Active user-profile entries (mutable personal context, placed after reusable instructions)
-  ├── StableMemorySection   — Core memories injected into system prompt
-  └── ActiveSkillsSection   — Currently active skills
+  └── ToolHonestySection    — Tool honesty constraints
 ```
 
-**Note**: `DateTimeSection` was removed from the system prompt. Current time is now provided via the `[YYYY-MM-DD HH:MM:SS TZ]` prefix on each user message, keeping the system prompt 100% stable across turns for prefix caching optimization (see [Prompt Cache Optimization](../prompt-cache-optimization.md)).
+**Mutable context is not part of the system prompt**: profile entries, stable-memory lookup keys, and the skill index are rendered by `render_turn_context_sections()` and appended to the newest user message as `[Context]` / `[Context update]` deltas by `inject_turn_context()` only when their per-section hash changes. Activated skill instructions are returned in the `Skill` tool result and enter append-only history. This keeps the system prompt byte-stable across turns and resume. The current time is provided via the `[YYYY-MM-DD HH:MM:SS TZ]` prefix on each user message. See [Prompt Cache Optimization](../prompt-cache-optimization.md).
 
 Custom sections can be added via `SystemPromptBuilder::add_section()`.
 
@@ -281,4 +277,4 @@ Both `turn` and `turn_streamed` call `begin_learning_turn()` at the start to bum
 
 `KnowledgeRouter` deterministically assigns user text to profile, memory, or drop. Profile inference receives only user text, remains disabled by default, filters sensitive categories, and cannot replace explicit, imported, or rejected values. The profile key registry canonicalizes built-in keys and migrates aliases while retaining recovery snapshots.
 
-`ContextAssembler` treats active, unexpired profile values as authoritative for user attributes. It selects them by category priority, provenance, confidence, recency, and per-category quota. Stable and dynamic Core memory exclude matching profile keys or exact values. The stable index and dynamic recall are not mutually exclusive: the stable system-prompt section contains lookup keys rather than record bodies, so dynamic recall passes empty `exclude_ids`/`exclude_keys`, and indexed entries remain eligible for relevance-based recall.
+`ContextAssembler` treats active, unexpired profile values as authoritative for user attributes. It selects them by category priority, provenance, confidence, recency, and per-category quota. Stable and dynamic Core memory exclude matching profile keys or exact values. The stable index and dynamic recall are not mutually exclusive: the injected `memory_refs` section contains lookup keys rather than record bodies, so dynamic recall passes empty `exclude_ids`/`exclude_keys`, and indexed entries remain eligible for relevance-based recall.

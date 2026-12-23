@@ -62,7 +62,7 @@ let agent = Agent::from_config_with_registry(&config, Some(provider_factory_regi
 
 ### agent/state.rs — 会话状态与提示上下文
 
-负责会话历史、记忆和用户画像刷新、技能激活、提示词重建、远程工具注册以及历史裁剪。启用 `AgentConfig.context_compaction_enabled` 后，还会按 token 阈值执行分块摘要，保留稳定摘要前缀和最近原文尾部。
+负责会话历史、记忆和用户画像刷新、技能激活、动态回合上下文组装、远程工具注册以及历史裁剪。启用 `AgentConfig.context_compaction_enabled` 后，还会按 token 阈值执行分块摘要，保留稳定摘要前缀和最近原文尾部。
 
 ### agent/tool_execution.rs — Hook 与工具执行
 
@@ -219,14 +219,10 @@ SystemPromptBuilder::with_defaults()
   ├── ToolsSection          — 可用工具描述
   ├── MemorySection         — 记忆系统指令
   ├── SafetySection         — 安全规则（感知自主等级）
-  ├── ToolHonestySection    — 工具诚实性约束
-  ├── SkillsIndexSection    — 可用技能定义
-  ├── UserProfileSection    — 当前用户画像条目（可变个人上下文，置于可复用指令之后）
-  ├── StableMemorySection   — 注入系统提示的 Core 记忆
-  └── ActiveSkillsSection   — 当前激活的技能
+  └── ToolHonestySection    — 工具诚实性约束
 ```
 
-**注意**：`DateTimeSection` 已从系统提示中移除。当前时间现在通过每条用户消息的 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀提供，使系统提示在所有轮次中 100% 稳定，从而优化前缀缓存（详见 [Prompt 缓存优化](../prompt-cache-optimization.md)）。
+**可变上下文不属于系统提示**：画像条目、稳定记忆查询键和 Skill 索引由 `render_turn_context_sections()` 渲染，并在各自 section 哈希变化时由 `inject_turn_context()` 以 `[Context]` / `[Context update]` 增量追加到最新用户消息。激活的 Skill 指令放在 `Skill` 工具结果中，进入追加式历史。这样系统提示在跨回合和 resume 时保持字节稳定。当前时间仍通过每条用户消息的 `[YYYY-MM-DD HH:MM:SS TZ]` 前缀提供。详见 [Prompt 缓存优化](../prompt-cache-optimization.md)。
 
 ### personality.rs — 人格文件加载器
 
@@ -273,4 +269,4 @@ SystemPromptBuilder::with_defaults()
 
 `KnowledgeRouter` 确定性地将用户文本分配给画像、记忆或丢弃。画像推断只接收用户文本，默认关闭，过滤敏感类别，并且不能覆盖 explicit、imported 或 rejected 值。画像 key 注册表规范化内置 key，并在保留恢复快照后迁移别名。
 
-`ContextAssembler` 将 active 且未过期的画像值视为用户属性权威来源，按类别优先级、来源、置信度、更新时间和类别配额选择。稳定 Core 与动态 Core 都排除和画像 key 相同或值完全相同的条目。稳定区索引与动态召回不做互斥去重：系统提示稳定区只包含查询键而非记录正文，因此动态召回传入空的 `exclude_ids`/`exclude_keys`，索引中的条目仍可按相关性召回。
+`ContextAssembler` 将 active 且未过期的画像值视为用户属性权威来源，按类别优先级、来源、置信度、更新时间和类别配额选择。稳定 Core 与动态 Core 都排除和画像 key 相同或值完全相同的条目。稳定区索引与动态召回不做互斥去重：注入的 `memory_refs` 节只包含查询键而非记录正文，因此动态召回传入空的 `exclude_ids`/`exclude_keys`，索引中的条目仍可按相关性召回。

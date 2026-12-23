@@ -1,8 +1,10 @@
 # ClawSeed Windows ACP 发版验收清单
 
+> 状态：P0/P1 已实现，P2/P3 待实施；本清单用于下一次 Windows ACP 发版验收。
+>
 > 适用目标：在 Windows 上通过 `clawseed.exe acp` 作为 dsh-Go 的 ACP Agent backend 发布。
 >
-> 关联文档：[Windows 平台开发计划](windows-platform-development-plan.md)、[ACP 实施规划](acp-development-plan.md)、[ACP-0 协议契约](acp-0-contract.md)。
+> 当前使用说明：[ACP Agent 指南](../zh/acp-agent.md)、[架构总览](../zh/architecture.md)。内部待决策项见 [开放事项](open-items.md)。
 >
 > 验收原则：所有 P0 项必须通过；P1 项除明确标注“可选”外必须通过；每个验收项需保留命令输出、截图、日志或 SHA256 证据。
 
@@ -18,11 +20,12 @@
 ## 2. Windows 构建与产物
 
 - [ ] 在干净目录或干净 worktree 执行发布构建，不包含未提交的本地改动。
-- [ ] 构建命令固定：
+- [ ] 构建命令固定（在 Windows 宿主工具链执行；当前 CI/发布使用 `windows-latest`，GNU 交叉仅作开发备用）：
   ```powershell
-  cargo build --release --locked --target x86_64-pc-windows-gnu `
+  cargo build --release --locked `
     --no-default-features --features acp,rag-pdf
   ```
+  或直接运行打包脚本 `./tools/build-windows.ps1 -Package`。
 - [ ] Windows 构建脚本 `tools/build-windows.ps1` 可执行并通过，或已同步更新为同一构建参数。
 - [ ] 产物为独立可运行的 `clawseed.exe`，无需用户本机安装 Rust 工具链。
 - [ ] `clawseed.exe --version` 可运行。
@@ -126,7 +129,7 @@
 - [ ] MCP 工具以 `mcp__<server>__<tool>` 注册，工具参数 schema 与 server 一致。
 - [ ] MCP 工具调用经过现有审批 gate，不绕过 `SecurityPolicy`。
 - [ ] MCP server 异常退出、超时、会话关闭时不会遗留子进程。
-- [ ] 如果发布说明宣称支持 `tools/list_changed` 刷新或 HTTP/SSE transport，则需单独验收；未实现时必须在文档中明确列为限制。
+- [ ] `tools/list_changed` 刷新与 MCP resources/prompts 行为如出现在发布说明中，需按当前实现单独验收；ACP 客户端 MCP 桥接只支持 stdio，HTTP/SSE 不作为 ACP 客户端 bridge 能力。
 
 ## 8. 进程、后台与稳定性
 
@@ -156,7 +159,7 @@
   - 本地单用户 stdio，无 `authenticate`/网络 ACP server
   - MCP / client fs / terminal 默认关闭及启用方式
   - Windows 本地 embedding/ONNX 状态
-  - 尚未实现的可选 ACP 通知/模式
+  - 未声明/未实现的可选 ACP 通知与模式（如本地单用户认证、非 stdio 传输等）
 - [ ] 文档给出故障排查：日志位置、常见 401/400、session not found、工具超时、shell backend 选择。
 - [ ] 发版产物、SHA256、提交 SHA、测试结果汇总归档。
 - [ ] 若使用 GitHub Actions：`windows` job 绿灯，或明确记录尚未在 CI 执行但本地已验证。
@@ -167,6 +170,15 @@
 - [ ] 至少完成一次真实 dsh-Go Windows 端到端会话（含图片、工具、权限、取消、resume、长任务进度）。
 - [ ] 无阻塞级缺陷（P0/P1 bug）。
 - [ ] 发布负责人记录：产物路径、SHA256、验收日期、验收人、遗留非阻塞问题列表。
+
+## 12. 后续阶段（P2/P3，不阻塞当前 ACP 发布）
+
+- [ ] Windows 本地 embedding / ONNX Runtime 打包方案，或明确 `--no-default-features` 下的降级行为；补 Windows memory 检索验证。
+- [ ] DPAPI / Windows Credential Manager 凭据存储，避免仅依赖明文 `clawseed.toml`。
+- [ ] 代码签名、SmartScreen 处理与发布安全审计。
+- [ ] Windows 启动时间、内存、release 体积基线和长任务/被终止后的清理验证。
+- [ ] 跨平台 UI 决策：继续依赖 dsh-Go，或独立 fork/自研薄 ACP Client（若 fork 需确认 AGPL-3.0 合规）。
+- [ ] `windows-release.yml` / `ci.yml` 的 `windows` job 实际运行记录归档。
 
 ## 验收记录模板
 

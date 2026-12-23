@@ -81,7 +81,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - Rust edition 2024, minimum Rust version 1.95.
 - Config defaults to `~/.clawseed/clawseed.toml`; workspace defaults to `~/.clawseed/workspace/`.
-- Workspace crates: `clawseed-api`, `clawseed-agent`, `clawseed-tools`, `clawseed-providers`, `clawseed-memory`, `clawseed-config`, `clawseed-gateway`, `clawseed`.
+- Workspace crates: `clawseed-api`, `clawseed-agent`, `clawseed-tools`, `clawseed-providers`, `clawseed-memory`, `clawseed-config`, `clawseed-gateway`, `clawseed-acp`, `clawseed`.
 - Android client lives in `clients/android/`.
 - Release profile uses fat LTO, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
 

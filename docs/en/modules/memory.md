@@ -20,7 +20,7 @@ Use `MemoryScope` and `MemoryQuery` for scoped reads. Namespace, category, sessi
 
 The graph uses `memory/knowledge.db` in the workspace. Manual capture writes Evidence, an active Entity, and one completed outbox row in the same transaction. Gateway exposes capture, search, relate, relations, evidence, and stats endpoints. Profile and Memory automatic learning continue through the existing `KnowledgeCoordinator`, profile inference, and consolidation. The graph does not duplicate conversational Evidence or run an independent lease worker. Full on-disk paths for `brain.db`, `knowledge.db`, the snapshot and the maintenance watermarks are in the "Runtime filesystem layout" section of [Workspaces and path policy](workspaces.md).
 
-Knowledge backup and cross-device transfer reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool`. Do not add a second backup protocol for Knowledge.
+Knowledge backup and cross-device transfer are intended to reuse `DataTransferManager`, `DataCategory`, `ExportManifest`, `ImportStrategy`, the existing WebDAV client, and the CLI `BackupTool` without a second backup protocol. The Android `DataCategory` currently covers `brain.db` under `MEMORY`; `knowledge.db` is not yet included in that export/import path (tracked as a remaining step in the personal knowledge plan).
 
 ## Architecture
 
@@ -421,11 +421,11 @@ embedding_cache_max = 10000               # Embedding cache size (default: 10000
 backfill_on_startup = false               # Backfill NULL embeddings on first semantic recall (default: false)
 auto_recall = true                        # Auto-recall relevant memories per turn (default: true)
 auto_recall_limit = 3                     # Max recalled entries per turn (default: 3)
-stable_memory_in_system_prompt = true     # Inject Core memories into system prompt (default: true if auto_recall)
+stable_memory_in_system_prompt = true     # Inject Core lookup keys into turn context (legacy key name; default: true if auto_recall)
 # Per-category retention floors (default: no floor)
 # min_retention_floor = 50                # Global floor for all categories
 # conversation_retention_floor = 30       # Floor for Conversation category
 # daily_retention_floor = 20              # Floor for Daily category
 ```
 
-**Persistent memory index**: With `stable_memory_in_system_prompt` enabled, the system includes sorted Core lookup keys and historical-reference guidance, not complete event bodies. Referenced entries remain eligible for relevant recall. Profile and memory references follow fixed tool/safety/skill discovery instructions to preserve their common prefix. Historical conversation bodies are not rewritten.
+**Persistent memory index**: With `stable_memory_in_system_prompt` enabled (legacy key name), sorted Core lookup keys and historical-reference guidance are injected into the newest user message as the `memory_refs` dynamic context section when it changes, not into the system prompt. The section contains no complete event bodies; referenced entries remain eligible for relevant recall. Historical conversation bodies are not rewritten.

@@ -20,7 +20,7 @@ SQLite 以 `(user_id, namespace, key)` 标识一条记忆。旧数据库迁移�
 
 知识图谱使用工作区内的 `memory/knowledge.db`。手动捕获同时写入 Evidence、active Entity 和一条 completed 的 outbox 记录，Gateway 提供 capture、search、relate、relations、evidence 和 stats 接口。Profile 与 Memory 的自动学习仍由原有 `KnowledgeCoordinator`、Profile 推断和 consolidation 负责，知识模块不再复制会话 Evidence 或运行独立的租约 worker。`brain.db`、`knowledge.db`、快照与维护水位文件的完整落盘路径见[多 Workspace 与路径策略](workspaces.md)的「运行时文件系统布局」。
 
-知识数据库的备份和跨设备传输复用现有 `DataTransferManager`、`DataCategory`、`ExportManifest`、`ImportStrategy`、WebDAV 客户端和 CLI `BackupTool`。不要为 Knowledge 增加另一套备份协议。
+知识数据库的备份和跨设备传输设计为复用现有 `DataTransferManager`、`DataCategory`、`ExportManifest`、`ImportStrategy`、WebDAV 客户端和 CLI `BackupTool`，不另建第二套备份协议。当前 Android `DataCategory` 的 `MEMORY` 分类只导出 `brain.db`，尚未把 `knowledge.db` 纳入导出/导入路径（保留为个人知识计划中的后续步骤）。
 
 ## 架构
 
@@ -421,11 +421,11 @@ embedding_cache_max = 10000               # 嵌入缓存大小（默认：10000�
 backfill_on_startup = false               # 首次语义召回时再回填 NULL 嵌入（默认：false）
 auto_recall = true                        # 每轮自动召回相关记忆（默认：true）
 auto_recall_limit = 3                     # 每轮最大召回条目数（默认：3）
-stable_memory_in_system_prompt = true     # 将 Core 记忆注入系统提示（默认：auto_recall 时 true）
+stable_memory_in_system_prompt = true     # 将 Core 查询键注入回合动态上下文（配置键为历史名称；默认：auto_recall 时 true）
 # 分类保留量守卫（默认：无守卫）
 # min_retention_floor = 50                # 全分类 floor
 # conversation_retention_floor = 30       # Conversation 分类 floor
 # daily_retention_floor = 20              # Daily 分类 floor
 ```
 
-**常驻记忆索引**：启用 `stable_memory_in_system_prompt` 时，系统只放排序后的 Core 查询键及历史记录说明，不再常驻完整事件正文。索引中的条目仍可在相关问题中召回。用户画像与记忆索引位于固定工具/安全/技能目录说明之后，减少变化对公共前缀的影响。历史对话中的正文不改写。
+**常驻记忆索引**：启用 `stable_memory_in_system_prompt`（历史配置键名）时，排序后的 Core 查询键及历史记录说明在变化时作为 `memory_refs` 动态上下文节注入最新用户消息，不进入系统提示。该节不包含完整事件正文；索引中的条目仍可在相关问题中召回。历史对话中的正文不改写。

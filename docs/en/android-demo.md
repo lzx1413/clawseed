@@ -508,10 +508,10 @@ The app supports AlarmManager-based scheduled tasks that wake the device at spec
 
 ### Architecture
 
-- `ScheduledTaskManager` — Manages alarm scheduling via `AlarmManager.setExactAndAllowWhileIdle()`
-- `ScheduledTaskStore` — DataStore persistence with atomic merge updates
-- `BootReceiver` — Re-schedules all enabled tasks after device reboot (`RECEIVE_BOOT_COMPLETED`)
-- `ClawseedService` task mode — Executes tasks via independent WebSocket session to avoid conflicts with chat UI
+- `ScheduledTaskManager` — Manages AlarmManager scheduling; uses `setExactAndAllowWhileIdle()` when exact alarms are allowed and falls back to `setAndAllowWhileIdle()` when Android 12+ exact-alarm permission is unavailable
+- `ScheduledTaskStore` — DataStore persistence with atomic merge/claim updates and run history
+- `BootReceiver` — Re-schedules enabled tasks after boot, package replacement, and clock/timezone changes (`RECEIVE_BOOT_COMPLETED`)
+- `ClawseedService` task mode — Executes tasks through the Gateway WebSocket, attaches the run to the app-level session store, and uses work leases/wake locks while running
 
 ### Task Model
 
@@ -524,7 +524,13 @@ The app supports AlarmManager-based scheduled tasks that wake the device at spec
 | `repeat` | Enum | `ONCE`, `DAILY`, `WEEKDAY`, or `CUSTOM` |
 | `repeatDays` | List<Int> | Selected weekdays for `CUSTOM`: 1 = Monday through 7 = Sunday |
 | `enabled` | Boolean | Enable/disable without deletion |
-| `sessionId` | String? | Optional session target |
+| `persona` | String? | Persona that executes the task |
+| `sessionMode` | `TaskSessionMode?` | `NEW`, `DEDICATED`, or `EXISTING`; legacy tasks are migrated by `migrateBinding()` |
+| `sessionId` | String? | Target session for `DEDICATED`/`EXISTING` tasks |
+| `sessionIds` | List<String> | Recent sessions created/used by the task (bounded) |
+| `nextTriggerAt` | Long? | Persisted planned trigger used to reject stale/duplicate alarm deliveries |
+| `runs` | List<TaskRun> | Recent run records (`id`, `scheduledAt`, `startedAt`, `finishedAt`, `sessionId`, `persona`, `mode`, `status`, `summary`, `dispatched`; bounded) |
+| `lastRunAt` / `lastStatus` / `lastResult` / `lastError` | — | Last-run summary shown in the task list/details |
 
 ### Repeat Modes
 
@@ -533,15 +539,41 @@ The app supports AlarmManager-based scheduled tasks that wake the device at spec
 - **WEEKDAY** — Fires Monday–Friday only
 - **CUSTOM**: Fires only on the selected weekdays; selections persist across edits and restarts.
 
+### Session Modes
+
+| Mode | Behavior at run time |
+|---|---|
+| `NEW` | Allocates a new session ID per run and starts the prompt with the configured persona |
+| `DEDICATED` | Creates a dedicated session on first run and reuses it on later runs |
+| `EXISTING` | Continues a user-selected chat session |
+
 ### Execution Flow
 
-1. `AlarmManager` fires at scheduled time
-2. `onTaskFired()` wakes `ClawseedService` via `Channel` queue
-3. Service opens an independent WebSocket session (not the chat UI's session)
-4. AI prompt is sent and tools (device_info, get_location, CETP) are available
-5. High-priority notification with sound/vibration shows the result
-6. Tapping the notification navigates to the task's session in chat
-7. For recurring tasks, the next alarm is rescheduled automatically
+1. `AlarmManager` fires at the scheduled time (exact when permitted, otherwise inexact fallback)
+2. `onTaskFired()` wakes `ClawseedService`; `ScheduledTaskStore.claim()` atomically validates `nextTriggerAt` and appends a `TaskRun` from `ScheduledTask.claimRun()`
+3. The target session is resolved from the task's session mode and persona
+4. The service connects via the Gateway WebSocket, binds the run ID, sends the prompt, and marks the run dispatched; device tools and CETP tools are available
+5. Completion or failure updates the run record, last-run fields, and notification; failures do not rerun automatically
+6. For recurring tasks, the next trigger is scheduled and `nextTriggerAt` is persisted; `ONCE` tasks are disabled
+7. Tapping a notification opens the task's session in chat
+
+### Background Execution and Reconnect
+
+- Scheduled tasks atomically validate the planned trigger through `ScheduledTaskStore.claim()` / `ScheduledTask.claimRun()`, append a `TaskRun`, and ignore stale or duplicate alarms; `migrateBinding()` migrates legacy bindings, pausing tasks when the target session is gone.
+- `ClawseedService` holds work leases and wake locks for chats, scheduled tasks, and background commands; `WorkLeaseTracker` counts active owners so one finishing task cannot release another's keep-alive.
+- The gateway keeps a per-session `SessionRuntime` with the active turn, event `seq`, `epoch`, and `history_version`, decoupling generation from any single WebSocket connection. After UI disconnect or Activity recreation, clients replay events from their cursor and reconcile `active_turn` / `history_version` against a history snapshot.
+- Persisted assistant messages carry `turn_id` and status, and merging live updates with snapshots does not duplicate messages. Process death never replays side-effecting operations; interrupted turns are reconciled as interrupted or left for the user to resend.
+- Core paths are covered by unit and integration tests; lock screen, Doze, network switching, system reclaim, time-zone changes, deleted targets, and long keep-alive runs still require device verification records.
+
+## Local and WebDAV Backup
+
+The data transfer page exports and imports selected categories to a local file or WebDAV. WebDAV backups use AES-GCM encryption; the optional login password is encrypted with Android Keystore and the server never receives the backup encryption password. Settings store only the remote folder (for example `OneDrive/clawseed`), and file names are generated by the app.
+
+- Automatic backup supports daily or weekly schedules, a custom time, unmetered-network-only mode, local/WebDAV/both destinations, and retaining the latest N app-generated backups. A foreground service records the last success, failure reason, and retry count.
+- The local auto-backup directory is chosen with the system folder picker and persisted, avoiding private directories that are wiped on uninstall. The restore page lists app-generated local backups and can also import another ZIP through the system picker.
+- WebDAV lists app-generated historical backups with `PROPFIND` and restores any of them. “Test connection” checks URL, authentication, directory access, and write permission in order.
+- Transfers use app cache files and streaming so the full archive and plaintext/ciphertext are not kept in memory at once; manual retry is available after network recovery. **Resume from an interrupted transfer is not implemented**; only limited retries cover recoverable disconnects, timeouts, and transient HTTP errors.
+- Different WebDAV services still vary in directory creation and error responses. Backups may contain API keys from configuration and selected personal data; treat them as sensitive.
 
 ## Appearance Settings
 
@@ -576,7 +608,7 @@ Open Memory Management next to Personas in the drawer to view About Me, Memory, 
 
 Profile tool results in chat use the same structured preview and action controls instead of parsing model text. Destructive operations require confirmation.
 
-Profile and memory data are personal data. Privacy-filtered exports exclude both `USER_PROFILE` and `MEMORY`. Full archives may include both in plaintext and must be stored and shared accordingly; an in-place app upgrade never requires clearing app data or restoring an archive.
+Profile and memory data are personal data. Export categories are explicit: selecting `USER_PROFILE` and/or `MEMORY` includes them in the archive, and configuration files may contain API keys. Full archives may include personal data in plaintext and must be stored and shared accordingly; an in-place app upgrade never requires clearing app data or restoring an archive.
 
 On Android 16, the app requests `NEARBY_WIFI_DEVICES` before starting the embedded loopback gateway. Android 16 uses this permission when its opt-in local-network protection is active; without it, opening the local listener can fail with `EPERM`. Its status and request entry also appear on the Settings > Permission management page.
 

@@ -8,12 +8,6 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 
 exclude_docs: |
-  council-mode-plan.md
-  memory-upgrade-plan.md
-  user-profile-memory-development-plan.md
-  android-background-long-running-tasks-plan.md
-  android-background-reconnect-design.md
-  android-webdav-backup-plan.md
   plan/*.md
 
 theme:
@@ -146,6 +140,7 @@ nav:
       - Config: modules/config.md
       - Gateway: modules/gateway.md
       - Media: modules/media.md
+      - Workspaces: modules/workspaces.md
       - Memory: modules/memory.md
       - Platform: modules/platform.md
       - Providers: modules/providers.md
