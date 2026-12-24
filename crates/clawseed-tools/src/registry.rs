@@ -259,19 +259,15 @@ pub fn all_tools_with_runtime(
         tools.push(Box::new(ShellTool::with_runtime(command_runtime.clone())));
     }
     tools.extend(crate::platform::supplemental_tools());
-    if config.tools.extras {
-        tools.push(Box::new(PluginTool::new(
-            workspace_dir.clone(),
-            config.plugins.clone(),
-        )));
-    }
+    tools.push(Box::new(PluginTool::new(
+        workspace_dir.clone(),
+        config.plugins.clone(),
+    )));
 
     // Skill tool: only include when skill system is enabled
     if config.skills.enabled {
         tools.push(Box::new(SkillTool::new()));
-        if config.tools.extras {
-            tools.push(Box::new(SkillCreateTool::new()));
-        }
+        tools.push(Box::new(SkillCreateTool::new()));
     }
 
     // web_fetch: only include when enabled

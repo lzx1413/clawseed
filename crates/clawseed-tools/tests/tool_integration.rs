@@ -182,17 +182,16 @@ async fn registry_network_tools_disabled_by_default() {
         !names.contains(&"web_search_tool"),
         "web_search_tool should be disabled by default"
     );
-    for extra in [
-        "csv_process",
-        "eval_javascript",
-        "backup",
-        "knowledge",
-        "skill_create",
-        "plugin",
-    ] {
+    for extra in ["csv_process", "eval_javascript", "backup", "knowledge"] {
         assert!(
             !names.contains(&extra),
             "{extra} should be opt-in via [tools] extras"
+        );
+    }
+    for always in ["plugin", "skill_create"] {
+        assert!(
+            names.contains(&always),
+            "{always} must stay available for built-in skills"
         );
     }
 }
@@ -219,8 +218,8 @@ async fn default_tool_specs_stay_within_budget() {
         tools.len()
     );
     assert!(
-        bytes <= 16_000,
-        "default built-in tool specs grew to {bytes} bytes (budget 16000)"
+        bytes <= 17_000,
+        "default built-in tool specs grew to {bytes} bytes (budget 17000)"
     );
 }
 

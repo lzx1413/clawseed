@@ -63,7 +63,7 @@ pub struct Config {
 }
 ```
 
-`tools.extras`（默认 `false`）用于开启可选的长尾内置工具：`csv_process`、`eval_javascript`、`backup`、`knowledge`、`skill_create`、`plugin`。默认关闭以减少 provider 可见的工具前缀。
+`tools.extras`（默认 `false`）用于开启可选的长尾内置工具：`csv_process`、`eval_javascript`、`backup`、`knowledge`。默认关闭以减少 provider 可见的工具前缀。
 
 ### ProvidersConfig — 提供商配置
 

@@ -24,7 +24,7 @@ Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工�
 
 ## 工具清单
 
-默认工具集合保持精简以控制 provider prompt 前缀体积。标注为 **可选** 的工具（`csv_process`、`eval_javascript`、`backup`、`knowledge`、`skill_create`、`plugin`）仅在 `[tools] extras = true` 时注册；网络工具仍由各自 `enabled` 开关控制。旧的逐动作名称（`memory_store`、`plugin_create` 等）继续作为兼容别名接受。
+默认工具集合保持精简以控制 provider prompt 前缀体积。标注为 **可选** 的工具（`csv_process`、`eval_javascript`、`backup`、`knowledge`）仅在 `[tools] extras = true` 时注册；网络工具仍由各自 `enabled` 开关控制。旧的逐动作名称（`memory_store`、`plugin_create` 等）继续作为兼容别名接受。
 
 
 ### 文件操作

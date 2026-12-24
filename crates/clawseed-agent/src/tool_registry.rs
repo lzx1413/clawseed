@@ -17,6 +17,14 @@ pub struct DefaultToolRegistry {
     cached_specs: RwLock<Option<Vec<ToolSpec>>>,
     allowed_patterns: std::sync::RwLock<Vec<String>>,
     denied_patterns: std::sync::RwLock<Vec<String>>,
+    /// Canonical tools whose allowlist came only from legacy per-action names.
+    action_restricted_allowed: std::sync::RwLock<std::collections::HashSet<String>>,
+    /// Canonical tool -> legacy action names allowed by `allowed_tools`.
+    legacy_allowed_actions:
+        std::sync::RwLock<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    /// Canonical tool -> legacy action names denied by `denied_tools`.
+    legacy_denied_actions:
+        std::sync::RwLock<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     mcp_tool_filters: std::sync::RwLock<std::collections::HashMap<String, Vec<String>>>,
     deferred_mcp: parking_lot::RwLock<Option<Arc<crate::mcp::ActivatedToolSet>>>,
 }
@@ -34,6 +42,9 @@ impl DefaultToolRegistry {
             cached_specs: RwLock::new(None),
             allowed_patterns: std::sync::RwLock::new(Vec::new()),
             denied_patterns: std::sync::RwLock::new(Vec::new()),
+            action_restricted_allowed: std::sync::RwLock::new(std::collections::HashSet::new()),
+            legacy_allowed_actions: std::sync::RwLock::new(std::collections::HashMap::new()),
+            legacy_denied_actions: std::sync::RwLock::new(std::collections::HashMap::new()),
             mcp_tool_filters: std::sync::RwLock::new(std::collections::HashMap::new()),
             deferred_mcp: parking_lot::RwLock::new(None),
         }
@@ -45,38 +56,76 @@ impl DefaultToolRegistry {
         denied_tools: Vec<String>,
         mcp_tool_filters: std::collections::HashMap<String, Vec<String>>,
     ) -> Self {
-        Self {
+        let registry = Self {
             tools: DashMap::new(),
             cached_specs: RwLock::new(None),
-            allowed_patterns: std::sync::RwLock::new(
-                allowed_tools
-                    .into_iter()
-                    .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
-                    .collect(),
-            ),
-            denied_patterns: std::sync::RwLock::new(
-                denied_tools
-                    .into_iter()
-                    .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
-                    .collect(),
-            ),
+            allowed_patterns: std::sync::RwLock::new(Vec::new()),
+            denied_patterns: std::sync::RwLock::new(Vec::new()),
+            action_restricted_allowed: std::sync::RwLock::new(std::collections::HashSet::new()),
+            legacy_allowed_actions: std::sync::RwLock::new(std::collections::HashMap::new()),
+            legacy_denied_actions: std::sync::RwLock::new(std::collections::HashMap::new()),
             mcp_tool_filters: std::sync::RwLock::new(mcp_tool_filters),
             deferred_mcp: parking_lot::RwLock::new(None),
+        };
+        registry.apply_filters(allowed_tools, denied_tools);
+        registry
+    }
+
+    fn apply_filters(&self, allowed_tools: Vec<String>, denied_tools: Vec<String>) {
+        use std::collections::{HashMap, HashSet};
+
+        let mut allowed_patterns = Vec::new();
+        let mut unrestricted_allowed = Vec::new();
+        let mut legacy_allowed: HashMap<String, HashSet<String>> = HashMap::new();
+        for raw in allowed_tools {
+            if let Some((canonical, action)) = crate::tool_compat::legacy_call_target(&raw) {
+                legacy_allowed
+                    .entry(canonical.to_string())
+                    .or_default()
+                    .insert(action.to_string());
+                allowed_patterns.push(canonical.to_string());
+            } else {
+                for expanded in crate::tool_compat::expand_filter_pattern(&raw) {
+                    unrestricted_allowed.push(expanded.clone());
+                    allowed_patterns.push(expanded);
+                }
+            }
         }
+        let restricted: HashSet<String> = legacy_allowed
+            .keys()
+            .filter(|canonical| {
+                !unrestricted_allowed
+                    .iter()
+                    .any(|pattern| glob_match(canonical, pattern))
+            })
+            .cloned()
+            .collect();
+
+        let mut denied_patterns = Vec::new();
+        let mut legacy_denied: HashMap<String, HashSet<String>> = HashMap::new();
+        for raw in denied_tools {
+            if let Some((canonical, action)) = crate::tool_compat::legacy_call_target(&raw) {
+                legacy_denied
+                    .entry(canonical.to_string())
+                    .or_default()
+                    .insert(action.to_string());
+            } else {
+                denied_patterns.extend(crate::tool_compat::expand_filter_pattern(&raw));
+            }
+        }
+
+        *self.allowed_patterns.write().unwrap() = allowed_patterns;
+        *self.denied_patterns.write().unwrap() = denied_patterns;
+        *self.action_restricted_allowed.write().unwrap() = restricted;
+        *self.legacy_allowed_actions.write().unwrap() = legacy_allowed;
+        *self.legacy_denied_actions.write().unwrap() = legacy_denied;
+        *self.cached_specs.write() = None;
     }
 
     /// Update filter patterns at runtime (e.g. on config change).
     /// Invalidates cached specs so the next query reflects the new filters.
     pub fn update_filters(&self, allowed_tools: Vec<String>, denied_tools: Vec<String>) {
-        *self.allowed_patterns.write().unwrap() = allowed_tools
-            .into_iter()
-            .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
-            .collect();
-        *self.denied_patterns.write().unwrap() = denied_tools
-            .into_iter()
-            .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
-            .collect();
-        *self.cached_specs.write() = None;
+        self.apply_filters(allowed_tools, denied_tools);
     }
 
     /// Update per-MCP-server tool filters at runtime.
@@ -353,6 +402,34 @@ impl ToolRegistry for DefaultToolRegistry {
             .unwrap_or(false)
     }
 
+    fn is_call_allowed(&self, name: &str, arguments: &serde_json::Value) -> bool {
+        let action = arguments.get("action").and_then(|value| value.as_str());
+        if let Some(denied) = self.legacy_denied_actions.read().unwrap().get(name) {
+            match action {
+                Some(action) if denied.contains(action) => return false,
+                None if !denied.is_empty() => return false,
+                _ => {}
+            }
+        }
+        if self
+            .action_restricted_allowed
+            .read()
+            .unwrap()
+            .contains(name)
+        {
+            let Some(action) = action else {
+                return false;
+            };
+            return self
+                .legacy_allowed_actions
+                .read()
+                .unwrap()
+                .get(name)
+                .is_some_and(|actions| actions.contains(action));
+        }
+        true
+    }
+
     fn len(&self) -> usize {
         self.tools.len()
     }
@@ -408,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_filter_patterns_match_consolidated_tools() {
+    fn legacy_filter_patterns_preserve_action_scope() {
         let reg = DefaultToolRegistry::with_filters(
             vec!["memory_store".into()],
             vec![],
@@ -416,6 +493,10 @@ mod tests {
         );
         reg.register(Box::new(MockTool::new("memory")), ToolSource::BuiltIn);
         assert!(reg.get_tool("memory").is_some());
+        assert!(reg.is_call_allowed("memory", &serde_json::json!({"action": "store"})));
+        assert!(!reg.is_call_allowed("memory", &serde_json::json!({"action": "update"})));
+        assert!(!reg.is_call_allowed("memory", &serde_json::json!({"action": "purge"})));
+        assert!(!reg.is_call_allowed("memory", &serde_json::json!({})));
 
         let denied = DefaultToolRegistry::with_filters(
             vec![],
@@ -423,7 +504,22 @@ mod tests {
             std::collections::HashMap::new(),
         );
         denied.register(Box::new(MockTool::new("plugin")), ToolSource::BuiltIn);
-        assert!(denied.get_tool("plugin").is_none());
+        assert!(denied.get_tool("plugin").is_some());
+        assert!(!denied.is_call_allowed("plugin", &serde_json::json!({"action": "create"})));
+        assert!(denied.is_call_allowed("plugin", &serde_json::json!({"action": "list"})));
+
+        let wildcard = DefaultToolRegistry::with_filters(
+            vec!["memory_*".into()],
+            vec![],
+            std::collections::HashMap::new(),
+        );
+        wildcard.register(Box::new(MockTool::new("memory")), ToolSource::BuiltIn);
+        wildcard.register(
+            Box::new(MockTool::new("memory_recall")),
+            ToolSource::BuiltIn,
+        );
+        assert!(wildcard.is_call_allowed("memory", &serde_json::json!({"action": "purge"})));
+        assert!(wildcard.get_tool("memory_recall").is_some());
     }
 
     #[test]

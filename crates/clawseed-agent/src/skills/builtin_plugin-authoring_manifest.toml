@@ -1,7 +1,7 @@
 [skill]
 name = "plugin-authoring"
-version = "0.6.0"
+version = "0.7.0"
 description = "Create and validate Python or Node.js CETP plugins for ClawSeed."
 category = "development"
-permissions = ["plugin_create", "plugin_validate", "file_read", "file_edit"]
+permissions = ["plugin", "file_read", "file_edit"]
 triggers = ["create a plugin", "make a plugin", "写一个插件", "创建插件", "开发工具插件"]

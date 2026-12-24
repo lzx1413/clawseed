@@ -1154,7 +1154,7 @@ encrypt = true
 
 [tools]
 # Optional long-tail built-in tools: csv_process, eval_javascript, backup,
-# knowledge, skill_create, plugin.
+# knowledge.
 extras = false
 "#.to_string()
     }
@@ -2656,7 +2656,7 @@ impl AgentEntryConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolsConfig {
     /// Expose optional long-tail built-in tools (`csv_process`,
-    /// `eval_javascript`, `backup`, `knowledge`, `skill_create`, `plugin`).
+    /// `eval_javascript`, `backup`, `knowledge`).
     /// Disabled by default so the provider-visible tool prefix stays small;
     /// enable per deployment, then narrow per persona with `allowed_tools`.
     #[serde(default)]

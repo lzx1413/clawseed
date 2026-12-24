@@ -54,6 +54,17 @@ const PERMISSION_MAP: &[(&str, &[&str])] = &[
     ("web_fetch", &["web_fetch"]),
     ("http_request", &["http_request"]),
     ("memory", &["memory", "memory_recall"]),
+    ("memory_store", &["memory"]),
+    ("memory_update", &["memory"]),
+    ("memory_forget", &["memory"]),
+    ("memory_purge", &["memory"]),
+    ("memory_export", &["memory"]),
+    ("memory_recall", &["memory_recall"]),
+    ("plugin", &["plugin"]),
+    ("plugin_create", &["plugin"]),
+    ("plugin_validate", &["plugin"]),
+    ("plugin_list", &["plugin"]),
+    ("skill_create", &["skill_create"]),
     ("knowledge", &["knowledge"]),
     ("calculator", &["calculator"]),
     ("git", &["git"]),
@@ -226,6 +237,38 @@ mod tests {
         assert!(rendered.contains("<active_skill name=\"auto-coder\">"));
         assert!(rendered.contains("Follow these steps..."));
         assert!(rendered.contains("</active_skill>"));
+    }
+
+    #[test]
+    fn legacy_permission_names_map_to_consolidated_tools() {
+        let make = |permission: &str| Skill {
+            name: "test".into(),
+            description: String::new(),
+            version: "0.1.0".into(),
+            author: None,
+            tags: vec![],
+            permissions: vec![permission.into()],
+            content: String::new(),
+            location: PathBuf::new(),
+        };
+        let tools = vec![
+            "memory".to_string(),
+            "plugin".to_string(),
+            "skill_create".to_string(),
+        ];
+        for permission in ["memory", "memory_store", "memory_update", "memory_forget"] {
+            assert!(
+                check_permissions(&make(permission), &tools).is_ok(),
+                "{permission} should map to memory"
+            );
+        }
+        for permission in ["plugin", "plugin_create", "plugin_validate", "plugin_list"] {
+            assert!(
+                check_permissions(&make(permission), &tools).is_ok(),
+                "{permission} should map to plugin"
+            );
+        }
+        assert!(check_permissions(&make("skill_create"), &tools).is_ok());
     }
 
     #[test]

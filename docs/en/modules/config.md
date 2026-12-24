@@ -63,7 +63,7 @@ pub struct Config {
 }
 ```
 
-`tools.extras` (default `false`) enables optional long-tail built-in tools: `csv_process`, `eval_javascript`, `backup`, `knowledge`, `skill_create`, and `plugin`. Keep it off to minimize the provider-visible tool prefix.
+`tools.extras` (default `false`) enables optional long-tail built-in tools: `csv_process`, `eval_javascript`, `backup`, and `knowledge`. Keep it off to minimize the provider-visible tool prefix.
 
 ### ProvidersConfig — Provider Configuration
 

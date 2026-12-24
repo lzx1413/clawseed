@@ -23,7 +23,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     },
     BuiltinSkill {
         name: "plugin-authoring",
-        version: "0.6.0",
+        version: "0.7.0",
         manifest: include_str!("builtin_plugin-authoring_manifest.toml"),
         skill_md: include_str!("builtin_plugin-authoring_SKILL.md"),
         legacy_hashes: &[

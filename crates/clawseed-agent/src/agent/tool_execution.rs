@@ -202,6 +202,20 @@ impl Agent {
             }
         }
 
+        if !self.tool_registry.is_call_allowed(&tool_name, &tool_args) {
+            return ToolExecutionResult {
+                name: tool_name.clone(),
+                output: format!(
+                    "Error: tool call '{}' is not allowed by the configured tool filter",
+                    tool_name
+                ),
+                success: false,
+                tool_call_id: call.tool_call_id.clone(),
+                presentation: None,
+                media: Vec::new(),
+            };
+        }
+
         if let Some(denied) = self
             .approval_denied(call.tool_call_id.clone(), &tool_name, &tool_args)
             .await
@@ -413,6 +427,23 @@ impl Agent {
             return ToolExecutionResult {
                 name: resolved.name.clone(),
                 output: resolved.output.clone(),
+                success: false,
+                tool_call_id: resolved.tool_call_id.clone(),
+                presentation: None,
+                media: Vec::new(),
+            };
+        }
+
+        if !self
+            .tool_registry
+            .is_call_allowed(&resolved.name, &resolved.args)
+        {
+            return ToolExecutionResult {
+                name: resolved.name.clone(),
+                output: format!(
+                    "Error: tool call '{}' is not allowed by the configured tool filter",
+                    resolved.name
+                ),
                 success: false,
                 tool_call_id: resolved.tool_call_id.clone(),
                 presentation: None,

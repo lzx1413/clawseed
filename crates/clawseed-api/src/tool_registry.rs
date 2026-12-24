@@ -59,6 +59,14 @@ pub trait ToolRegistry: Send + Sync {
     /// Check if a tool name passes the current filter rules.
     fn is_tool_enabled(&self, name: &str) -> bool;
 
+    /// Check whether a concrete call is permitted by the current filter rules.
+    ///
+    /// Name-level filters can keep the default; registries with per-action
+    /// compatibility rules override this to reject disallowed actions.
+    fn is_call_allowed(&self, _name: &str, _arguments: &serde_json::Value) -> bool {
+        true
+    }
+
     /// Register a tool, replacing any existing tool with the same name.
     /// Returns the previous entry if one was replaced.
     fn register_or_replace(&self, tool: Box<dyn Tool>, source: ToolSource) -> Option<ToolEntry>;

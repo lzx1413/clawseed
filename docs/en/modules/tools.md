@@ -24,7 +24,7 @@ External MCP servers configured under `[mcp]` are connected by `clawseed-agent` 
 
 ## Tool List
 
-Default tool exposure is bounded to keep the provider prompt prefix small. Tools marked **opt-in** below (`csv_process`, `eval_javascript`, `backup`, `knowledge`, `skill_create`, `plugin`) are only registered when `[tools] extras = true`; network tools still follow their existing `enabled` flags. Legacy per-action names (`memory_store`, `plugin_create`, ...) remain accepted as compatibility aliases.
+Default tool exposure is bounded to keep the provider prompt prefix small. Tools marked **opt-in** below (`csv_process`, `eval_javascript`, `backup`, `knowledge`) are only registered when `[tools] extras = true`; network tools still follow their existing `enabled` flags. Legacy per-action names (`memory_store`, `plugin_create`, ...) remain accepted as compatibility aliases.
 
 
 ### File Operations

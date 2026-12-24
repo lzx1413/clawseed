@@ -5,11 +5,11 @@ Use this workflow when the user asks to create or modify a local ClawSeed plugin
 ## Workflow
 
 1. Ask for or infer a stable lowercase `plugin_id`, the language (`python` or `node`), the plugin description, and the tools it should expose.
-2. Call `plugin_create` to generate the plugin directory, `manifest.json`, entrypoint, and README. Keep the default permissions at `workspace=none` and `network=deny` unless the user explicitly needs broader access.
+2. Call the `plugin` tool with action `create` to generate the plugin directory, `manifest.json`, entrypoint, and README. Keep the default permissions at `workspace=none` and `network=deny` unless the user explicitly needs broader access.
 3. Ensure the active Linux runtime is installed and healthy. Plugin validation and execution always run inside that runtime.
 4. Read the generated entrypoint and edit it with `file_edit` or `file_write`. Keep stdout reserved for one JSON response per request. Write diagnostics to stderr.
 5. Implement CETP v2 methods `negotiate`, `get_provider_info`, `list_tools`, and `execute_tool`. Keep tool names lowercase with digits and underscores.
-6. Call `plugin_validate` with the plugin ID. Fix manifest, protocol, schema, or startup errors before enabling the plugin.
+6. Call the `plugin` tool with action `validate` and the plugin ID. Fix manifest, protocol, schema, or startup errors before enabling the plugin.
 7. Show the generated files, declared permissions, and validation result to the user. Ask for confirmation before changing `[plugins].enabled` or broadening permissions. Do not launch the plugin through host `exec`.
 
 ## Protocol requirements

@@ -36,6 +36,17 @@ pub fn canonicalize_filter_pattern(pattern: &str) -> String {
     canonical_tool_name(pattern).to_string()
 }
 
+/// Expand a legacy wildcard filter pattern to the canonical tool names it now
+/// covers. Exact legacy names are handled separately because they carry action
+/// semantics.
+pub fn expand_filter_pattern(pattern: &str) -> Vec<String> {
+    match pattern {
+        "memory_*" => vec!["memory".to_string(), "memory_recall".to_string()],
+        "plugin_*" => vec!["plugin".to_string()],
+        _ => vec![canonicalize_filter_pattern(pattern)],
+    }
+}
+
 /// The legacy name corresponding to a canonical action call, if any.
 ///
 /// Used so existing approval allowlists/denylists written against the old
@@ -99,5 +110,13 @@ mod tests {
         assert_eq!(canonicalize_filter_pattern("plugin_create"), "plugin");
         assert_eq!(canonicalize_filter_pattern("plugin_*"), "plugin_*");
         assert_eq!(canonicalize_filter_pattern("*"), "*");
+        assert_eq!(
+            expand_filter_pattern("memory_*"),
+            vec!["memory".to_string(), "memory_recall".to_string()]
+        );
+        assert_eq!(
+            expand_filter_pattern("plugin_*"),
+            vec!["plugin".to_string()]
+        );
     }
 }
