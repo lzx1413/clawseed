@@ -324,6 +324,27 @@ class LocalStore(private val context: Context) {
         }
     }
 
+    private val KEY_AVAILABLE_UPDATE_INFO = stringPreferencesKey("available_update_info")
+
+    val availableUpdateInfoJson: Flow<String?> = store.data.map { it[KEY_AVAILABLE_UPDATE_INFO] }
+
+    suspend fun setAvailableUpdateInfoJson(json: String?) {
+        store.edit { prefs ->
+            if (json != null) prefs[KEY_AVAILABLE_UPDATE_INFO] = json
+            else prefs.remove(KEY_AVAILABLE_UPDATE_INFO)
+        }
+    }
+
+    /** Atomically keep the red-dot version and full update payload in sync. */
+    suspend fun setAvailableUpdate(version: String?, infoJson: String?) {
+        store.edit { prefs ->
+            if (version != null) prefs[KEY_AVAILABLE_UPDATE_VERSION] = version
+            else prefs.remove(KEY_AVAILABLE_UPDATE_VERSION)
+            if (infoJson != null) prefs[KEY_AVAILABLE_UPDATE_INFO] = infoJson
+            else prefs.remove(KEY_AVAILABLE_UPDATE_INFO)
+        }
+    }
+
     // --- First-run Linux runtime prompt (one-shot, fresh installs only) ---
     private val KEY_RUNTIME_PROMPT_SHOWN = booleanPreferencesKey("runtime_prompt_shown")
 

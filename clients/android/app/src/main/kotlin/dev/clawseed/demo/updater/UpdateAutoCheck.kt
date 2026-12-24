@@ -9,9 +9,17 @@ import kotlinx.coroutines.sync.withLock
 
 /** Background update checks shared by app startup and the About screen badge. */
 object UpdateAutoCheck {
-    const val INTERVAL_MILLIS = 24L * 60 * 60 * 1000
+    /** Foreground checks are cheap enough to run after a short cooldown, so a
+     *  freshly published release is noticed the next time the app is opened. */
+    const val INTERVAL_MILLIS = 2L * 60 * 1000
+    const val FAILURE_RETRY_MILLIS = 60L * 1000
+    private const val MIN_ATTEMPT_GAP_MILLIS = 30L * 1000
 
     private val mutex = Mutex()
+    private var attemptedInProcess = false
+    private var lastAttemptFailed = false
+    private var lastAttemptAt = 0L
+
     fun isCheckDue(
         autoCheckEnabled: Boolean,
         lastCheckAt: Long,
@@ -33,23 +41,39 @@ object UpdateAutoCheck {
         return availableCode > currentCode
     }
 
-    /** Checks GitHub at most once per interval when automatic checks are enabled. */
+    /** Checks GitHub on process start and thereafter at most once per short
+     *  foreground interval; failures retry sooner without clearing the last
+     *  persisted update. */
     suspend fun checkIfDue(context: Context, store: LocalStore) = mutex.withLock {
         val appContext = context.applicationContext
-        if (!isCheckDue(store.autoCheckUpdates.first(), store.lastUpdateCheckAt.first(), System.currentTimeMillis())) {
+        if (!store.autoCheckUpdates.first()) {
             return@withLock
         }
         val now = System.currentTimeMillis()
+        if (attemptedInProcess) {
+            val gap = if (lastAttemptFailed) FAILURE_RETRY_MILLIS else MIN_ATTEMPT_GAP_MILLIS
+            if (now - lastAttemptAt < gap) {
+                return@withLock
+            }
+            if (!lastAttemptFailed &&
+                !isCheckDue(true, store.lastUpdateCheckAt.first(), now)
+            ) {
+                return@withLock
+            }
+        }
+        attemptedInProcess = true
+        lastAttemptAt = now
         try {
             val info = AppUpdateChecker(appContext).checkUpdate()
+            UpdateStorage.persist(store, info)
             store.setLastUpdateCheckAt(now)
-            store.setAvailableUpdateVersion(info?.versionName)
+            lastAttemptFailed = false
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            // Automatic checks stay quiet on network/API failures and still
-            // respect the daily throttle before trying again.
-            runCatching { store.setLastUpdateCheckAt(now) }
+            // Keep any previously persisted update and retry shortly instead of
+            // suppressing automatic checks for a whole interval.
+            lastAttemptFailed = true
         }
     }
 }

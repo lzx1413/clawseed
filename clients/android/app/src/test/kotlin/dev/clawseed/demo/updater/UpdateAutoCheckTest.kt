@@ -7,10 +7,10 @@ import org.junit.Test
 class UpdateAutoCheckTest {
     @Test
     fun checksWhenEnabledAndDue() {
-        val hour = 60L * 60 * 1000
+        val minute = 60L * 1000
         assertTrue(UpdateAutoCheck.isCheckDue(true, 0L, 1_000L))
-        assertTrue(UpdateAutoCheck.isCheckDue(true, 1_000L, 1_000L + 24 * hour))
-        assertFalse(UpdateAutoCheck.isCheckDue(true, 1_000L, 1_000L + 23 * hour))
+        assertTrue(UpdateAutoCheck.isCheckDue(true, 1_000L, 1_000L + 2 * minute))
+        assertFalse(UpdateAutoCheck.isCheckDue(true, 1_000L, 1_000L + minute))
         assertFalse(UpdateAutoCheck.isCheckDue(false, 0L, 1_000L))
     }
 
@@ -24,5 +24,6 @@ class UpdateAutoCheckTest {
         assertFalse(UpdateAutoCheck.hasAvailableUpdate(true, "2.4.5", "2.4.5", "2.4.4"))
         assertFalse(UpdateAutoCheck.hasAvailableUpdate(true, null, null, "2.4.4"))
         assertFalse(UpdateAutoCheck.hasAvailableUpdate(true, " ", null, "2.4.4"))
+        assertFalse(UpdateAutoCheck.hasAvailableUpdate(true, "windows-v0.7.6", null, "2.4.4"))
     }
 }

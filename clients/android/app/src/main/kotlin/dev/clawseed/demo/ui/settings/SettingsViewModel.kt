@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.clawseed.demo.BuildConfig
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.normalizeReasoningEffort
 import dev.clawseed.demo.data.LocalStore
@@ -11,6 +12,7 @@ import dev.clawseed.demo.updater.ApkDownloader
 import dev.clawseed.demo.updater.ApkInstaller
 import dev.clawseed.demo.updater.AppUpdateChecker
 import dev.clawseed.demo.updater.UpdateInfo
+import dev.clawseed.demo.updater.UpdateStorage
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.client.GatewayClient
 import dev.clawseed.sdk.core.model.GatewayStatus
@@ -24,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -153,6 +156,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     init {
         loadAll()
         observeDownloadProgress()
+        observeAvailableUpdate()
     }
 
     private fun observeDownloadProgress() {
@@ -1254,27 +1258,104 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val apkDownloader = ApkDownloader(getApplication())
     private val localStore = LocalStore(getApplication())
 
+    private fun observeAvailableUpdate() {
+        viewModelScope.launch {
+            combine(localStore.availableUpdateInfoJson, localStore.skippedUpdateVersion) { raw, skipped ->
+                raw to skipped
+            }.collect { (raw, skipped) ->
+                applyStoredUpdate(UpdateStorage.decode(raw), skipped)
+            }
+        }
+    }
+
+    private fun isNewerVersion(versionName: String): Boolean {
+        val available = AppUpdateChecker.parseVersionCode(versionName) ?: return false
+        val current = AppUpdateChecker.parseVersionCode(BuildConfig.VERSION_NAME) ?: return false
+        return available > current
+    }
+
+    private suspend fun applyStoredUpdate(info: UpdateInfo?, skippedVersion: String?) {
+        if (info == null) return
+        if (!isNewerVersion(info.versionName)) {
+            if (_uiState.value.updateInfo?.versionName == info.versionName && !_uiState.value.isDownloadingUpdate) {
+                _uiState.value = _uiState.value.copy(
+                    updateInfo = null,
+                    updateApkReady = false,
+                    updateDownloadProgress = null,
+                )
+            }
+            UpdateStorage.persist(localStore, null)
+            return
+        }
+        if (skippedVersion == info.versionName) {
+            _uiState.value = _uiState.value.copy(
+                updateInfo = null,
+                updateApkReady = false,
+                updateDownloadProgress = null,
+                updateInstallError = null,
+                updateCheckResult = UpdateCheckResult.Skipped(info.versionName),
+            )
+            return
+        }
+        if (_uiState.value.isDownloadingUpdate) return
+        if (_uiState.value.updateInfo?.versionName == info.versionName) return
+        val verifiedApk = apkDownloader.getVerifiedApk(info)
+        val resumeProgress = if (verifiedApk == null) {
+            withContext(Dispatchers.IO) { apkDownloader.resumeProgress(info) }
+        } else {
+            null
+        }
+        _uiState.value = _uiState.value.copy(
+            updateInfo = info,
+            updateApkReady = verifiedApk != null,
+            updateDownloadProgress = resumeProgress,
+            updateInstallError = null,
+            updateCheckResult = null,
+        )
+    }
+
+    /** Restore persisted update details when About opens and re-check a legacy
+     *  installed version that predates full update-info persistence. */
+    fun refreshUpdateForAbout() {
+        viewModelScope.launch {
+            val raw = localStore.availableUpdateInfoJson.first()
+            val skipped = localStore.skippedUpdateVersion.first()
+            val stored = UpdateStorage.decode(raw)
+            applyStoredUpdate(stored, skipped)
+            val legacyVersion = localStore.availableUpdateVersion.first()
+            val currentCode = AppUpdateChecker.parseVersionCode(BuildConfig.VERSION_NAME)
+            val availableCode = legacyVersion?.let(AppUpdateChecker::parseVersionCode)
+            if (stored == null && legacyVersion != null && legacyVersion != skipped) {
+                if (availableCode != null && currentCode != null && availableCode > currentCode) {
+                    checkForUpdate()
+                } else if (availableCode != null && currentCode != null) {
+                    UpdateStorage.persist(localStore, null)
+                }
+            }
+        }
+    }
+
     fun checkForUpdate() {
         if (_uiState.value.isDownloadingUpdate || _uiState.value.isCheckingUpdate) return
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 isCheckingUpdate = true,
-                updateInfo = null,
                 updateCheckResult = null,
-                updateApkReady = false,
-                updateDownloadProgress = null,
                 updateInstallError = null,
                 error = null,
             )
             try {
                 val info = updateChecker.checkUpdate()
+                UpdateStorage.persist(localStore, info)
                 localStore.setLastUpdateCheckAt(System.currentTimeMillis())
-                localStore.setAvailableUpdateVersion(info?.versionName)
                 if (info != null) {
                     val skippedVersion = localStore.skippedUpdateVersion.first()
                     if (skippedVersion == info.versionName) {
                         _uiState.value = _uiState.value.copy(
                             isCheckingUpdate = false,
+                            updateInfo = null,
+                            updateApkReady = false,
+                            updateDownloadProgress = null,
                             updateCheckResult = UpdateCheckResult.Skipped(info.versionName),
                         )
                     } else {
@@ -1289,11 +1370,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             updateInfo = info,
                             updateApkReady = verifiedApk != null,
                             updateDownloadProgress = resumeProgress,
+                            updateInstallError = null,
+                            updateCheckResult = null,
                         )
                     }
                 } else {
                     _uiState.value = _uiState.value.copy(
                         isCheckingUpdate = false,
+                        updateInfo = null,
+                        updateApkReady = false,
+                        updateDownloadProgress = null,
                         updateCheckResult = UpdateCheckResult.UpToDate,
                     )
                 }
