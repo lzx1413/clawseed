@@ -66,7 +66,6 @@ import dev.clawseed.demo.datatransfer.WebDavAutoBackupScheduler
 import dev.clawseed.demo.datatransfer.WebDavAutoBackupStore
 import dev.clawseed.demo.datatransfer.AutoBackupDestination
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
-import dev.clawseed.demo.i18n.desc
 import dev.clawseed.demo.i18n.label
 import dev.clawseed.demo.ui.chat.RichMediaCache
 import kotlinx.coroutines.Dispatchers
@@ -409,11 +408,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.data_media_cache), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    stringResource(R.string.data_media_cache_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
                     stringResource(R.string.data_media_cache_size, formatByteSize(mediaCacheBytes)),
                     style = MaterialTheme.typography.labelMedium,
                 )
@@ -459,7 +453,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
                 for (category in DataCategory.entries) {
                     SettingsCheckboxRow(
                         title = category.label(),
-                        subtitle = category.desc(),
                         checked = category in selectedExportCategories,
                         onCheckedChange = { checked ->
                             selectedExportCategories = if (checked) {
@@ -558,7 +551,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
         SettingsGroup(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.data_webdav_auto_title), style = MaterialTheme.typography.titleMedium)
-                Text(stringResource(R.string.data_webdav_auto_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SettingsSwitchRow(
                     title = stringResource(R.string.data_webdav_auto_enable),
                     checked = webDavAutoBackupEnabled,
@@ -644,9 +636,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (webDavAutoBackupDestination != AutoBackupDestination.LOCAL) {
-                        Text(stringResource(R.string.data_webdav_auto_password_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                     if (webDavAutoBackupDestination != AutoBackupDestination.WEBDAV) {
                         Text(
                             stringResource(
@@ -770,11 +759,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
         SettingsGroup(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.data_webdav_title), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    stringResource(R.string.data_webdav_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 ClawSeedTextField(
                     value = webDavUrl,
                     onValueChange = { webDavUrl = it; webDavFormDirty = true },
@@ -887,11 +871,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Text(
-                    stringResource(R.string.data_webdav_selection_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 webDavStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (webDavLastFile.isNotBlank()) {
                     Text(
@@ -1040,7 +1019,6 @@ fun DataTransferSection(onDirtyChange: (Boolean) -> Unit = {}) {
                 for (category in DataCategory.entries) {
                     SettingsCheckboxRow(
                         title = category.label(),
-                        subtitle = category.desc(),
                         checked = category in selectedImportCategories,
                         onCheckedChange = { checked ->
                             selectedImportCategories = if (checked) {

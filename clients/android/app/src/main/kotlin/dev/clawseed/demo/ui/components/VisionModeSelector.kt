@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
@@ -24,11 +23,6 @@ fun VisionModeSelector(
             selectedIndex = modes.indexOf(value),
             onSelect = { onChange(modes[it]) },
             modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            stringResource(R.string.settings_vision_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

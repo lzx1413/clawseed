@@ -66,6 +66,14 @@ interface ClawSeedSession : Closeable {
     fun answerQuestion(request: ChatEvent.AskUserRequested, status: String, answer: JsonElement? = null) {
         error("This session implementation does not support structured questions")
     }
+    /** Answers a pending tool approval request (`allow_once`, `allow_session`, `reject`). */
+    fun respondApproval(request: ChatEvent.ApprovalRequested, decision: String) {
+        error("This session implementation does not support tool approvals")
+    }
+    /** Enables or disables session-wide auto-approval for future tool calls. */
+    fun setApprovalAutoApprove(enabled: Boolean) {
+        error("This session implementation does not support tool approvals")
+    }
     /** Feeds the gateway cursor into the next reconnect handshake. */
     fun updateSyncCursor(epoch: String?, lastSeq: Long?) {}
     /** Forgets the cursor so the next connect requests a full snapshot. */

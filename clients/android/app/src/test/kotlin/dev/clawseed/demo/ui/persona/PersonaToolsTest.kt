@@ -93,6 +93,32 @@ class PersonaToolsTest {
         assertEquals("50", maxToolIterationsSelection(value = 50, inherited = 25))
     }
 
+    @Test fun permissionModeDefaultsToReadonlyAndRoundTripsThroughChanges() {
+        val detail = PersonaDetail(name = "worker")
+        val before = PersonaDraft(name = "worker")
+        assertEquals("readonly", detail.permissionMode)
+        assertEquals("readonly", before.permissionMode)
+        assertEquals("readonly", before.toUpsert().permissionMode)
+
+        val supervised = detail.withChanges(before, before.copy(permissionMode = "supervised"))
+        assertEquals("supervised", supervised.permissionMode)
+
+        val stored = PersonaDetail(name = "worker", permissionMode = "supervised")
+        val saved = PersonaDraft(name = "worker", permissionMode = "supervised")
+        assertEquals(
+            "supervised",
+            stored.withChanges(saved, saved.copy(avatar = "x.png")).permissionMode,
+        )
+        assertEquals(
+            "full",
+            stored.withChanges(saved, saved.copy(permissionMode = "full")).permissionMode,
+        )
+        assertEquals(
+            "readonly",
+            stored.withChanges(saved, saved.copy(permissionMode = "readonly")).permissionMode,
+        )
+    }
+
     @Test fun savingExplicitNoneKeepsTheEmptySelection() {
         val detail = PersonaDetail(name = "off", allowedTools = emptyList(), toolsConfigured = true)
         val draft = PersonaDraft(name = "off", allowedTools = emptySet())

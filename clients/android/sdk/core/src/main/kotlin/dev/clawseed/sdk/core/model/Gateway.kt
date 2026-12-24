@@ -270,6 +270,8 @@ data class PersonaInfo(
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,
+    /** Per-persona permission mode: readonly (default), supervised, or full. */
+    @SerialName("permission_mode") val permissionMode: String = "readonly",
 )
 
 /** Full persona detail returned by `/api/personas/{name}`. */
@@ -298,6 +300,8 @@ data class PersonaDetail(
     val avatar: String? = null,
     val color: String? = null,
     @SerialName("uses_provider_defaults") val usesProviderDefaults: Boolean = false,
+    /** Per-persona permission mode: readonly (default), supervised, or full. */
+    @SerialName("permission_mode") val permissionMode: String = "readonly",
 )
 
 /** Payload for creating or updating a persona. */
@@ -317,6 +321,7 @@ data class PersonaUpsert(
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,
+    @SerialName("permission_mode") val permissionMode: String? = null,
 )
 
 /** Description of one skill available in the gateway. */

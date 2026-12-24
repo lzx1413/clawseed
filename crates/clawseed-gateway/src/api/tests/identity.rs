@@ -110,6 +110,7 @@ async fn default_persona_with_overrides_inherits_active_provider_and_model() {
     assert_eq!(detail["thinking_enabled"], false);
     assert_eq!(detail["uses_provider_defaults"], true);
     assert_eq!(detail["max_tool_iterations"], 50);
+    assert_eq!(detail["permission_mode"], "readonly");
 }
 
 #[tokio::test]
@@ -180,6 +181,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
             vision: Some(clawseed_config::schema::VisionMode::Disabled),
             avatar: Some("译".to_string()),
             color: Some("#0F766E".to_string()),
+            permission_mode: Some(clawseed_config::schema::AutonomyLevel::Supervised),
         }),
     )
     .await
@@ -230,6 +232,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
     assert_eq!(persona["vision"], "disabled");
     assert_eq!(persona["avatar"], "译");
     assert_eq!(persona["color"], "#0F766E");
+    assert_eq!(persona["permission_mode"], "supervised");
 }
 
 #[tokio::test]
@@ -253,6 +256,7 @@ async fn persona_api_max_tool_iterations_inherits_and_rejects_zero() {
         vision: None,
         avatar: None,
         color: None,
+        permission_mode: None,
     };
 
     // Explicit override round-trips through GET.

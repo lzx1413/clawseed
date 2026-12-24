@@ -74,23 +74,14 @@ internal fun PermissionSettingsSection(
     val nearbyGranted = remember(refresh) { AppPermissions.hasNearbyWifiAccess(context) }
     val batteryOptimizationIgnored = remember(refresh) { BackgroundPolicy.isIgnoringBatteryOptimizations(context) }
     val backgroundRestriction = remember(refresh) { BackgroundPolicy.backgroundRestriction(context) }
-    val vendorLabel = remember(refresh) { BackgroundPolicy.vendorLabel() }
     val networkBlocked by BackgroundPolicy.networkBlocked.collectAsState()
     val lastNetworkBlockedAt by BackgroundPolicy.lastNetworkBlockedAtMillis.collectAsState()
 
     val openSettings = { AppPermissions.openAppSettings(context) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = stringResource(R.string.permission_page_intro),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-
         PermissionCard(
             title = stringResource(R.string.permission_location_title),
-            description = stringResource(R.string.permission_location_desc),
             status = stringResource(
                 when {
                     !locationGranted -> R.string.permission_status_denied
@@ -114,7 +105,6 @@ internal fun PermissionSettingsSection(
 
         PermissionCard(
             title = stringResource(R.string.permission_photos_title),
-            description = stringResource(R.string.permission_photos_desc),
             status = stringResource(
                 when (mediaAccess) {
                     AppPermissions.MediaAccess.FULL -> R.string.permission_photos_full
@@ -132,7 +122,6 @@ internal fun PermissionSettingsSection(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             PermissionCard(
                 title = stringResource(R.string.permission_notifications_title),
-                description = stringResource(R.string.permission_notifications_desc),
                 status = stringResource(
                     if (notificationsGranted) R.string.permission_notifications_on
                     else R.string.permission_notifications_off,
@@ -148,7 +137,6 @@ internal fun PermissionSettingsSection(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PermissionCard(
                 title = stringResource(R.string.permission_exact_alarm_title),
-                description = stringResource(R.string.permission_exact_alarm_desc),
                 status = stringResource(
                     if (exactAlarmsGranted) R.string.permission_status_granted
                     else R.string.permission_status_denied,
@@ -170,7 +158,6 @@ internal fun PermissionSettingsSection(
 
         PermissionCard(
             title = stringResource(R.string.permission_install_title),
-            description = stringResource(R.string.permission_install_desc),
             status = stringResource(
                 if (installGranted) R.string.permission_status_granted
                 else R.string.permission_status_denied,
@@ -184,7 +171,6 @@ internal fun PermissionSettingsSection(
         if (AppPermissions.requiresNearbyWifiPermission()) {
             PermissionCard(
                 title = stringResource(R.string.permission_nearby_title),
-                description = stringResource(R.string.permission_nearby_desc),
                 status = stringResource(
                     if (nearbyGranted) R.string.permission_status_granted
                     else R.string.permission_status_denied,
@@ -206,7 +192,6 @@ internal fun PermissionSettingsSection(
 
         PermissionCard(
             title = stringResource(R.string.permission_battery_opt_title),
-            description = stringResource(R.string.permission_battery_opt_desc),
             status = stringResource(
                 if (batteryOptimizationIgnored) R.string.permission_status_granted
                 else R.string.permission_status_denied,
@@ -220,7 +205,6 @@ internal fun PermissionSettingsSection(
 
         PermissionCard(
             title = stringResource(R.string.permission_background_vendor_title),
-            description = stringResource(R.string.permission_background_vendor_desc, vendorLabel),
             status = stringResource(R.string.permission_status_system_settings),
             granted = true,
             onSettings = {
@@ -240,13 +224,11 @@ internal fun PermissionSettingsSection(
             else -> R.string.permission_status_unknown
         }
         val networkGranted = backgroundRestriction != BackgroundPolicy.BackgroundRestriction.RESTRICTED && !networkBlocked
-        val networkDescription = if (lastNetworkBlockedAt != null) {
+        val networkDescription = lastNetworkBlockedAt?.let {
             stringResource(
                 R.string.permission_background_network_last_blocked,
-                formatBlockedTime(lastNetworkBlockedAt!!),
+                formatBlockedTime(it),
             )
-        } else {
-            stringResource(R.string.permission_background_network_desc)
         }
         PermissionCard(
             title = stringResource(R.string.permission_background_network_title),
@@ -302,11 +284,6 @@ private fun StorageAccessCard(
                     },
                 )
             }
-            Text(
-                text = stringResource(R.string.permission_all_files_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             if (supportsAllFiles) {
                 if (!permissionGranted) {
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -326,7 +303,6 @@ private fun StorageAccessCard(
                 title = stringResource(R.string.settings_storage_phone_access),
                 checked = phoneAccessEnabled,
                 onCheckedChange = onTogglePhoneAccess,
-                subtitle = stringResource(R.string.settings_storage_phone_access_desc),
                 enabled = !isSaving,
             )
             Text(
@@ -344,8 +320,8 @@ private fun StorageAccessCard(
 @Composable
 private fun PermissionCard(
     title: String,
-    description: String,
     status: String,
+    description: String? = null,
     granted: Boolean,
     onRequest: (() -> Unit)? = null,
     onSettings: (() -> Unit)? = null,
@@ -370,11 +346,13 @@ private fun PermissionCard(
                     color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
             }
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            description?.let { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (onRequest != null || onSettings != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

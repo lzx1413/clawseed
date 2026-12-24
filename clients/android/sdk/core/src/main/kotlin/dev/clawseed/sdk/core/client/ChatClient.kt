@@ -230,6 +230,31 @@ internal class ChatClient(
         check(webSocket?.send(msg) == true) { "WebSocket rejected answer" }
     }
 
+    fun sendApprovalResponse(request: ChatEvent.ApprovalRequested, decision: String) {
+        check(_connectionState.value == ConnectionState.CONNECTED) {
+            "Cannot answer an approval while disconnected"
+        }
+        val msg = buildJsonObject {
+            put("type", "approval_response")
+            put("request_id", request.requestId)
+            put("turn_id", request.turnId)
+            put("tool_call_id", request.toolCallId)
+            put("decision", decision)
+        }.toString()
+        check(webSocket?.send(msg) == true) { "WebSocket rejected approval" }
+    }
+
+    fun sendApprovalPolicy(autoApprove: Boolean) {
+        check(_connectionState.value == ConnectionState.CONNECTED) {
+            "Cannot change approval policy while disconnected"
+        }
+        val msg = buildJsonObject {
+            put("type", "approval_policy")
+            put("auto_approve", autoApprove)
+        }.toString()
+        check(webSocket?.send(msg) == true) { "WebSocket rejected approval policy" }
+    }
+
     fun sendRegenerate(debug: Boolean = false) {
         val state = _connectionState.value
         check(state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING) {

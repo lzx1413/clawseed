@@ -310,9 +310,6 @@ fun McpServerDetailScreen(serverName: String, onBack: () -> Unit) {
                 if (server.tools.isEmpty()) {
                     item { EmptyHint(stringResource(R.string.settings_mcp_no_tools)) }
                 } else {
-                    item {
-                        EmptyHint(stringResource(R.string.settings_mcp_tools_persona_hint))
-                    }
                     items(server.tools, key = { "tool:${it.name}" }) { tool ->
                         val prefix = "mcp__${server.name}__"
                         ClawSeedCard(modifier = Modifier.fillMaxWidth()) {

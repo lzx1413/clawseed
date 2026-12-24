@@ -212,6 +212,30 @@ class ChatSessionStoreTest {
     }
 
     @Test
+    fun approvalStateRestoresFromSnapshotAndAnswersThroughHandle() = runBlocking {
+        val store = ChatSessionStore(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        val session = FakeSession()
+        val handle = store.attach("s4", session)
+        delay(50)
+        session.emit(
+            parse(
+                """{"type":"session_snapshot","session_id":"s4","epoch":"e4","seq":2,"state":"running","turn_id":"t4","approval_auto_approve":true,"active_turn":{"text":"","thinking":"","timeline":[],"pending_question":null,"pending_approval":{"request_id":"a4","session_id":"s4","turn_id":"t4","tool_call_id":"c4","tool_name":"shell","arguments":{"command":"ls"}},"metrics":null,"ui_notices":{"image_context_omitted_ids":[],"debug_prompt":null}}}""",
+            ),
+        )
+        awaitCondition { handle.pendingApproval.value?.requestId == "a4" }
+        assertTrue(handle.approvalAutoApprove.value)
+        assertTrue(handle.respondApproval("allow_once"))
+        assertEquals("a4", session.approvedRequestId)
+        assertEquals("allow_once", session.approvedDecision)
+        assertTrue(handle.setApprovalAutoApprove(false))
+        assertEquals(false, session.approvalAutoApprove)
+        assertFalse(handle.approvalAutoApprove.value)
+
+        session.emit(parse("""{"type":"approval_decided","request_id":"a4","turn_id":"t4","tool_call_id":"c4","decision":"allow_once","seq":3}"""))
+        awaitCondition { handle.pendingApproval.value == null }
+    }
+
+    @Test
     fun sessionManagerDerivesGenerationStateFromStore() = runBlocking {
         val store = ChatSessionStore(CoroutineScope(SupervisorJob() + Dispatchers.Default))
         val session = FakeSession()
@@ -251,6 +275,9 @@ class ChatSessionStoreTest {
         var cursorCleared = 0
         var answeredRequestId: String? = null
         var answeredStatus: String? = null
+        var approvedRequestId: String? = null
+        var approvedDecision: String? = null
+        var approvalAutoApprove: Boolean? = null
 
         fun emit(event: ChatEvent) {
             check(eventsFlow.tryEmit(event))
@@ -268,6 +295,13 @@ class ChatSessionStoreTest {
         override fun answerQuestion(request: ChatEvent.AskUserRequested, status: String, answer: JsonElement?) {
             answeredRequestId = request.requestId
             answeredStatus = status
+        }
+        override fun respondApproval(request: ChatEvent.ApprovalRequested, decision: String) {
+            approvedRequestId = request.requestId
+            approvedDecision = decision
+        }
+        override fun setApprovalAutoApprove(enabled: Boolean) {
+            approvalAutoApprove = enabled
         }
         override fun updateSyncCursor(epoch: String?, lastSeq: Long?) {}
         override fun clearSyncCursor() {

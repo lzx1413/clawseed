@@ -175,6 +175,14 @@ internal class DefaultClawSeedSession(
         chatClient.sendAskUserResponse(request, status, answer)
     }
 
+    override fun respondApproval(request: ChatEvent.ApprovalRequested, decision: String) {
+        chatClient.sendApprovalResponse(request, decision)
+    }
+
+    override fun setApprovalAutoApprove(enabled: Boolean) {
+        chatClient.sendApprovalPolicy(enabled)
+    }
+
     override fun updateSyncCursor(epoch: String?, lastSeq: Long?) {
         chatClient.updateSyncCursor(epoch, lastSeq)
         _syncState.value = _syncState.value.copy(

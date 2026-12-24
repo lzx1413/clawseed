@@ -8,6 +8,7 @@
 //! - Header sanitization (handled by axum/hyper)
 
 pub mod api;
+pub mod approval;
 pub mod ask_user;
 pub mod auth_rate_limit;
 pub mod handlers;

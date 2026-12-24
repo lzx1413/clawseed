@@ -38,6 +38,8 @@ data class PersonaDraft(
     val memoryMode: String = "shared",
     val allowedTools: Set<String> = emptySet(),
     val deniedSkills: Set<String> = emptySet(),
+    /** Persona permission mode: readonly (default), supervised, or full. */
+    val permissionMode: String = "readonly",
 )
 
 data class PersonaUiState(
@@ -328,6 +330,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             memoryMode = if (ns.isBlank()) "shared" else "isolated",
             allowedTools = effectiveAllowedTools(allowedTools, toolsConfigured, tools),
             deniedSkills = deniedSkills.toSet(),
+            permissionMode = permissionMode.takeIf { it in PERMISSION_MODES } ?: PERMISSION_MODES.first(),
         )
     }
 
@@ -449,6 +452,7 @@ internal fun PersonaDraft.toUpsert(tools: List<ToolInfo> = emptyList()): Persona
         vision = vision,
         avatar = avatar.trim().ifEmpty { null },
         color = color.trim().ifEmpty { null },
+        permissionMode = permissionMode.takeIf { it in PERMISSION_MODES } ?: PERMISSION_MODES.first(),
     )
 }
 
@@ -485,5 +489,12 @@ internal fun PersonaDetail.withChanges(
         deniedSkills = if (before.deniedSkills != after.deniedSkills) changed.deniedSkills else deniedSkills,
         identity = if (before.systemPrompt != after.systemPrompt) null else identity,
         systemPrompt = if (before.systemPrompt != after.systemPrompt) changed.systemPrompt else systemPrompt,
+        permissionMode = if (before.permissionMode != after.permissionMode) {
+            changed.permissionMode
+        } else {
+            permissionMode
+        },
     )
 }
+
+internal val PERMISSION_MODES = listOf("readonly", "supervised", "full")

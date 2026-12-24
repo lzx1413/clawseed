@@ -35,6 +35,11 @@ and their release notes remain available in
   composer. The model updates it with the built-in `todo_write` tool; the app folds
   successful calls from the conversation timeline, keeps the list after a turn ends,
   and clears it when the next user turn starts.
+- **Tool approval**: each persona has a permission mode (`readonly` by default, plus `supervised` and `full access`) in Persona settings. In supervised mode, tools that require confirmation show an
+  approval card above the composer with the command/arguments and risk note, offering
+  reject, allow once, or allow for the whole conversation. The last choice shows a
+  dismissible auto-approving pill; approval requests and decisions travel over
+  WebSocket and pending cards restore from the session snapshot after reconnect.
 - **Scheduled tasks** run prompts in the background and retain their own session so
   device and CETP tools remain available during execution.
 - **Cross-app tools** are discovered through CETP and bridged into every active tool

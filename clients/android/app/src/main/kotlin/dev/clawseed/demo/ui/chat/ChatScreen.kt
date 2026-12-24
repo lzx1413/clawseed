@@ -106,6 +106,8 @@ import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.ui.chat.components.ChatBottomBar
 import dev.clawseed.demo.ui.chat.components.ChatErrorDialog
+import dev.clawseed.demo.ui.chat.components.ApprovalAutoApprovePill
+import dev.clawseed.demo.ui.chat.components.ApprovalPrompt
 import dev.clawseed.demo.ui.chat.components.AskUserPrompt
 import dev.clawseed.demo.ui.chat.components.EmptyChatState
 import dev.clawseed.demo.ui.chat.components.MessageBubble
@@ -146,6 +148,9 @@ fun ChatScreen(
     }
     LaunchedEffect(uiState.pendingQuestion) {
         if (uiState.pendingQuestion != null) feel.play(Haptic.Waiting)
+    }
+    LaunchedEffect(uiState.pendingApproval?.requestId) {
+        if (uiState.pendingApproval != null) feel.play(Haptic.Waiting)
     }
     val drafts by viewModel.drafts.collectAsState()
     val imageDrafts by viewModel.imageDrafts.collectAsState()
@@ -583,6 +588,14 @@ fun ChatScreen(
                             bottomBarTopPx = coordinates.positionInRoot().y
                         },
                 ) {
+                    uiState.pendingApproval?.let { request ->
+                        ApprovalPrompt(
+                            request = request,
+                            enabled = uiState.connState == ConnectionState.CONNECTED,
+                            onRespond = viewModel::respondApproval,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     uiState.pendingQuestion?.let { request ->
                         AskUserPrompt(
                             request = request,
@@ -590,6 +603,15 @@ fun ChatScreen(
                             enabled = uiState.connState == ConnectionState.CONNECTED,
                             onAnswer = viewModel::answerQuestion,
                             modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (uiState.approvalAutoApprove) {
+                        ApprovalAutoApprovePill(
+                            onDisable = { viewModel.setApprovalAutoApprove(false) },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 4.dp)
+                                .align(Alignment.Start),
                         )
                     }
                     uiState.todos?.takeIf { it.isNotEmpty() }?.let { todos ->

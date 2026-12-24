@@ -180,15 +180,25 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             ))
         }
         activeTurn.debugPrompt?.let { handleEvent(it) }
+        var lastTimelineKind: String? = null
+        var lastTimelineThinking: Triple<String, Long, String>? = null
         for (element in activeTurn.timeline) {
             val item = element as? JsonObject ?: continue
-            when (item["kind"]?.jsonPrimitive?.contentOrNull) {
-                "thinking" -> append(AccumulatedMessage.Thinking(
-                    id = nextId(),
-                    timestamp = System.currentTimeMillis(),
-                    content = item["content"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    active = false,
-                ))
+            val kind = item["kind"]?.jsonPrimitive?.contentOrNull
+            lastTimelineKind = kind
+            when (kind) {
+                "thinking" -> {
+                    val id = nextId()
+                    val timestamp = System.currentTimeMillis()
+                    val content = item["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    lastTimelineThinking = Triple(id, timestamp, content)
+                    append(AccumulatedMessage.Thinking(
+                        id = id,
+                        timestamp = timestamp,
+                        content = content,
+                        active = false,
+                    ))
+                }
                 "tool_call" -> {
                     val args = item["args"]?.let { args ->
                         if (args is JsonObject) args.toString() else args.jsonPrimitive.contentOrNull ?: "{}"
@@ -216,7 +226,36 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             _streamingContent.value = activeTurn.text
             publishedFirstChunk = true
         }
-        if (activeTurn.thinking.isNotEmpty()) {
+        val timelineThinking = lastTimelineThinking
+        if (timelineThinking != null && lastTimelineKind == "thinking" && activeTurn.text.isEmpty() && running) {
+            // Continue an in-flight reasoning block from the snapshot so later
+            // thinking deltas append to the same row instead of starting a new
+            // partial block.
+            activeThinkingId = timelineThinking.first
+            activeThinkingTimestamp = timelineThinking.second
+            thinkingBuffer.setLength(0)
+            thinkingBuffer.append(timelineThinking.third)
+            publishThinkingBlock(active = true)
+            _thinkingContent.value = timelineThinking.third
+        } else if (activeTurn.thinking.isNotEmpty()) {
+            if (timelineThinking == null) {
+                val id = nextId()
+                val timestamp = System.currentTimeMillis()
+                if (running) {
+                    activeThinkingId = id
+                    activeThinkingTimestamp = timestamp
+                    thinkingBuffer.setLength(0)
+                    thinkingBuffer.append(activeTurn.thinking)
+                    publishThinkingBlock(active = true)
+                } else {
+                    append(AccumulatedMessage.Thinking(
+                        id = id,
+                        timestamp = timestamp,
+                        content = activeTurn.thinking,
+                        active = false,
+                    ))
+                }
+            }
             _thinkingContent.value = activeTurn.thinking
         }
         _isGenerating.value = running
@@ -528,6 +567,10 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             is ChatEvent.BackgroundJobCompleted,
             is ChatEvent.AskUserRequested,
             is ChatEvent.AskUserAcknowledged,
+            is ChatEvent.ApprovalRequested,
+            is ChatEvent.ApprovalDecided,
+            is ChatEvent.ApprovalPolicy,
+            is ChatEvent.ApprovalAcknowledged,
             is ChatEvent.ToolCallRequested,
             is ChatEvent.SessionSnapshot,
             is ChatEvent.SessionSnapshotChunk,

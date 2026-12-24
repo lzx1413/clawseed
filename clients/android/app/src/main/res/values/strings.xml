@@ -158,6 +158,21 @@
     <string name="chat_todo_completed">Completed</string>
     <string name="chat_todo_in_progress">In progress</string>
     <string name="chat_todo_pending">Not started</string>
+    <string name="chat_approval_title_command">Allow running this command?</string>
+    <string name="chat_approval_title_edit">Allow editing this file?</string>
+    <string name="chat_approval_title_web_fetch">Allow fetching this page?</string>
+    <string name="chat_approval_title_web_search">Allow web search?</string>
+    <string name="chat_approval_title_tool">Allow calling %1$s?</string>
+    <string name="chat_approval_reason">Supervised mode requires your approval before this tool runs.</string>
+    <string name="chat_approval_allow_once">Allow once</string>
+    <string name="chat_approval_reject">Reject</string>
+    <string name="chat_approval_allow_session">Allow for this conversation</string>
+    <string name="chat_approval_allow_session_title">Allow all tools for this conversation?</string>
+    <string name="chat_approval_allow_session_message">Future tool calls in this conversation will run without asking. You can turn this off from the composer bar.</string>
+    <string name="chat_approval_auto_approve">Auto-approving</string>
+    <string name="chat_approval_auto_approve_close">Turn off auto-approval</string>
+    <string name="chat_approval_send_failed">Could not send the approval response. Please retry.</string>
+    <string name="chat_approval_policy_failed">Could not change auto-approval. Please retry.</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">Copy</string>
@@ -286,24 +301,16 @@
 
     <!-- DataCategory enum -->
     <string name="enum_data_category_config">Config</string>
-    <string name="enum_data_category_config_desc">Includes clawseed.toml, app preferences, scheduled tasks, WebDAV credentials and the backup schedule</string>
     <string name="enum_data_category_memory">Memory</string>
-    <string name="enum_data_category_memory_desc">Export memory database (brain.db)</string>
     <string name="enum_data_category_sessions">Sessions</string>
-    <string name="enum_data_category_sessions_desc">Export session history</string>
     <string name="enum_data_category_plugins">Linux plugins</string>
-    <string name="enum_data_category_plugins_desc">Plugin files and enabled states</string>
     <string name="plugin_skip_existing">Skip existing</string>
     <string name="plugin_replace_existing">Replace existing</string>
     <string name="data_import_summary_plugins">%1$d plugins restored, %2$d skipped</string>
     <string name="enum_data_category_skills">Skills</string>
-    <string name="enum_data_category_skills_desc">Export all skill files and config</string>
     <string name="enum_data_category_personality">Personality</string>
-    <string name="enum_data_category_personality_desc">Export SOUL.md and other personality files</string>
     <string name="enum_data_category_user_profile">User Profile</string>
-    <string name="enum_data_category_user_profile_desc">Export saved preferences, inferred details, and rejected items</string>
     <string name="enum_data_category_workspaces">Workspaces</string>
-    <string name="enum_data_category_workspaces_desc">Export per-persona workspace files and custom workspace directories registered inside the app workspace</string>
 
     <!-- ImportStrategy enum -->
     <string name="enum_import_strategy_replace">Replace</string>
@@ -315,7 +322,6 @@
     <string name="settings_appearance">Appearance</string>
     <string name="settings_voice">Voice</string>
     <string name="settings_voice_enabled">Automatic reply reading</string>
-    <string name="settings_voice_enabled_desc">Speak each new AI reply when streaming finishes</string>
     <string name="settings_voice_enabled_summary">Automatic reading: %1$s</string>
     <string name="settings_voice_backend">Speech backend</string>
     <string name="settings_voice_backend_system">System TTS</string>
@@ -325,12 +331,10 @@
     <string name="service_provider_missing">Selected provider is unavailable. Add or select another provider.</string>
     <string name="service_provider_key_missing">Add an API key to this provider in model settings.</string>
     <string name="service_provider_empty">Add an API-key provider in model settings to select it here.</string>
-    <string name="settings_voice_backend_mimo_desc">Synthesizes speech by sentence and falls back to system speech on failure.</string>
     <string name="settings_voice_model">MiMo TTS model</string>
     <string name="settings_voice_name">Voice name</string>
     <string name="settings_voice_instructions">Speech instructions (optional)</string>
     <string name="settings_voice_mimo_voices">MiMo voice presets</string>
-    <string name="settings_voice_mimo_voices_desc">Select a voice to generate a test clip directly through MiMo cloud TTS.</string>
     <string name="settings_voice_mimo_test">Cloud test</string>
     <string name="settings_voice_on">On</string>
     <string name="settings_voice_off">Off</string>
@@ -357,7 +361,6 @@
     <string name="settings_accent_custom">Custom</string>
     <string name="settings_accent_hue">Hue</string>
     <string name="settings_haptics">Haptic feedback</string>
-    <string name="settings_haptics_desc">Light vibration on taps and finished replies</string>
     <string name="settings_language">Language</string>
     <string name="settings_language_system">System</string>
     <string name="settings_language_english">English</string>
@@ -374,12 +377,9 @@
     <string name="settings_context_compaction_subtitle">Triggers at %1$s, keeps %2$s turns</string>
     <string name="settings_context_compaction_disabled">Disabled</string>
     <string name="settings_context_compaction_enabled">Enable Context Compaction</string>
-    <string name="settings_context_compaction_enabled_desc">Summarize older conversation when the context approaches its maximum size</string>
     <string name="settings_context_compaction_keep_turns">Recent turns to keep</string>
     <string name="settings_context_compaction_keep_turns_value">%1$s turns</string>
-    <string name="settings_context_compaction_keep_turns_desc">Keep the most recent complete conversation turns after compaction</string>
     <string name="settings_context_compaction_threshold">Compaction threshold</string>
-    <string name="settings_context_compaction_threshold_desc">Trigger compaction at this percentage of the maximum context</string>
     <string name="settings_save_context_compaction">Save Compaction Settings</string>
 
     <string name="settings_llm_config">LLM Config</string>
@@ -405,9 +405,7 @@
     <string name="settings_reasoning_medium">Medium</string>
     <string name="settings_reasoning_high">High</string>
     <string name="settings_reasoning_xhigh">Extra high</string>
-    <string name="settings_max_tokens_desc">Max output tokens (thinking + reply shared). Recommended 262144 (256K). Too small may truncate long responses</string>
     <string name="settings_context_window">Maximum context</string>
-    <string name="settings_context_window_desc">Compaction trigger = maximum context × compaction threshold</string>
 
     <string name="settings_search_engine">Search Engine</string>
     <string name="settings_save_search_config">Save Search Config</string>
@@ -424,25 +422,20 @@
     <string name="settings_memory_delete_model">Delete local model</string>
     <string name="settings_memory_model_deleted">Local model deleted</string>
     <string name="settings_save_memory_config">Save Memory Config</string>
-    <string name="settings_embedding_local_hint">The first use downloads about 340MB from ModelScope, then caches it locally</string>
     <string name="settings_memory_download_model">Download local model</string>
     <string name="settings_memory_downloading_model">Downloading local model…</string>
 
     <string name="settings_user_model_auto_infer">Automatic user profile</string>
-    <string name="settings_user_model_auto_infer_desc">After 3 minutes of inactivity, learn durable preferences and how to address you. Manual profile choices take priority.</string>
     <string name="memory_management_title">Memory Management</string>
     <string name="memory_settings_title">Memory settings</string>
     <string name="memory_auto_save">Automatic conversation memory</string>
-    <string name="memory_auto_save_desc">After 3 minutes of inactivity, summarize project decisions and durable facts for later recall.</string>
     <string name="memory_organize_now">Organize now</string>
     <string name="memory_organizing">Organizing…</string>
     <string name="memory_organize_result">Checked %1$d, removed %2$d duplicates</string>
     <string name="memory_auto_organize">Automatic organization</string>
-    <string name="memory_auto_organize_desc">Organize persisted memories on a schedule.</string>
     <string name="memory_organize_interval">Every %1$d days</string>
     <string name="memory_follow_chat">Follow chat</string>
     <string name="memory_repair_embeddings_title">Repair memory embeddings</string>
-    <string name="memory_repair_embeddings_desc">Re-embed memories whose vectors are missing or do not match the current embedding model version.</string>
     <string name="memory_repair_action">Repair memory vectors</string>
     <string name="memory_repair_running">Repairing…</string>
     <string name="memory_repair_preparing">Preparing…</string>
@@ -522,7 +515,6 @@
     <string name="settings_save_soul">Save Soul</string>
     <string name="settings_soul_saved">Soul saved</string>
     <string name="settings_save_soul_failed">Save Soul failed: %1$s</string>
-    <string name="settings_soul_desc">Changes take effect in new sessions. Soul defines the AI assistant\'s core behavior and personality.</string>
 
     <string name="settings_registered_tools">Registered Tools (%1$d)</string>
     <string name="settings_available_skills">Available Skills (%1$d)</string>
@@ -538,7 +530,6 @@
     <string name="settings_tool_group_plugin">Linux Plugins</string>
     <string name="settings_tool_group_mcp">MCP</string>
     <string name="settings_tool_group_other">Other</string>
-    <string name="settings_mcp_tools_persona_hint">Tool availability is configured per persona.</string>
     <string name="persona_tools_mcp_server_summary">MCP server · %1$d of %2$d tools enabled</string>
     <string name="settings_mcp_details">Details</string>
     <string name="settings_mcp_detail_title">MCP Server</string>
@@ -567,7 +558,6 @@
     <string name="settings_mcp_transport">Transport</string>
     <string name="settings_mcp_transport_http">Streamable HTTP</string>
     <string name="settings_mcp_transport_stdio">stdio</string>
-    <string name="settings_mcp_stdio_hint">stdio servers run inside the Linux runtime on Android; install the runtime first and use a command available there (for example node or python3).</string>
     <string name="settings_mcp_command">Command</string>
     <string name="settings_mcp_args">Arguments (one per line)</string>
     <string name="settings_mcp_cwd">Working directory (optional)</string>
@@ -618,15 +608,12 @@
     <string name="settings_skill_saved">Skill saved</string>
     <string name="settings_save_skill_failed">Save skill failed: %1$s</string>
     <string name="settings_load_skill_failed">Load skill failed: %1$s</string>
-    <string name="settings_skill_editor_desc">Edit the SKILL.md content for this skill. Changes take effect after saving.</string>
     <string name="settings_save_failed">Save failed: %1$s</string>
 
     <string name="settings_developer_options">Developer Options</string>
     <string name="settings_debug_query">Debug Query Message</string>
-    <string name="settings_debug_desc">Show the prompt and response statistics: input/output tokens, cache hit ratio, output speed, and total time. Counts cover all model calls in a turn. Speed excludes first-token waiting and tool execution; unavailable data is marked.</string>
     <string name="settings_proot_runtime_title">Linux Runtime</string>
     <string name="settings_linux_runtime_backend">Preferred backend</string>
-    <string name="settings_proot_runtime_desc">Install Linux, Node.js and Python for scripts and command-line tools, including offline setup.</string>
     <string name="first_run_runtime_title">Set up the Linux runtime</string>
     <string name="first_run_runtime_desc">The Linux runtime lets ClawSeed run shell commands, Python and Node.js scripts, and command-line tools on this device. It is a large download, so Wi-Fi is recommended. You can skip this and install it later in Settings → Developer options → Linux runtime.</string>
     <string name="first_run_runtime_install">Download and install</string>
@@ -652,7 +639,6 @@
     <string name="settings_proot_runtime_clear_title">Remove Linux runtime?</string>
     <string name="settings_proot_runtime_clear_desc">This removes the Linux environment and its installed tools. Workspace files are kept. You can install it again later.</string>
     <string name="settings_global_config">Global Config (TOML)</string>
-    <string name="settings_global_config_desc">Edit clawseed.toml directly. Unsaved form changes are not reflected here. Restart Gateway after changes.</string>
     <string name="settings_save_global_config">Save Global Config</string>
     <string name="settings_global_config_saved_local">Global config saved to local file, please restart the app</string>
     <string name="settings_global_config_saved_gateway">Global config saved, Gateway is restarting…</string>
@@ -684,7 +670,6 @@
     <string name="persona_soul_customized">Custom identity instructions</string>
     <string name="persona_appearance_section">Look</string>
     <string name="persona_avatar_label">Avatar</string>
-    <string name="persona_avatar_desc">Tap the avatar to choose an image.</string>
     <string name="persona_avatar_choose">Choose image</string>
     <string name="persona_avatar_clear">Use generated avatar</string>
     <string name="persona_llm_section">LLM</string>
@@ -695,7 +680,6 @@
     <string name="persona_model_not_configured">Model not configured</string>
     <string name="persona_model_placeholder">Select or enter a model</string>
     <string name="persona_iterations_label">Max tool iterations</string>
-    <string name="persona_iterations_desc">Slide to a limit. Choosing the inherited value removes the override; applies to new sessions.</string>
     <string name="persona_iterations_invalid">Max tool iterations must be a positive integer.</string>
     <string name="persona_thinking_override">Thinking mode</string>
     <string name="persona_thinking_override_desc">Controls reasoning for this persona.</string>
@@ -708,7 +692,11 @@
     <string name="persona_memory_isolated">Isolated memory</string>
     <string name="persona_memory_shared">Shared memory</string>
     <string name="persona_isolated_memory">Use isolated memory</string>
-    <string name="persona_isolated_memory_desc">Use the persona name as its private memory space.</string>
+    <string name="persona_permission_section">Permission mode</string>
+    <string name="persona_permission_mode_label">Permission mode</string>
+    <string name="persona_permission_readonly">Read-only</string>
+    <string name="persona_permission_supervised">Supervised</string>
+    <string name="persona_permission_full">Full access</string>
     <string name="persona_tools_section">Tool access</string>
     <string name="persona_tools_summary">%1$d of %2$d tools enabled</string>
     <string name="persona_tools_none">No tools enabled</string>
@@ -769,11 +757,9 @@
     <string name="update_unskip">Resume</string>
 
     <string name="settings_session_auto_cleanup">Session Auto Cleanup</string>
-    <string name="settings_session_cleanup_desc">Sessions inactive for more than the set days will be auto-deleted on gateway startup. 0 means never delete</string>
     <string name="settings_session_ttl_days_label">Days (0 = never delete)</string>
 
     <string name="settings_council_enable">Enable Council Mode</string>
-    <string name="settings_council_desc">Council mode allows multiple reviewers to supervise and advise the Leader\'s operations via shared memory.</string>
     <string name="settings_add_reviewer">+ Add Reviewer</string>
     <string name="settings_reviewer_label">Reviewer %1$d</string>
     <string name="settings_reviewer_role">Role</string>
@@ -851,7 +837,6 @@
     <string name="chat_provider_action_open">Open provider</string>
     <string name="chat_auth_launch_failed">Unable to open the provider authorization screen</string>
     <string name="data_media_cache">Media cache</string>
-    <string name="data_media_cache_desc">Cached agent image previews. Audio and video stream by default.</string>
     <string name="data_media_cache_size">Using %1$s</string>
     <string name="data_clear_media_cache">Clear media cache</string>
     <string name="data_media_cache_cleared">Media cache cleared</string>
@@ -860,7 +845,6 @@
     <string name="settings_vision_auto">Auto</string>
     <string name="settings_vision_on">On</string>
     <string name="settings_vision_off">Off</string>
-    <string name="settings_vision_hint">Auto uses known model capabilities. If unknown, enable vision manually for models that accept images.</string>
     <string name="settings_vision_supported">Current model: vision supported</string>
     <string name="settings_vision_unsupported">Current model: vision unavailable</string>
     <string name="settings_vision_unknown">Vision capability unknown; configure manually if needed</string>
@@ -878,7 +862,6 @@
     <string name="data_transfer_local_file">Local file</string>
     <string name="data_transfer_webdav">WebDAV</string>
     <string name="data_webdav_title">WebDAV backup and restore</string>
-    <string name="data_webdav_desc">Use WebDAV as an export destination or import source. Data is encrypted on this device; the server never receives the encryption password.</string>
     <string name="data_webdav_url">WebDAV URL</string>
     <string name="data_webdav_directory">Remote folder</string>
     <string name="data_webdav_directory_hint">Enter a folder only; the backup filename is generated automatically.</string>
@@ -890,7 +873,6 @@
     <string name="data_webdav_save_settings">Save WebDAV settings</string>
     <string name="data_webdav_save_connection">Save WebDAV connection</string>
     <string name="data_webdav_settings_saved">WebDAV settings saved</string>
-    <string name="data_webdav_selection_hint">WebDAV is available as a destination in Export and a source in Import.</string>
     <string name="data_webdav_backup">Back up</string>
     <string name="data_webdav_restore">Restore</string>
     <string name="data_webdav_backup_done">Uploaded encrypted backup (%1$d bytes)</string>
@@ -922,7 +904,6 @@
     <string name="data_webdav_check_line">%1$s: %2$s</string>
     <string name="data_webdav_auto_title">Automatic backup</string>
     <string name="data_webdav_auto_task_name">Automatic backup</string>
-    <string name="data_webdav_auto_desc">Back up all categories at the scheduled time, including API keys in the configuration.</string>
     <string name="data_webdav_auto_enable">Enable automatic backup</string>
     <string name="data_webdav_auto_destination">Backup destination</string>
     <string name="data_webdav_auto_destination_local">Local</string>
@@ -954,7 +935,6 @@
     <string name="data_webdav_auto_run_timeout">Backup is still running; check the status later.</string>
     <string name="data_webdav_auto_save_first">Save automatic backup settings first.</string>
     <string name="data_webdav_auto_time_invalid">Enter a valid time (00:00–23:59).</string>
-    <string name="data_webdav_auto_password_hint">Automatic backup stores this encryption password in Android Keystore.</string>
     <string name="data_webdav_auto_local_path">Local backup folder: %1$s</string>
     <string name="data_webdav_auto_local_directory_missing">No persistent local backup folder selected.</string>
     <string name="data_webdav_auto_select_local_directory">Choose local backup folder</string>
@@ -1039,35 +1019,26 @@
     <string name="settings_group_appearance_voice">Appearance and voice</string>
     <string name="settings_group_data_runtime">Data and runtime</string>
     <string name="settings_permissions_title">Permission management</string>
-    <string name="permission_page_intro">Review and manage system permissions and device capability switches here. Permissions are requested only when the related feature needs them; normal permissions such as network and wake lock need no approval.</string>
     <string name="permission_status_granted">Granted</string>
     <string name="permission_status_denied">Not granted</string>
     <string name="permission_status_not_required">No separate permission</string>
     <string name="permission_request">Allow</string>
     <string name="permission_open_settings">System settings</string>
     <string name="permission_location_title">Location</string>
-    <string name="permission_location_desc">Used by the get_location tool to read your current position; the tool checks this authorization when called.</string>
     <string name="permission_location_precise">Precise</string>
     <string name="permission_location_approximate">Approximate</string>
     <string name="permission_photos_title">Photos and media</string>
-    <string name="permission_photos_desc">Used to show recent images in the chat attachment panel; the system gallery and file pickers need no permission.</string>
     <string name="permission_photos_full">All photos</string>
     <string name="permission_photos_partial">Selected photos only</string>
     <string name="permission_photos_none">Not granted</string>
     <string name="permission_notifications_title">Notifications</string>
-    <string name="permission_notifications_desc">Used for background job completion, finished chat replies, and scheduled task alerts.</string>
     <string name="permission_notifications_on">On</string>
     <string name="permission_notifications_off">Off</string>
     <string name="permission_exact_alarm_title">Exact alarms</string>
-    <string name="permission_exact_alarm_desc">Needed for scheduled tasks to run on time; without it the system may delay them.</string>
     <string name="permission_all_files_title">All files access</string>
-    <string name="permission_all_files_desc">Used by file tools to access phone storage (/sdcard). Requires both the phone storage switch and system permission.</string>
     <string name="permission_install_title">Install unknown apps</string>
-    <string name="permission_install_desc">Used to install an APK after downloading an in-app update.</string>
     <string name="permission_nearby_title">Nearby devices / local network</string>
-    <string name="permission_nearby_desc">Used to reach LAN or remote hosts; the local gateway does not need it.</string>
     <string name="settings_storage_phone_access">Phone-wide storage access</string>
-    <string name="settings_storage_phone_access_desc">Allow file tools to read and write phone storage. The gateway restarts automatically to apply.</string>
     <string name="settings_storage_permission_open">Grant</string>
     <string name="settings_storage_permission_legacy">On Android 10 and below, storage access is managed by system permissions.</string>
     <string name="settings_storage_paths_granted">File tools can access phone storage (/sdcard) and the app external directory (/external).</string>
@@ -1098,7 +1069,6 @@
     <string name="persona_reset_model_setting">Use model setting</string>
     <string name="memory_download_size">Download model (%1$s)</string>
     <string name="memory_semantic_offer">Find memories by meaning?</string>
-    <string name="memory_semantic_explanation">A local model can match “commute” with “I ride my bike to work.” You can also save memories and find them by keyword.</string>
     <string name="memory_skip_embedding">Skip and use keywords</string>
     <string name="memory_activating_model">Starting local semantic search…</string>
     <string name="memory_building_index">Indexing saved memories · keyword search available</string>
@@ -1146,11 +1116,8 @@
 
     <string name="permission_background_section">Background execution</string>
     <string name="permission_battery_opt_title">Battery optimization</string>
-    <string name="permission_battery_opt_desc">Allow ClawSeed to keep running chat turns and scheduled tasks while the screen is off. Some devices still apply vendor power-saving rules.</string>
     <string name="permission_background_vendor_title">Vendor background settings</string>
-    <string name="permission_background_vendor_desc">Current device: %1$s. Open the vendor background/auto-start page and allow ClawSeed to run in the background. If the page is unavailable, app details will open instead.</string>
     <string name="permission_background_network_title">Background network</string>
-    <string name="permission_background_network_desc">Whether the system restricts ClawSeed network access in the background. If replies stop while the screen is off, allow unrestricted background data for this app.</string>
     <string name="permission_background_network_unrestricted">Unrestricted</string>
     <string name="permission_background_network_restricted">Restricted</string>
     <string name="permission_background_network_whitelisted">Whitelisted</string>

@@ -452,6 +452,14 @@ private fun PersonaDetailView(
                 )
             }
         }
+        item {
+            PersonaSection(title = stringResource(R.string.persona_permission_section)) {
+                SettingLine(
+                    label = stringResource(R.string.persona_permission_mode_label),
+                    value = permissionModeLabel(detail.permissionMode),
+                )
+            }
+        }
         val allowedTools = liveToolNames(
             effectiveAllowedTools(detail.allowedTools, detail.toolsConfigured, tools),
             tools,
@@ -701,11 +709,6 @@ private fun PersonaAppearanceSection(
                     text = stringResource(R.string.persona_avatar_label),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Text(
-                    text = stringResource(R.string.persona_avatar_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         if (draft.avatar.isNotBlank()) {
@@ -909,11 +912,6 @@ private fun PersonaEditor(
                             )
                         }
                     }
-                    Text(
-                        stringResource(R.string.persona_iterations_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
@@ -925,7 +923,22 @@ private fun PersonaEditor(
                     onSelect = { index -> onChoice { it.copy(memoryMode = if (index == 1) "isolated" else "shared") } },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(stringResource(R.string.persona_isolated_memory_desc), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            PersonaSection(title = stringResource(R.string.persona_permission_section)) {
+                ClawSeedSegmentedPill(
+                    options = listOf(
+                        stringResource(R.string.persona_permission_readonly),
+                        stringResource(R.string.persona_permission_supervised),
+                        stringResource(R.string.persona_permission_full),
+                    ),
+                    selectedIndex = PERMISSION_MODES.indexOf(draft.permissionMode).coerceAtLeast(0),
+                    onSelect = { index ->
+                        onChoice { it.copy(permissionMode = PERMISSION_MODES[index]) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
         item {
@@ -1229,7 +1242,17 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
         vision = vision,
         avatar = avatar,
         color = color,
+        permissionMode = permissionMode,
     )
+
+@Composable
+private fun permissionModeLabel(mode: String): String = stringResource(
+    when (mode) {
+        "supervised" -> R.string.persona_permission_supervised
+        "full" -> R.string.persona_permission_full
+        else -> R.string.persona_permission_readonly
+    },
+)
 
 private fun Set<String>.toggle(value: String): Set<String> =
     if (contains(value)) this - value else this + value

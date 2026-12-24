@@ -453,7 +453,9 @@ async fn handle_socket(
         runtime
     } else {
         // ── Build the session's persistent Agent (first connection only) ──────
-        let (agent_config, shared_memory) = match clawseed_agent::persona::resolve_persona(
+        let persona_permission_mode =
+            clawseed_agent::persona::permission_mode(&config, effective_persona.as_deref());
+        let (mut agent_config, shared_memory) = match clawseed_agent::persona::resolve_persona(
             &config,
             effective_persona.as_deref(),
             state.mem.clone(),
@@ -461,6 +463,7 @@ async fn handle_socket(
             Some(ov) => (ov.config, ov.memory.unwrap_or_else(|| state.mem.clone())),
             None => (config.clone(), state.mem.clone()),
         };
+        agent_config.autonomy.level = persona_permission_mode;
         let agent_model = agent_config
             .providers
             .fallback_provider()
@@ -570,6 +573,12 @@ async fn handle_socket(
                 .clone()
                 .unwrap_or_else(|| "default".to_string()),
         }));
+        agent.set_approval_gate(std::sync::Arc::new(
+            crate::approval::GatewayApprovalGate::new(
+                session_key.clone(),
+                state.session_runtimes.clone(),
+            ),
+        ));
 
         if let Some(ref backend) = state.session_backend {
             let mut messages = backend.load(&session_key);
@@ -613,6 +622,7 @@ async fn handle_socket(
             persona: effective_persona.clone(),
             image_support: image_support_label.to_string(),
             context_window_tokens: agent.context_window_tokens(),
+            autonomy: agent_config.autonomy.clone(),
         };
         let hub = std::sync::Arc::new(RemoteToolHub::new(state.session_backend.clone()));
         let state_for_spawn = state.clone();
@@ -860,6 +870,28 @@ async fn dispatch_client_message(
                 "error": reply.error,
             });
             let _ = sender.send(Message::Text(ack.to_string().into())).await;
+        }
+        "approval_response" => {
+            let reply = runtime.approval_response(&parsed).await;
+            let ack = serde_json::json!({
+                "type": "approval_ack",
+                "request_id": reply.request_id.or_else(|| parsed["request_id"].as_str().map(str::to_owned)),
+                "status": reply.status,
+                "error": reply.error,
+            });
+            let _ = sender.send(Message::Text(ack.to_string().into())).await;
+        }
+        "approval_policy" => {
+            if let Some(enabled) = parsed["auto_approve"].as_bool() {
+                runtime.set_approval_auto_approve(enabled);
+            } else {
+                send_ws_error(
+                    sender,
+                    "INVALID_APPROVAL_POLICY",
+                    "auto_approve must be a boolean",
+                )
+                .await;
+            }
         }
         "abort" => {
             let outcome = runtime.abort().await;

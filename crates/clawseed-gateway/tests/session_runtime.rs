@@ -81,6 +81,8 @@ impl Memory for MockMemory {
 enum MockReply {
     Text { chunks: Vec<String>, delay_ms: u64 },
     ToolCalls(Vec<clawseed_api::provider::ToolCall>),
+    /// Emit reasoning then end the stream without a finish chunk.
+    ReasoningThenEof { reasoning: String },
 }
 
 impl MockReply {
@@ -101,9 +103,12 @@ async fn mock_chat(State(queue): State<MockQueue>, body: String) -> impl IntoRes
         .lock()
         .pop_front()
         .unwrap_or_else(|| MockReply::text(&["done"], 0));
-    let (chunks, tool_calls, delay_ms) = match reply {
-        MockReply::Text { chunks, delay_ms } => (chunks, Vec::new(), delay_ms),
-        MockReply::ToolCalls(calls) => (Vec::new(), calls, 0),
+    let (chunks, tool_calls, delay_ms, reasoning) = match reply {
+        MockReply::Text { chunks, delay_ms } => (chunks, Vec::new(), delay_ms, None),
+        MockReply::ToolCalls(calls) => (Vec::new(), calls, 0, None),
+        MockReply::ReasoningThenEof { reasoning } => {
+            (Vec::new(), Vec::new(), 0, Some(reasoning))
+        }
     };
     let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
     if !is_stream {
@@ -143,6 +148,37 @@ async fn mock_chat(State(queue): State<MockQueue>, body: String) -> impl IntoRes
         "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]
     })
     .to_string();
+    if let Some(reasoning) = reasoning {
+        let reasoning_frame = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"reasoning_content": reasoning}, "finish_reason": null}]
+            })
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(4);
+        tokio::spawn(async move {
+            let _ = tx.send(Ok(format!("data: {role_chunk}\n\n"))).await;
+            let _ = tx.send(Ok(reasoning_frame)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx
+                .send(Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "network stalled",
+                )))
+                .await;
+        });
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream".to_string())],
+            Body::from_stream(stream),
+        )
+            .into_response();
+    }
     let mut content_frames = Vec::new();
     for chunk in &chunks {
         content_frames.push(format!(
@@ -274,6 +310,13 @@ fn make_config(
             merge_system_into_user: false,
         },
     );
+    // Runtime/transport tests need tools enabled; persona permission mode
+    // defaults to readonly in production.
+    config
+        .agents
+        .entry("default".into())
+        .or_default()
+        .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Full);
     config
 }
 
@@ -1303,4 +1346,109 @@ async fn slow_subscriber_gets_resync_required_and_turn_continues() {
     assert_eq!(snapshot["type"], "session_snapshot");
     assert_eq!(snapshot["state"], "idle");
     assert!(snapshot["active_turn"].is_null());
+}
+
+#[tokio::test]
+async fn failed_reasoning_turn_persists_thinking_and_regenerate_recovers_raw_user_text() {
+    use clawseed_api::user_profile::{
+        ProfileCategory, ProfileItemInput, ProfileSource, ProfileStatus, UserProfileStore,
+    };
+    use clawseed_gateway::session_backend::SessionBackend;
+
+    let profile_dir = tempfile::tempdir().unwrap();
+    let profile_store = Arc::new(
+        clawseed_memory::user_profile::SqliteUserProfileStore::new(profile_dir.path()).unwrap(),
+    );
+    profile_store
+        .upsert(
+            clawseed_gateway::LOCAL_OWNER_USER_ID,
+            ProfileItemInput {
+                key: "response.style".into(),
+                value: serde_json::json!("concise"),
+                category: ProfileCategory::Preference,
+                confidence: 1.0,
+                source: ProfileSource::Explicit,
+                status: ProfileStatus::Active,
+                evidence_session_id: None,
+                expires_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    let env = setup_with(
+        vec![
+            MockReply::ReasoningThenEof {
+                reasoning: "thinking before stall".into(),
+            },
+            MockReply::text(&["fresh answer"], 0),
+        ],
+        move |state| state.user_profile_store = Some(profile_store),
+    )
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "stall").await;
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "explain 这个"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let error = loop {
+        let value = next_json(&mut rx).await.expect("socket closed before error");
+        if value["type"] == "error" || value["type"] == "done" {
+            break value;
+        }
+    };
+    assert_eq!(error["type"], "error", "{error}");
+    for _ in 0..100 {
+        if env
+            .backend
+            .load_with_presentations("gw_stall")
+            .iter()
+            .any(|message| message.role == "assistant")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let history = env.backend.load_with_presentations("gw_stall");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].role, "user");
+    assert!(
+        history[0].content.contains("[Context]"),
+        "{}",
+        history[0].content
+    );
+    assert!(
+        history[0].content.contains("preference.response_style"),
+        "{}",
+        history[0].content
+    );
+    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[1].status, "interrupted");
+    assert_eq!(history[1].content, "[interrupted by error]");
+    let timeline = history[1]
+        .timeline
+        .as_ref()
+        .expect("failed turn timeline must be persisted");
+    assert!(
+        timeline.to_string().contains("thinking before stall"),
+        "{timeline}"
+    );
+
+    tx.send(Message::Text("{\"type\":\"regenerate\"}".into()))
+        .await
+        .unwrap();
+    expect_type(&mut rx, "done").await;
+    let after = env.backend.load_with_presentations("gw_stall");
+    let last_user = after
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .unwrap();
+    assert!(last_user.content.contains("explain 这个"), "{}", last_user.content);
+    assert!(!last_user.content.contains("[Context"), "{}", last_user.content);
+    assert!(!last_user.content.contains("[/Context"), "{}", last_user.content);
+    assert!(!last_user.content.contains("response.style"), "{}", last_user.content);
+    assert_eq!(last_user.content.matches("explain 这个").count(), 1);
 }

@@ -61,6 +61,8 @@ class ChatSessionStore(
         val history: StateFlow<List<SessionMessage>> get() = entry.history
         val pendingQuestion: StateFlow<ChatEvent.AskUserRequested?> get() = entry.pendingQuestion
         val questionSubmitting: StateFlow<Boolean> get() = entry.questionSubmitting
+        val pendingApproval: StateFlow<ChatEvent.ApprovalRequested?> get() = entry.pendingApproval
+        val approvalAutoApprove: StateFlow<Boolean> get() = entry.approvalAutoApprove
         val sync: StateFlow<ChatSyncState> get() = entry.sync
         val sessionTitle: StateFlow<String?> get() = entry.accumulator.sessionTitle
         val isGenerating: StateFlow<Boolean> get() = entry.accumulator.isGenerating
@@ -95,6 +97,14 @@ class ChatSessionStore(
             return entry.store.answerQuestion(this, request, status, answer)
         }
 
+        fun respondApproval(decision: String): Boolean {
+            val request = pendingApproval.value ?: return false
+            return entry.store.respondApproval(this, request, decision)
+        }
+
+        fun setApprovalAutoApprove(enabled: Boolean): Boolean =
+            entry.store.setApprovalAutoApprove(this, enabled)
+
         fun clearError() {
             accumulator.clearError()
         }
@@ -112,6 +122,10 @@ class ChatSessionStore(
         val pendingQuestion: StateFlow<ChatEvent.AskUserRequested?> = _pendingQuestion.asStateFlow()
         val _questionSubmitting = MutableStateFlow(false)
         val questionSubmitting: StateFlow<Boolean> = _questionSubmitting.asStateFlow()
+        val _pendingApproval = MutableStateFlow<ChatEvent.ApprovalRequested?>(null)
+        val pendingApproval: StateFlow<ChatEvent.ApprovalRequested?> = _pendingApproval.asStateFlow()
+        val _approvalAutoApprove = MutableStateFlow(false)
+        val approvalAutoApprove: StateFlow<Boolean> = _approvalAutoApprove.asStateFlow()
         val _sync = MutableStateFlow(ChatSyncState())
         val sync: StateFlow<ChatSyncState> = _sync.asStateFlow()
         val mutex = Mutex()
@@ -297,6 +311,34 @@ class ChatSessionStore(
         }.isSuccess
     }
 
+    fun respondApproval(
+        handle: SessionHandle,
+        request: ChatEvent.ApprovalRequested,
+        decision: String,
+    ): Boolean {
+        val entry = handle.entry
+        val session = activeSession(entry) ?: return false
+        return runCatching {
+            session.respondApproval(request, decision)
+        }.isSuccess
+    }
+
+    fun setApprovalAutoApprove(handle: SessionHandle, enabled: Boolean): Boolean {
+        val entry = handle.entry
+        val session = activeSession(entry) ?: return false
+        return runCatching {
+            session.setApprovalAutoApprove(enabled)
+            entry._approvalAutoApprove.value = enabled
+        }.isSuccess
+    }
+
+    private fun activeSession(entry: SessionEntry): ClawSeedSession? =
+        synchronized(entry.attachmentLock) {
+            val keys = entry.jobs.keys.toList()
+            keys.firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
+                ?: keys.firstOrNull()
+        }
+
     /** Trigger a full history refresh for a session projection. */
     fun refreshHistory(sessionId: String) {
         val entry = entryOrNull(sessionId) ?: return
@@ -397,9 +439,24 @@ class ChatSessionStore(
                     entry.accumulator.failTurn(ackError)
                 }
             }
-            is ChatEvent.Aborted -> {
+            is ChatEvent.ApprovalRequested -> {
+                entry._pendingApproval.value = event
+            }
+            is ChatEvent.ApprovalDecided -> {
+                if (event.requestId == entry._pendingApproval.value?.requestId) {
+                    entry._pendingApproval.value = null
+                }
+                if (event.decision == "allow_session") {
+                    entry._approvalAutoApprove.value = true
+                }
+            }
+            is ChatEvent.ApprovalPolicy -> {
+                entry._approvalAutoApprove.value = event.autoApprove
+            }
+            is ChatEvent.Aborted, is ChatEvent.Done, is ChatEvent.Error -> {
                 entry._pendingQuestion.value = null
                 entry._questionSubmitting.value = false
+                entry._pendingApproval.value = null
             }
             else -> Unit
         }
@@ -428,6 +485,7 @@ class ChatSessionStore(
                 entry.state = "idle"
                 entry._pendingQuestion.value = null
                 entry._questionSubmitting.value = false
+                entry._pendingApproval.value = null
                 notifyCompleted(entry, turnId, event.runId, event.fullResponse)
                 settleHistoryFromTerminal(entry, session, turnId, event.fullResponse)
             }
@@ -441,6 +499,7 @@ class ChatSessionStore(
                 entry.state = "error"
                 entry._pendingQuestion.value = null
                 entry._questionSubmitting.value = false
+                entry._pendingApproval.value = null
                 settleHistoryFromTerminal(entry, session, turnId, null)
             }
             is ChatEvent.Aborted -> {
@@ -453,6 +512,7 @@ class ChatSessionStore(
                 entry.state = "idle"
                 entry._pendingQuestion.value = null
                 entry._questionSubmitting.value = false
+                entry._pendingApproval.value = null
                 settleHistoryFromTerminal(entry, session, turnId, null)
             }
             else -> Unit
@@ -491,6 +551,8 @@ class ChatSessionStore(
         if (snapshot.activeTurn?.pendingQuestion == null) {
             entry._questionSubmitting.value = false
         }
+        entry._pendingApproval.value = snapshot.activeTurn?.pendingApproval
+        entry._approvalAutoApprove.value = snapshot.approvalAutoApprove
         entry.knownRunningTurnId = if (snapshot.state == "running") snapshot.turnId else null
         entry.accumulator.applySnapshot(
             snapshot.activeTurn,
@@ -685,6 +747,7 @@ class ChatSessionStore(
         entry.accumulator.applySnapshot(null, false)
         entry._pendingQuestion.value = null
         entry._questionSubmitting.value = false
+        entry._pendingApproval.value = null
         entry.knownRunningTurnId = null
         entry.turnId = turnId
         entry.state = state

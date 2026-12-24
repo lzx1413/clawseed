@@ -158,6 +158,21 @@
     <string name="chat_todo_completed">已完成</string>
     <string name="chat_todo_in_progress">进行中</string>
     <string name="chat_todo_pending">未开始</string>
+    <string name="chat_approval_title_command">允许运行这条命令？</string>
+    <string name="chat_approval_title_edit">允许修改这个文件？</string>
+    <string name="chat_approval_title_web_fetch">允许抓取这个页面？</string>
+    <string name="chat_approval_title_web_search">允许执行网络搜索？</string>
+    <string name="chat_approval_title_tool">允许调用 %1$s？</string>
+    <string name="chat_approval_reason">受监督模式下，运行该工具前需要你的确认。</string>
+    <string name="chat_approval_allow_once">允许本次</string>
+    <string name="chat_approval_reject">拒绝</string>
+    <string name="chat_approval_allow_session">本对话都允许</string>
+    <string name="chat_approval_allow_session_title">本对话后续都允许？</string>
+    <string name="chat_approval_allow_session_message">本对话后续的工具调用将不再逐次确认。你可以从输入框上方的状态条关闭。</string>
+    <string name="chat_approval_auto_approve">自动允许中</string>
+    <string name="chat_approval_auto_approve_close">关闭自动允许</string>
+    <string name="chat_approval_send_failed">审批发送失败，请重试。</string>
+    <string name="chat_approval_policy_failed">切换自动允许失败，请重试。</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">复制</string>
@@ -286,24 +301,16 @@
 
     <!-- DataCategory enum -->
     <string name="enum_data_category_config">配置</string>
-    <string name="enum_data_category_config_desc">包含 clawseed.toml、应用偏好、定时任务、WebDAV 凭据和自动备份计划</string>
     <string name="enum_data_category_memory">记忆</string>
-    <string name="enum_data_category_memory_desc">导出记忆数据库 (brain.db)</string>
     <string name="enum_data_category_sessions">会话</string>
-    <string name="enum_data_category_sessions_desc">导出会话历史记录</string>
     <string name="enum_data_category_plugins">Linux 插件</string>
-    <string name="enum_data_category_plugins_desc">插件文件及启用状态</string>
     <string name="plugin_skip_existing">跳过同名插件</string>
     <string name="plugin_replace_existing">覆盖同名插件</string>
     <string name="data_import_summary_plugins">已恢复 %1$d 个插件，跳过 %2$d 个</string>
     <string name="enum_data_category_skills">技能</string>
-    <string name="enum_data_category_skills_desc">导出所有技能文件和配置</string>
     <string name="enum_data_category_personality">人格</string>
-    <string name="enum_data_category_personality_desc">导出 SOUL.md 等人格文件</string>
     <string name="enum_data_category_user_profile">用户画像</string>
-    <string name="enum_data_category_user_profile_desc">导出已保存的偏好、推断信息和已拒绝条目</string>
     <string name="enum_data_category_workspaces">工作区</string>
-    <string name="enum_data_category_workspaces_desc">导出各分身的工作区文件以及注册在应用工作区内的自定义工作区目录</string>
 
     <!-- ImportStrategy enum -->
     <string name="enum_import_strategy_replace">替换</string>
@@ -315,7 +322,6 @@
     <string name="settings_appearance">外观</string>
     <string name="settings_voice">语音</string>
     <string name="settings_voice_enabled">自动朗读新回复</string>
-    <string name="settings_voice_enabled_desc">AI 回复流式结束后自动朗读</string>
     <string name="settings_voice_enabled_summary">自动朗读：%1$s</string>
     <string name="settings_voice_backend">语音后端</string>
     <string name="settings_voice_backend_system">系统 TTS</string>
@@ -325,12 +331,10 @@
     <string name="service_provider_missing">所选渠道已不可用，请添加或重新选择渠道。</string>
     <string name="service_provider_key_missing">请在模型设置中为此渠道填写 API Key。</string>
     <string name="service_provider_empty">请先在模型设置中添加 API Key 渠道。</string>
-    <string name="settings_voice_backend_mimo_desc">按句生成语音，失败时自动使用系统语音。</string>
     <string name="settings_voice_model">MiMo TTS 模型</string>
     <string name="settings_voice_name">音色名称</string>
     <string name="settings_voice_instructions">语气指令（可选）</string>
     <string name="settings_voice_mimo_voices">MiMo 可用音色</string>
-    <string name="settings_voice_mimo_voices_desc">选择音色后可直接调用 MiMo 云端生成测试语音。</string>
     <string name="settings_voice_mimo_test">云端测试</string>
     <string name="settings_voice_on">开启</string>
     <string name="settings_voice_off">关闭</string>
@@ -357,7 +361,6 @@
     <string name="settings_accent_custom">自定义</string>
     <string name="settings_accent_hue">色相</string>
     <string name="settings_haptics">触感反馈</string>
-    <string name="settings_haptics_desc">点按按钮与回复完成时轻微震动</string>
     <string name="settings_language">语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_english">English</string>
@@ -374,12 +377,9 @@
     <string name="settings_context_compaction_subtitle">触发 %1$s，保留 %2$s 轮</string>
     <string name="settings_context_compaction_disabled">已关闭</string>
     <string name="settings_context_compaction_enabled">启用会话压缩</string>
-    <string name="settings_context_compaction_enabled_desc">在上下文接近最大容量时自动总结较早的对话</string>
     <string name="settings_context_compaction_keep_turns">保留会话轮数</string>
     <string name="settings_context_compaction_keep_turns_value">%1$s 轮</string>
-    <string name="settings_context_compaction_keep_turns_desc">压缩后保留最近的完整对话轮次</string>
     <string name="settings_context_compaction_threshold">压缩阈值</string>
-    <string name="settings_context_compaction_threshold_desc">达到最大上下文的此比例时触发压缩</string>
     <string name="settings_save_context_compaction">保存压缩设置</string>
 
     <string name="settings_llm_config">LLM 配置</string>
@@ -405,9 +405,7 @@
     <string name="settings_reasoning_medium">中</string>
     <string name="settings_reasoning_high">高</string>
     <string name="settings_reasoning_xhigh">极高</string>
-    <string name="settings_max_tokens_desc">最大输出 Token 数（思考+回复共享），建议 262144 (256K)。过小可能导致长回复被截断</string>
     <string name="settings_context_window">最大上下文</string>
-    <string name="settings_context_window_desc">用于计算压缩触发阈值：最大上下文 × 压缩阈值</string>
 
     <string name="settings_search_engine">搜索引擎</string>
     <string name="settings_save_search_config">保存搜索配置</string>
@@ -424,25 +422,20 @@
     <string name="settings_memory_delete_model">删除本地模型</string>
     <string name="settings_memory_model_deleted">本地模型已删除</string>
     <string name="settings_save_memory_config">保存记忆配置</string>
-    <string name="settings_embedding_local_hint">首次使用将从 ModelScope 下载约 340MB 模型文件，之后缓存到本地</string>
     <string name="settings_memory_download_model">下载本地模型</string>
     <string name="settings_memory_downloading_model">正在下载本地模型…</string>
 
     <string name="settings_user_model_auto_infer">自动用户画像</string>
-    <string name="settings_user_model_auto_infer_desc">回复后静默 3 分钟，提取称呼和长期偏好，优先保留手动设置的画像。</string>
     <string name="memory_management_title">记忆管理</string>
     <string name="memory_settings_title">记忆设置</string>
     <string name="memory_auto_save">自动对话记忆</string>
-    <string name="memory_auto_save_desc">回复后静默 3 分钟，总结项目决策和长期事实，供后续对话召回。</string>
     <string name="memory_organize_now">立即整理</string>
     <string name="memory_organizing">整理中…</string>
     <string name="memory_organize_result">已检查 %1$d 条，移除重复记忆 %2$d 条</string>
     <string name="memory_auto_organize">自动整理</string>
-    <string name="memory_auto_organize_desc">按周期整理已保存的记忆。</string>
     <string name="memory_organize_interval">每 %1$d 天整理一次</string>
     <string name="memory_follow_chat">跟随对话</string>
     <string name="memory_repair_embeddings_title">修复记忆向量</string>
-    <string name="memory_repair_embeddings_desc">重新计算缺失、维度或模型版本不匹配的记忆向量。</string>
     <string name="memory_repair_action">修复记忆向量</string>
     <string name="memory_repair_running">正在修复…</string>
     <string name="memory_repair_preparing">正在准备…</string>
@@ -522,7 +515,6 @@
     <string name="settings_save_soul">保存 Soul</string>
     <string name="settings_soul_saved">Soul 已保存</string>
     <string name="settings_save_soul_failed">保存 Soul 失败: %1$s</string>
-    <string name="settings_soul_desc">修改后需要新会话才能生效。Soul 定义了 AI 助手的核心行为和人格。</string>
 
     <string name="settings_registered_tools">已注册工具 (%1$d)</string>
     <string name="settings_available_skills">可用技能 (%1$d)</string>
@@ -538,7 +530,6 @@
     <string name="settings_tool_group_plugin">Linux 插件</string>
     <string name="settings_tool_group_mcp">MCP</string>
     <string name="settings_tool_group_other">其他</string>
-    <string name="settings_mcp_tools_persona_hint">工具是否可用由各分身配置。</string>
     <string name="persona_tools_mcp_server_summary">MCP 服务器 · 已启用 %1$d / %2$d 个工具</string>
     <string name="settings_mcp_details">详情</string>
     <string name="settings_mcp_detail_title">MCP 服务器详情</string>
@@ -567,7 +558,6 @@
     <string name="settings_mcp_transport">传输方式</string>
     <string name="settings_mcp_transport_http">Streamable HTTP</string>
     <string name="settings_mcp_transport_stdio">stdio</string>
-    <string name="settings_mcp_stdio_hint">Android 上的 stdio 服务器运行在 Linux 运行环境中；请先安装 Linux 运行环境，并使用其中可用的命令（例如 node 或 python3）。</string>
     <string name="settings_mcp_command">命令</string>
     <string name="settings_mcp_args">参数（每行一个）</string>
     <string name="settings_mcp_cwd">工作目录（可选）</string>
@@ -618,15 +608,12 @@
     <string name="settings_skill_saved">技能已保存</string>
     <string name="settings_save_skill_failed">保存技能失败: %1$s</string>
     <string name="settings_load_skill_failed">加载技能失败: %1$s</string>
-    <string name="settings_skill_editor_desc">编辑此技能的 SKILL.md 内容，保存后生效。</string>
     <string name="settings_save_failed">保存失败: %1$s</string>
 
     <string name="settings_developer_options">开发者选项</string>
     <string name="settings_debug_query">Debug Query Message</string>
-    <string name="settings_debug_desc">显示发送给 LLM 的完整内容，以及回复的输入/输出 Token、缓存命中率、输出速度和整体耗时。Token 汇总本轮所有模型调用；速度不含首 Token 等待及工具执行，缺失数据显示为未提供。</string>
     <string name="settings_proot_runtime_title">Linux 运行环境</string>
     <string name="settings_linux_runtime_backend">首选后端</string>
-    <string name="settings_proot_runtime_desc">离线安装 Linux、Node.js 和 Python，用于脚本及命令行工具。</string>
     <string name="first_run_runtime_title">安装 Linux 运行环境</string>
     <string name="first_run_runtime_desc">Linux 运行环境用于在本机执行 shell 命令、Python / Node.js 脚本和命令行工具。安装包较大，建议在 Wi-Fi 下进行。你也可以先跳过，之后在「设置 → 开发者选项 → Linux 运行环境」中安装。</string>
     <string name="first_run_runtime_install">下载并安装</string>
@@ -652,7 +639,6 @@
     <string name="settings_proot_runtime_clear_title">移除 Linux 运行环境？</string>
     <string name="settings_proot_runtime_clear_desc">这会删除 Linux 环境及其中安装的工具。工作区文件保留，之后可重新安装。</string>
     <string name="settings_global_config">全局配置 (TOML)</string>
-    <string name="settings_global_config_desc">直接编辑 clawseed.toml。未保存的表单修改不会反映在此处。修改后需重启 Gateway 生效。</string>
     <string name="settings_save_global_config">保存全局配置</string>
     <string name="settings_global_config_saved_local">全局配置已保存到本地文件，请重启应用以生效</string>
     <string name="settings_global_config_saved_gateway">全局配置已保存，Gateway 正在重启…</string>
@@ -684,7 +670,6 @@
     <string name="persona_soul_customized">已设置专属身份指令</string>
     <string name="persona_appearance_section">外观</string>
     <string name="persona_avatar_label">头像</string>
-    <string name="persona_avatar_desc">点击头像选择图片。</string>
     <string name="persona_avatar_choose">选择图片</string>
     <string name="persona_avatar_clear">使用生成头像</string>
     <string name="persona_llm_section">LLM</string>
@@ -695,7 +680,6 @@
     <string name="persona_model_not_configured">未配置模型</string>
     <string name="persona_model_placeholder">选择或手动输入模型</string>
     <string name="persona_iterations_label">工具轮数上限</string>
-    <string name="persona_iterations_desc">拖动选择上限；选择与全局相同的值即恢复继承，对新会话生效。</string>
     <string name="persona_iterations_invalid">工具轮数上限必须是正整数。</string>
     <string name="persona_thinking_override">思考模式</string>
     <string name="persona_thinking_override_desc">控制该分身的推理方式。</string>
@@ -708,7 +692,11 @@
     <string name="persona_memory_isolated">独立记忆</string>
     <string name="persona_memory_shared">共享记忆</string>
     <string name="persona_isolated_memory">使用独立记忆</string>
-    <string name="persona_isolated_memory_desc">使用分身名称作为它的独立记忆空间。</string>
+    <string name="persona_permission_section">权限模式</string>
+    <string name="persona_permission_mode_label">权限模式</string>
+    <string name="persona_permission_readonly">只读</string>
+    <string name="persona_permission_supervised">受监督</string>
+    <string name="persona_permission_full">完全权限</string>
     <string name="persona_tools_section">工具权限</string>
     <string name="persona_tools_summary">已启用 %1$d / %2$d 个工具</string>
     <string name="persona_tools_none">未启用工具</string>
@@ -769,11 +757,9 @@
     <string name="update_unskip">恢复提示</string>
 
     <string name="settings_session_auto_cleanup">会话自动清理</string>
-    <string name="settings_session_cleanup_desc">超过设定天数未活动的会话会在 gateway 启动时自动删除，0 表示永不删除</string>
     <string name="settings_session_ttl_days_label">天数（0 = 永不删除）</string>
 
     <string name="settings_council_enable">启用议会模式</string>
-    <string name="settings_council_desc">议会模式让多个审阅者对 Leader 的操作提供监督和建议，通过共享内存进行通信。</string>
     <string name="settings_add_reviewer">+ 添加审阅者</string>
     <string name="settings_reviewer_label">审阅者 %1$d</string>
     <string name="settings_reviewer_role">角色</string>
@@ -851,7 +837,6 @@
     <string name="chat_provider_action_open">打开 Provider</string>
     <string name="chat_auth_launch_failed">无法打开 Provider 授权页面</string>
     <string name="data_media_cache">媒体缓存</string>
-    <string name="data_media_cache_desc">已缓存的 Agent 图片预览。音频和视频默认流式播放。</string>
     <string name="data_media_cache_size">已使用 %1$s</string>
     <string name="data_clear_media_cache">清除媒体缓存</string>
     <string name="data_media_cache_cleared">媒体缓存已清除</string>
@@ -860,7 +845,6 @@
     <string name="settings_vision_auto">自动</string>
     <string name="settings_vision_on">开启</string>
     <string name="settings_vision_off">关闭</string>
-    <string name="settings_vision_hint">自动使用已知模型能力；未知模型如支持图片，可手动开启。</string>
     <string name="settings_vision_supported">当前模型：支持视觉</string>
     <string name="settings_vision_unsupported">当前模型：视觉不可用</string>
     <string name="settings_vision_unknown">视觉能力未知，如模型支持图片，请手动开启</string>
@@ -878,7 +862,6 @@
     <string name="data_transfer_local_file">本地文件</string>
     <string name="data_transfer_webdav">WebDAV</string>
     <string name="data_webdav_title">WebDAV 备份与恢复</string>
-    <string name="data_webdav_desc">可将 WebDAV 作为导出目标或导入来源。数据在本机加密，服务器不会收到加密密码。</string>
     <string name="data_webdav_url">WebDAV 地址</string>
     <string name="data_webdav_directory">远端文件夹</string>
     <string name="data_webdav_directory_hint">只需填写文件夹，备份文件名会自动生成。</string>
@@ -890,7 +873,6 @@
     <string name="data_webdav_save_settings">保存 WebDAV 设置</string>
     <string name="data_webdav_save_connection">保存 WebDAV 连接</string>
     <string name="data_webdav_settings_saved">WebDAV 设置已保存</string>
-    <string name="data_webdav_selection_hint">WebDAV 可在导出区域作为目标，也可在导入区域作为来源。</string>
     <string name="data_webdav_backup">备份</string>
     <string name="data_webdav_restore">恢复</string>
     <string name="data_webdav_backup_done">已上传加密备份（%1$d 字节）</string>
@@ -922,7 +904,6 @@
     <string name="data_webdav_check_line">%1$s：%2$s</string>
     <string name="data_webdav_auto_title">自动备份</string>
     <string name="data_webdav_auto_task_name">自动备份</string>
-    <string name="data_webdav_auto_desc">按设置的时间备份全部类别，包括配置中的 API 密钥。</string>
     <string name="data_webdav_auto_enable">启用自动备份</string>
     <string name="data_webdav_auto_destination">备份目标</string>
     <string name="data_webdav_auto_destination_local">本地</string>
@@ -954,7 +935,6 @@
     <string name="data_webdav_auto_run_timeout">备份仍在执行，请稍后查看状态。</string>
     <string name="data_webdav_auto_save_first">请先保存自动备份设置。</string>
     <string name="data_webdav_auto_time_invalid">请输入有效时间（00:00–23:59）。</string>
-    <string name="data_webdav_auto_password_hint">启用后会将此加密密码保存到 Android Keystore。</string>
     <string name="data_webdav_auto_local_path">本地备份目录：%1$s</string>
     <string name="data_webdav_auto_local_directory_missing">尚未选择持久化的本地备份目录。</string>
     <string name="data_webdav_auto_select_local_directory">选择本地备份目录</string>
@@ -1039,35 +1019,26 @@
     <string name="settings_group_appearance_voice">外观与语音</string>
     <string name="settings_group_data_runtime">数据与运行</string>
     <string name="settings_permissions_title">权限管理</string>
-    <string name="permission_page_intro">集中查看和管理系统授权与设备能力开关。权限只在对应功能需要时申请，普通权限（网络、唤醒锁等）无需授权。</string>
     <string name="permission_status_granted">已授权</string>
     <string name="permission_status_denied">未授权</string>
     <string name="permission_status_not_required">无需单独授权</string>
     <string name="permission_request">申请授权</string>
     <string name="permission_open_settings">系统设置</string>
     <string name="permission_location_title">位置信息</string>
-    <string name="permission_location_desc">用于 get_location 工具获取当前定位；调用时会检查是否已授权。</string>
     <string name="permission_location_precise">精确位置</string>
     <string name="permission_location_approximate">大致位置</string>
     <string name="permission_photos_title">照片和媒体</string>
-    <string name="permission_photos_desc">用于聊天附件面板显示最近图片；相册和文件选择器本身不需要此权限。</string>
     <string name="permission_photos_full">全部照片</string>
     <string name="permission_photos_partial">仅所选照片</string>
     <string name="permission_photos_none">未授权</string>
     <string name="permission_notifications_title">通知</string>
-    <string name="permission_notifications_desc">用于后台任务完成、对话回复完成和定时任务提醒。</string>
     <string name="permission_notifications_on">已开启</string>
     <string name="permission_notifications_off">未开启</string>
     <string name="permission_exact_alarm_title">精确闹钟</string>
-    <string name="permission_exact_alarm_desc">用于定时任务准时触发；未允许时系统可能延迟执行。</string>
     <string name="permission_all_files_title">所有文件访问</string>
-    <string name="permission_all_files_desc">用于文件工具访问手机存储（/sdcard）。需同时开启手机存储访问并授予系统权限。</string>
     <string name="permission_install_title">安装未知应用</string>
-    <string name="permission_install_desc">用于应用内下载更新后安装 APK。</string>
     <string name="permission_nearby_title">附近设备 / 本地网络</string>
-    <string name="permission_nearby_desc">用于连接局域网或远程主机；本机网关不需要此权限。</string>
     <string name="settings_storage_phone_access">手机存储访问</string>
-    <string name="settings_storage_phone_access_desc">允许文件工具读写手机存储；保存后自动重启网关生效。</string>
     <string name="settings_storage_permission_open">去授权</string>
     <string name="settings_storage_permission_legacy">Android 10 及以下由系统存储权限管理，无需单独授权。</string>
     <string name="settings_storage_paths_granted">文件工具可访问手机存储（/sdcard）和应用外部目录（/external）。</string>
@@ -1098,7 +1069,6 @@
     <string name="persona_reset_model_setting">恢复模型设置</string>
     <string name="memory_download_size">下载模型（%1$s）</string>
     <string name="memory_semantic_offer">要按意思查找记忆吗？</string>
-    <string name="memory_semantic_explanation">使用本地模型，搜索「通勤方式」也能找到「我每天骑车上班」。跳过后仍可保存记忆，并按关键词查找。</string>
     <string name="memory_skip_embedding">跳过，仅用关键词</string>
     <string name="memory_activating_model">正在启动本地语义查找…</string>
     <string name="memory_building_index">正在为已有记忆建立索引，关键词查找可用</string>
@@ -1140,11 +1110,8 @@
 
     <string name="permission_background_section">后台运行</string>
     <string name="permission_battery_opt_title">电池优化</string>
-    <string name="permission_battery_opt_desc">允许 ClawSeed 在息屏时继续执行对话和定时任务。部分机型仍会受厂商省电策略影响。</string>
     <string name="permission_background_vendor_title">厂商后台设置</string>
-    <string name="permission_background_vendor_desc">当前设备：%1$s。点击进入厂商后台/自启动管理页面，将 ClawSeed 设为允许后台运行；若页面不可用会回退到应用详情页。</string>
     <string name="permission_background_network_title">后台网络</string>
-    <string name="permission_background_network_desc">查看系统是否限制了 ClawSeed 的后台联网。若息屏后回复中断，请允许本应用不受后台流量限制。</string>
     <string name="permission_background_network_unrestricted">不受限</string>
     <string name="permission_background_network_restricted">已限制</string>
     <string name="permission_background_network_whitelisted">已加白</string>

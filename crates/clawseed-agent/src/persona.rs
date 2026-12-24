@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use clawseed_api::memory_traits::Memory;
-use clawseed_config::schema::{AgentEntryConfig, Config, IdentityConfig};
+use clawseed_config::schema::{AgentEntryConfig, AutonomyLevel, Config, IdentityConfig};
 use clawseed_memory::namespaced::NamespacedMemory;
 
 /// The output of persona resolution: a `Config` clone with persona overrides
@@ -64,6 +64,7 @@ pub fn resolve_persona(
     apply_tool_overrides(&mut cfg, entry);
     apply_skill_overrides(&mut cfg, entry);
     apply_provider_overrides(&mut cfg, entry);
+    cfg.autonomy.level = entry.permission_mode.unwrap_or(AutonomyLevel::ReadOnly);
     if let Some(max) = entry.max_tool_iterations {
         cfg.agent.max_tool_iterations = max;
     }
@@ -100,6 +101,14 @@ fn apply_soul_override(cfg: &mut Config, entry: &AgentEntryConfig) {
         cfg.agent.system_prompt = None;
         cfg.identity = IdentityConfig::default();
     }
+}
+
+/// Effective permission mode for a named persona. Unconfigured personas use
+/// the safe default ([AutonomyLevel::ReadOnly]).
+pub fn permission_mode(config: &Config, name: Option<&str>) -> AutonomyLevel {
+    name.and_then(|name| config.agents.get(name))
+        .and_then(|entry| entry.permission_mode)
+        .unwrap_or(AutonomyLevel::ReadOnly)
 }
 
 /// Apply the persona's tool selection.
@@ -610,5 +619,43 @@ mod tests {
             ov.config.agent.memory_namespace.as_deref(),
             Some("persona_nova")
         );
+    }
+    #[test]
+    fn permission_mode_defaults_to_readonly_and_entry_overrides_it() {
+        let mut config = base_config();
+        assert_eq!(
+            permission_mode(&config, Some("missing")),
+            AutonomyLevel::ReadOnly
+        );
+        config.agents.insert(
+            "reviewer".into(),
+            AgentEntryConfig {
+                model: Some("review-model".into()),
+                permission_mode: Some(AutonomyLevel::Supervised),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            permission_mode(&config, Some("reviewer")),
+            AutonomyLevel::Supervised
+        );
+        let resolved =
+            resolve_persona(&config, Some("reviewer"), Arc::new(NoneMemory::new())).unwrap();
+        assert_eq!(resolved.config.autonomy.level, AutonomyLevel::Supervised);
+
+        config.agents.insert(
+            "legacy".into(),
+            AgentEntryConfig {
+                model: Some("legacy-model".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            permission_mode(&config, Some("legacy")),
+            AutonomyLevel::ReadOnly
+        );
+        let resolved =
+            resolve_persona(&config, Some("legacy"), Arc::new(NoneMemory::new())).unwrap();
+        assert_eq!(resolved.config.autonomy.level, AutonomyLevel::ReadOnly);
     }
 }

@@ -40,6 +40,32 @@ sealed class ChatEvent {
         val error: String?,
         val turnId: String? = null,
     ) : ChatEvent()
+
+    data class ApprovalRequested(
+        val requestId: String,
+        val sessionId: String,
+        val turnId: String,
+        val toolCallId: String,
+        val toolName: String,
+        val args: JsonObject,
+        val reason: String? = null,
+    ) : ChatEvent()
+
+    data class ApprovalDecided(
+        val requestId: String,
+        val decision: String,
+        val toolCallId: String? = null,
+        val error: String? = null,
+        val turnId: String? = null,
+    ) : ChatEvent()
+
+    data class ApprovalPolicy(val autoApprove: Boolean) : ChatEvent()
+
+    data class ApprovalAcknowledged(
+        val requestId: String?,
+        val status: String,
+        val error: String? = null,
+    ) : ChatEvent()
     /** Session established or resumed successfully. */
     data class SessionStarted(
         val sessionId: String,
@@ -78,6 +104,7 @@ sealed class ChatEvent {
         val metrics: ResponseMetrics?,
         val imageContextOmittedIds: List<String>,
         val debugPrompt: DebugPrompt?,
+        val pendingApproval: ApprovalRequested? = null,
     )
 
     /** Full runtime state snapshot used to (re)hydrate a session projection. */
@@ -91,6 +118,7 @@ sealed class ChatEvent {
         val turnStartedAt: String? = null,
         val historyVersion: Long = 0,
         val activeTurn: ActiveTurn? = null,
+        val approvalAutoApprove: Boolean = false,
     ) : ChatEvent()
 
     /** One fragment of an oversized snapshot; ChatClient reassembles chunks. */
@@ -337,6 +365,30 @@ sealed class ChatEvent {
                     error = obj["error"]?.jsonPrimitive?.contentOrNull,
                     turnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull,
                 )
+                "approval_request" -> ApprovalRequested(
+                    requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
+                    sessionId = obj["session_id"]?.jsonPrimitive?.content ?: "",
+                    turnId = obj["turn_id"]?.jsonPrimitive?.content ?: "",
+                    toolCallId = obj["tool_call_id"]?.jsonPrimitive?.content ?: "",
+                    toolName = obj["tool_name"]?.jsonPrimitive?.content ?: "",
+                    args = obj["arguments"]?.jsonObject ?: buildJsonObject {},
+                    reason = obj["reason"]?.jsonPrimitive?.contentOrNull,
+                )
+                "approval_decided" -> ApprovalDecided(
+                    requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
+                    decision = obj["decision"]?.jsonPrimitive?.content ?: "",
+                    toolCallId = obj["tool_call_id"]?.jsonPrimitive?.contentOrNull,
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    turnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull,
+                )
+                "approval_policy" -> ApprovalPolicy(
+                    autoApprove = obj["auto_approve"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "approval_ack" -> ApprovalAcknowledged(
+                    requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull,
+                    status = obj["status"]?.jsonPrimitive?.content ?: "rejected",
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                )
                 "background_job" -> BackgroundJobCompleted(
                     jobId = obj["job_id"]?.jsonPrimitive?.content ?: "",
                     status = obj["status"]?.jsonPrimitive?.content ?: "failed",
@@ -423,6 +475,17 @@ sealed class ChatEvent {
                         if (parsed.kind.isNotBlank()) parsed else parseAskUserRequest(question, kindKey = "type")
                     }
                 }
+                val pendingApproval = (active["pending_approval"] as? JsonObject)?.let { approval ->
+                    ApprovalRequested(
+                        requestId = approval["request_id"]?.jsonPrimitive?.content ?: "",
+                        sessionId = approval["session_id"]?.jsonPrimitive?.content ?: "",
+                        turnId = approval["turn_id"]?.jsonPrimitive?.content ?: "",
+                        toolCallId = approval["tool_call_id"]?.jsonPrimitive?.content ?: "",
+                        toolName = approval["tool_name"]?.jsonPrimitive?.content ?: "",
+                        args = approval["arguments"]?.jsonObject ?: buildJsonObject {},
+                        reason = approval["reason"]?.jsonPrimitive?.contentOrNull,
+                    )
+                }
                 val notices = active["ui_notices"] as? JsonObject
                 val debugPrompt = (notices?.get("debug_prompt") as? JsonObject)?.let(::parseDebugPrompt)
                 ActiveTurn(
@@ -436,6 +499,7 @@ sealed class ChatEvent {
                     imageContextOmittedIds = notices?.get("image_context_omitted_ids")?.jsonArray
                         ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
                     debugPrompt = debugPrompt,
+                    pendingApproval = pendingApproval,
                 )
             }
             return SessionSnapshot(
@@ -448,6 +512,7 @@ sealed class ChatEvent {
                 turnStartedAt = obj["turn_started_at"]?.jsonPrimitive?.contentOrNull,
                 historyVersion = obj["history_version"]?.jsonPrimitive?.longOrNull ?: 0,
                 activeTurn = activeTurn,
+                approvalAutoApprove = obj["approval_auto_approve"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
     }
@@ -466,5 +531,7 @@ val ChatEvent.turnId: String?
     get() = when (this) {
         is ChatEvent.AskUserRequested -> turnId
         is ChatEvent.AskUserAcknowledged -> turnId
+        is ChatEvent.ApprovalRequested -> turnId
+        is ChatEvent.ApprovalDecided -> turnId
         else -> wireTurnId
     }

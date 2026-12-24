@@ -256,6 +256,7 @@ fn default_persona_json(config: &clawseed_config::schema::Config) -> serde_json:
         "vision": provider.map(|entry| entry.vision),
         "avatar": serde_json::Value::Null,
         "color": serde_json::Value::Null,
+        "permission_mode": clawseed_config::schema::AutonomyLevel::ReadOnly,
     })
 }
 
@@ -295,6 +296,9 @@ fn persona_entry_json(
         "vision": entry.vision,
         "avatar": entry.avatar,
         "color": entry.color,
+        "permission_mode": entry
+            .permission_mode
+            .unwrap_or(clawseed_config::schema::AutonomyLevel::ReadOnly),
     })
 }
 
@@ -336,6 +340,8 @@ pub struct PersonaPutBody {
     pub avatar: Option<String>,
     #[serde(default)]
     pub color: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<clawseed_config::schema::AutonomyLevel>,
 }
 
 pub async fn handle_api_persona_put(
@@ -360,6 +366,7 @@ pub async fn handle_api_persona_put(
 
     // Upsert, preserving any existing api_key.
     let existing = config.agents.get(&name).cloned();
+    let existing_permission_mode = existing.as_ref().and_then(|entry| entry.permission_mode);
     // An empty selection is an explicit "no tools" choice from the client.
     // Persist it as a sentinel so it stays distinguishable from a legacy entry
     // whose empty list inherits the global allow list.
@@ -384,6 +391,7 @@ pub async fn handle_api_persona_put(
         vision: body.vision,
         avatar: body.avatar,
         color: body.color,
+        permission_mode: body.permission_mode.or(existing_permission_mode),
     };
     config.agents.insert(name.clone(), entry);
 

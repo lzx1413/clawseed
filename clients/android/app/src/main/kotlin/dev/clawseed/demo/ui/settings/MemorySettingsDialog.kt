@@ -75,12 +75,9 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (state.isLoading) CircularProgressIndicator()
                 if (ready) {
-                    SettingsSwitchRow(stringResource(R.string.settings_user_model_auto_infer), infer, { infer = it },
-                        subtitle = stringResource(R.string.settings_user_model_auto_infer_desc))
-                    SettingsSwitchRow(stringResource(R.string.memory_auto_save), autoSave, { autoSave = it },
-                        subtitle = stringResource(R.string.memory_auto_save_desc))
-                    SettingsSwitchRow(stringResource(R.string.memory_auto_organize), organize, { organize = it },
-                        subtitle = stringResource(R.string.memory_auto_organize_desc))
+                    SettingsSwitchRow(stringResource(R.string.settings_user_model_auto_infer), infer, { infer = it })
+                    SettingsSwitchRow(stringResource(R.string.memory_auto_save), autoSave, { autoSave = it })
+                    SettingsSwitchRow(stringResource(R.string.memory_auto_organize), organize, { organize = it })
                     if (organize) {
                         Text(stringResource(R.string.memory_organize_interval, organizeDays.toInt()))
                         Slider(value = organizeDays, onValueChange = { organizeDays = it }, valueRange = 1f..7f, steps = 5)
@@ -118,11 +115,6 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                             Text(
                                 stringResource(R.string.memory_repair_embeddings_title),
                                 style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                stringResource(R.string.memory_repair_embeddings_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             when {
                                 repairRunning -> {
@@ -259,7 +251,6 @@ internal fun MemorySearchControls(state: SettingsUiState, viewModel: SettingsVie
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.memory_semantic_offer), style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.memory_semantic_explanation))
                 ClawSeedButton(onClick = { dismissed = true; viewModel.downloadEmbeddingModel() },
                     modifier = Modifier.fillMaxWidth()) { Text(download) }
                 ClawSeedTextButton(onClick = { dismissed = true; viewModel.useKeywordSearch() },

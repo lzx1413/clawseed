@@ -218,7 +218,8 @@ pub(crate) async fn run_gateway_chat_with_tools(
         // Resolve a named persona into config + memory overrides, if requested.
         // Falls back to the global config + shared memory when persona is unset
         // or names an entry with no persona-specific overrides.
-        let (config, shared_memory) = match clawseed_agent::persona::resolve_persona(
+        let permission_mode = clawseed_agent::persona::permission_mode(&config, effective_persona);
+        let (mut config, shared_memory) = match clawseed_agent::persona::resolve_persona(
             &config,
             effective_persona,
             _state.mem.clone(),
@@ -226,6 +227,7 @@ pub(crate) async fn run_gateway_chat_with_tools(
             Some(ov) => (ov.config, ov.memory.unwrap_or_else(|| _state.mem.clone())),
             None => (config, _state.mem.clone()),
         };
+        config.autonomy.level = permission_mode;
 
         // Bind the bundle before the await: temporary lock guards in the call
         // arguments would otherwise live across the await and break Send.

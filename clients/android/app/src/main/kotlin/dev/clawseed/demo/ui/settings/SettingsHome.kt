@@ -210,7 +210,6 @@ internal fun AppearanceAndVoiceGroup(store: LocalStore, onVoice: () -> Unit) {
         SettingsSwitchRow(
             stringResource(R.string.settings_haptics), haptics,
             { value -> scope.launch { store.setHapticsEnabled(value) } },
-            subtitle = stringResource(R.string.settings_haptics_desc),
             icon = { GroupIcon(Icons.Default.Notifications, tint) },
         )
         SettingsRow(stringResource(R.string.settings_language), icon = { GroupIcon(Icons.Default.Edit, tint) })

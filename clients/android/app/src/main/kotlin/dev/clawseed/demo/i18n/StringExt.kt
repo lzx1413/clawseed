@@ -14,9 +14,6 @@ import dev.clawseed.demo.scheduled.TaskRepeat
 fun DataCategory.label(): String = stringResource(labelRes)
 
 @Composable
-fun DataCategory.desc(): String = stringResource(descriptionRes)
-
-@Composable
 fun ImportStrategy.label(): String = stringResource(labelRes)
 
 @Composable
@@ -25,8 +22,6 @@ fun TaskRepeat.label(): String = stringResource(labelRes)
 /** Non-Composable extensions for resolving enum labels with a Context. */
 
 fun DataCategory.label(context: android.content.Context): String = context.getString(labelRes)
-
-fun DataCategory.desc(context: android.content.Context): String = context.getString(descriptionRes)
 
 fun ImportStrategy.label(context: android.content.Context): String = context.getString(labelRes)
 

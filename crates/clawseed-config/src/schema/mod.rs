@@ -778,11 +778,18 @@ impl Default for AutonomyConfig {
         Self {
             level: AutonomyLevel::default(),
             auto_approve: vec![
+                "ask_user".into(),
+                "calculator".into(),
+                "content_search".into(),
                 "file_read".into(),
+                "glob_search".into(),
+                "media_read".into(),
                 "memory_recall".into(),
-                "web_search".into(),
+                "read_image".into(),
+                "todo_write".into(),
                 "web_fetch".into(),
-                "weather".into(),
+                "web_search".into(),
+                "web_search_tool".into(),
             ],
             always_ask: Vec::new(),
             allowed_commands: Vec::new(),
@@ -1106,7 +1113,7 @@ context_compaction_keep_recent_turns = 1
 
 [autonomy]
 level = "supervised"
-auto_approve = ["file_read", "memory_recall", "web_search", "web_fetch", "calculator", "glob_search", "content_search"]
+auto_approve = ["ask_user", "calculator", "content_search", "file_read", "glob_search", "media_read", "memory_recall", "read_image", "todo_write", "web_fetch", "web_search", "web_search_tool"]
 
 [memory]
 backend = "sqlite"
@@ -2575,6 +2582,11 @@ pub struct AgentEntryConfig {
     /// the global `[identity]` for this persona.
     #[serde(default)]
     pub system_prompt: Option<String>,
+
+    /// Per-persona permission mode. Missing values use `ReadOnly`, the safe
+    /// default for every persona regardless of the global `[autonomy]` level.
+    #[serde(default)]
+    pub permission_mode: Option<AutonomyLevel>,
 }
 
 impl AgentEntryConfig {
@@ -2596,6 +2608,7 @@ impl AgentEntryConfig {
             || self.avatar.is_some()
             || self.color.is_some()
             || self.system_prompt.is_some()
+            || self.permission_mode.is_some()
     }
 }
 

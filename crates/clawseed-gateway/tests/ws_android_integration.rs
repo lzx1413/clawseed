@@ -286,6 +286,16 @@ fn make_config(api_addr: std::net::SocketAddr) -> clawseed_config::schema::Confi
             merge_system_into_user: false,
         },
     );
+    // Protocol tests exercise remote-tool plumbing without interactive cards;
+    // the approval path has its own dedicated coverage. Persona permission
+    // mode defaults to readonly, so these protocol tests opt the default
+    // persona into full access explicitly.
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
+    config
+        .agents
+        .entry("default".into())
+        .or_default()
+        .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Full);
     config
 }
 
@@ -388,6 +398,13 @@ fn test_app_state(
 /// Set up the full test environment: mock API server + gateway server.
 /// Returns the WebSocket address and the shared responses handle.
 async fn setup_test_env(responses: Vec<MockChatResponse>) -> TestContext {
+    setup_test_env_with(responses, |_| {}).await
+}
+
+async fn setup_test_env_with(
+    responses: Vec<MockChatResponse>,
+    configure: impl FnOnce(&mut clawseed_config::schema::Config),
+) -> TestContext {
     let responses = Arc::new(Mutex::new(responses));
 
     // Start mock OpenAI API server
@@ -401,7 +418,8 @@ async fn setup_test_env(responses: Vec<MockChatResponse>) -> TestContext {
     });
 
     // Start gateway with config pointing to mock API
-    let config = make_config(api_addr);
+    let mut config = make_config(api_addr);
+    configure(&mut config);
     let state = test_app_state(config, Some(api_addr));
     let ws_app = Router::new()
         .route("/ws/chat", get(handle_ws_chat))
@@ -1555,4 +1573,273 @@ async fn session_start_advertises_media_v2_capabilities() {
     assert_eq!(limits["video"], 300 * 1024 * 1024);
     tx.close().await.unwrap();
     task.abort();
+}
+
+async fn register_device_info(
+    tx: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+) {
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "register_tools",
+            "tools": [{
+                "name": "device_info",
+                "description": "Get device information",
+                "parameters": {"type": "object", "properties": {}}
+            }]
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ws_supervised_approval_reject_skips_tool() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_device_reject".into(),
+                name: "device_info".into(),
+                arguments: "{}".into(),
+            }]),
+            text_response("Tool was rejected."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_device_info(&mut tx).await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "What device am I using?"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    let request = expect_msg_type(&mut rx, "approval_request").await;
+    assert_eq!(request["tool_name"], "device_info");
+    let request_id = request["request_id"].as_str().unwrap().to_string();
+    let turn_id = request["turn_id"].as_str().unwrap().to_string();
+    let tool_call_id = request["tool_call_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "approval_response",
+            "request_id": request_id,
+            "turn_id": turn_id,
+            "tool_call_id": tool_call_id,
+            "decision": "reject",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let decided = expect_msg_type(&mut rx, "approval_decided").await;
+    assert_eq!(decided["decision"], "reject");
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Tool was rejected.");
+}
+
+#[tokio::test]
+async fn ws_supervised_approval_allow_once_runs_tool() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_device_once".into(),
+                name: "device_info".into(),
+                arguments: "{}".into(),
+            }]),
+            text_response("Tool ran."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_device_info(&mut tx).await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "What device am I using?"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let request = expect_msg_type(&mut rx, "approval_request").await;
+    let request_id = request["request_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "approval_response",
+            "request_id": request_id,
+            "decision": "allow_once",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let decided = expect_msg_type(&mut rx, "approval_decided").await;
+    assert_eq!(decided["decision"], "allow_once");
+    let tool_req = expect_msg_type(&mut rx, "tool_call_request").await;
+    assert_eq!(tool_req["name"], "device_info");
+    let call_id = tool_req["id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "tool_result",
+            "id": call_id,
+            "output": "Pixel 8",
+            "success": true,
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Tool ran.");
+}
+
+#[tokio::test]
+async fn ws_supervised_approval_allow_session_skips_later_prompts() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_session_1".into(),
+                name: "device_info".into(),
+                arguments: "{}".into(),
+            }]),
+            text_response("First done."),
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_session_2".into(),
+                name: "device_info".into(),
+                arguments: "{}".into(),
+            }]),
+            text_response("Second done."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_device_info(&mut tx).await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "first"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let request = expect_msg_type(&mut rx, "approval_request").await;
+    let request_id = request["request_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "approval_response",
+            "request_id": request_id,
+            "decision": "allow_session",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let decided = expect_msg_type(&mut rx, "approval_decided").await;
+    assert_eq!(decided["decision"], "allow_session");
+    let policy = expect_msg_type(&mut rx, "approval_policy").await;
+    assert_eq!(policy["auto_approve"], true);
+    let tool_req = expect_msg_type(&mut rx, "tool_call_request").await;
+    let call_id = tool_req["id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "tool_result", "id": call_id, "output": "Pixel 8", "success": true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "First done.");
+
+    // The next turn auto-approves: the remote tool request arrives without an
+    // approval card.
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "second"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let tool_req = expect_msg_type(&mut rx, "tool_call_request").await;
+    let call_id = tool_req["id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "tool_result", "id": call_id, "output": "Pixel 8", "success": true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Second done.");
+}
+
+#[tokio::test]
+async fn ws_readonly_persona_blocks_tools_without_approval_prompt() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_device_readonly".into(),
+                name: "device_info".into(),
+                arguments: "{}".into(),
+            }]),
+            text_response("Blocked by readonly."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_device_info(&mut tx).await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "What device am I using?"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Blocked by readonly.");
 }

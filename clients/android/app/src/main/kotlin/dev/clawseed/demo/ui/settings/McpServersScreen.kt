@@ -488,11 +488,6 @@ private fun McpServerEditor(
             enabled = !busy,
         )
         if (transport == "stdio") {
-            Text(
-                stringResource(R.string.settings_mcp_stdio_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             ClawSeedTextField(
                 value = command,
                 onValueChange = { command = it },

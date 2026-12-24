@@ -327,11 +327,6 @@ fun SettingsScreen(
                                     text = stringResource(R.string.settings_global_config),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
-                                Text(
-                                    text = stringResource(R.string.settings_global_config_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                                 TomlEditor(
                                     toml = uiState.configDraft ?: uiState.configToml,
                                     onTomlChange = { viewModel.updateConfigToml(it) },
@@ -486,7 +481,7 @@ private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composabl
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SettingsSwitchRow(title = stringResource(R.string.settings_voice_enabled),
-                subtitle = stringResource(R.string.settings_voice_enabled_desc), checked = speechOutput,
+                checked = speechOutput,
                 onCheckedChange = { value -> scope.launch { localStore.setSpeechOutputEnabled(value) } })
 
             Text(
@@ -501,11 +496,6 @@ private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composabl
             )
             if (speechBackend == "mimo") {
                 providerPicker()
-                Text(
-                    stringResource(R.string.settings_voice_backend_mimo_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 ClawSeedTextField(
                     value = speechModel,
                     onValueChange = { value -> scope.launch { localStore.setSpeechModel(value) } },
@@ -531,11 +521,6 @@ private fun VoiceSettingsCard(localStore: LocalStore, providerPicker: @Composabl
                 Text(
                     stringResource(R.string.settings_voice_mimo_voices),
                     style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    stringResource(R.string.settings_voice_mimo_voices_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MIMO_VOICE_OPTIONS.forEach { voice ->
                     MiMoVoiceRow(
@@ -720,7 +705,6 @@ private fun DeveloperOptionsCard(localStore: LocalStore) {
     SettingsGroup(modifier = Modifier.fillMaxWidth()) {
         SettingsSwitchRow(
             title = stringResource(R.string.settings_debug_query),
-            subtitle = stringResource(R.string.settings_debug_desc),
             checked = debugEnabled,
             onCheckedChange = { scope.launch { localStore.setShowDebugInfo(it) } },
             modifier = Modifier.padding(16.dp),
@@ -755,11 +739,6 @@ private fun ProotRuntimeCard() {
                     Text(
                         text = stringResource(R.string.settings_proot_runtime_title),
                         style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_proot_runtime_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 ClawSeedIconButton(
@@ -953,12 +932,6 @@ private fun SoulEditor(
                     Text(if (isSaving) stringResource(R.string.common_saving) else stringResource(R.string.settings_save_soul))
                 }
             }
-
-            Text(
-                text = stringResource(R.string.settings_soul_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -1290,12 +1263,6 @@ private fun ProviderFormEditor(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 placeholder = { Text("262144") },
-                supportingText = {
-                    Text(
-                        stringResource(R.string.settings_max_tokens_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                },
             )
 
             val contextWindowOptions = listOf(
@@ -1315,7 +1282,6 @@ private fun ProviderFormEditor(
                 onSelect = { onUpdateContextWindowTokens(windows[it].first) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(stringResource(R.string.settings_context_window_desc), style = MaterialTheme.typography.bodySmall)
             Spacer(modifier = Modifier.height(8.dp))
 
         }
@@ -1499,12 +1465,6 @@ private fun SkillEditor(
                     }
                 }
             }
-
-            Text(
-                text = stringResource(R.string.settings_skill_editor_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -1640,13 +1600,7 @@ private fun EmbeddingCard(
                     placeholder = { Text(if (isLocal) "128" else "1536") },
                 )
 
-                if (isLocal) {
-                    Text(
-                        text = stringResource(R.string.settings_embedding_local_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
+                if (!isLocal) {
                     ClawSeedTextField(
                         value = embeddingApiKey,
                         onValueChange = onApiKeyChange,
@@ -1789,12 +1743,6 @@ private fun SessionSettingsCard(
                 text = stringResource(R.string.settings_session_auto_cleanup),
                 style = MaterialTheme.typography.titleSmall,
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.settings_session_cleanup_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Spacer(modifier = Modifier.height(12.dp))
             ClawSeedTextField(
                 value = daysValue,
@@ -1828,11 +1776,10 @@ private fun ContextCompactionCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsSwitchRow(title = stringResource(R.string.settings_context_compaction_enabled), subtitle = stringResource(R.string.settings_context_compaction_enabled_desc), checked = enabled, onCheckedChange = onToggleEnabled)
+            SettingsSwitchRow(title = stringResource(R.string.settings_context_compaction_enabled), checked = enabled, onCheckedChange = onToggleEnabled)
 
             CompactionSlider(
                 title = stringResource(R.string.settings_context_compaction_keep_turns),
-                description = stringResource(R.string.settings_context_compaction_keep_turns_desc),
                 value = keepRecentTurns.toIntOrNull() ?: 1,
                 range = 1..100,
                 enabled = enabled,
@@ -1842,7 +1789,6 @@ private fun ContextCompactionCard(
             )
             CompactionSlider(
                 title = stringResource(R.string.settings_context_compaction_threshold),
-                description = stringResource(R.string.settings_context_compaction_threshold_desc),
                 value = thresholdPercent.toIntOrNull() ?: 80,
                 range = 5..95,
                 enabled = enabled,
@@ -1857,7 +1803,6 @@ private fun ContextCompactionCard(
 @Composable
 private fun CompactionSlider(
     title: String,
-    description: String,
     value: Int,
     range: IntRange,
     enabled: Boolean,
@@ -1886,7 +1831,6 @@ private fun CompactionSlider(
                 stateDescription = label
             },
         )
-        Text(description, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -1902,11 +1846,6 @@ fun CouncilCard(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSwitchRow(title = stringResource(R.string.settings_council_enable), checked = enabled, onCheckedChange = onToggleEnabled)
         if (enabled) {
-            Text(
-                stringResource(R.string.settings_council_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             for ((index, reviewer) in reviewers.withIndex()) {
                 ReviewerEditor(
                     index = index,

@@ -18,6 +18,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::AppState;
+use crate::approval::{
+    ApprovalChoice, ApprovalOutcome, ApprovalRequest, PendingApprovalCall, approval_required,
+};
 use crate::remote_tool::{ConnectionId, RemoteToolHub};
 use crate::session_backend::AssistantTurnCommit;
 
@@ -166,6 +169,7 @@ pub struct SessionRuntimeInfo {
     pub persona: Option<String>,
     pub image_support: String,
     pub context_window_tokens: Option<usize>,
+    pub autonomy: clawseed_config::schema::AutonomyConfig,
 }
 
 /// Cloneable snapshot returned by `Snapshot` and REST `/state`.
@@ -179,6 +183,7 @@ pub struct SessionRuntimeSnapshot {
     pub turn_id: Option<String>,
     pub turn_started_at: Option<DateTime<Utc>>,
     pub history_version: u64,
+    pub approval_auto_approve: bool,
     pub active_turn: Option<ActiveTurnSnapshot>,
 }
 
@@ -194,6 +199,7 @@ impl SessionRuntimeSnapshot {
             "run_id": self.active_turn.as_ref().and_then(|turn| turn.run_id.clone()),
             "turn_started_at": self.turn_started_at.map(|time| time.to_rfc3339()),
             "history_version": self.history_version,
+            "approval_auto_approve": self.approval_auto_approve,
             "active_turn": self.active_turn.as_ref().map(|turn| turn.to_json()),
         });
         if include_type {
@@ -218,6 +224,7 @@ pub struct ActiveTurnSnapshot {
     pub thinking: String,
     pub timeline: Vec<Value>,
     pub pending_question: Option<AskUserRequest>,
+    pub pending_approval: Option<ApprovalRequest>,
     pub metrics: Option<ResponseMetrics>,
     pub presentations: Vec<ToolPresentation>,
     pub image_context_omitted_ids: Vec<String>,
@@ -231,6 +238,7 @@ impl ActiveTurnSnapshot {
             "thinking": self.thinking,
             "timeline": self.timeline,
             "pending_question": self.pending_question,
+            "pending_approval": self.pending_approval,
             "metrics": self.metrics,
             "ui_notices": {
                 "image_context_omitted_ids": self.image_context_omitted_ids,
@@ -280,6 +288,13 @@ pub struct AskUserReply {
     pub broadcast: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ApprovalReply {
+    pub request_id: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+}
+
 pub enum SessionCommand {
     Subscribe {
         connection_id: ConnectionId,
@@ -319,6 +334,20 @@ pub enum SessionCommand {
     },
     AskUserTimedOut {
         request_id: String,
+    },
+    ApprovalRequested {
+        request: PendingApprovalCall,
+        response_tx: Option<oneshot::Sender<ApprovalOutcome>>,
+    },
+    ApprovalResponse {
+        frame: Value,
+        reply: oneshot::Sender<ApprovalReply>,
+    },
+    ApprovalTimedOut {
+        request_id: String,
+    },
+    SetApprovalAutoApprove {
+        enabled: bool,
     },
     RemoteToolsChanged {
         connection_id: ConnectionId,
@@ -521,6 +550,44 @@ impl SessionRuntime {
         let _ = self.send(SessionCommand::AskUserTimedOut { request_id });
     }
 
+    pub async fn approval_requested(
+        &self,
+        request: PendingApprovalCall,
+        response_tx: Option<oneshot::Sender<ApprovalOutcome>>,
+    ) -> bool {
+        self.send(SessionCommand::ApprovalRequested {
+            request,
+            response_tx,
+        })
+    }
+
+    pub async fn approval_response(&self, frame: &Value) -> ApprovalReply {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if !self.send(SessionCommand::ApprovalResponse {
+            frame: frame.clone(),
+            reply: reply_tx,
+        }) {
+            return ApprovalReply {
+                request_id: frame["request_id"].as_str().map(str::to_owned),
+                status: "not_pending".into(),
+                error: Some("session runtime is closed".into()),
+            };
+        }
+        reply_rx.await.unwrap_or(ApprovalReply {
+            request_id: frame["request_id"].as_str().map(str::to_owned),
+            status: "not_pending".into(),
+            error: Some("session runtime stopped".into()),
+        })
+    }
+
+    pub async fn approval_timed_out(&self, request_id: String) {
+        let _ = self.send(SessionCommand::ApprovalTimedOut { request_id });
+    }
+
+    pub fn set_approval_auto_approve(&self, enabled: bool) {
+        let _ = self.send(SessionCommand::SetApprovalAutoApprove { enabled });
+    }
+
     pub fn remote_tools_changed(&self, connection_id: ConnectionId) {
         let _ = self.send(SessionCommand::RemoteToolsChanged { connection_id });
     }
@@ -551,6 +618,11 @@ struct PendingQuestion {
     response_tx: Option<oneshot::Sender<AskUserResponse>>,
 }
 
+struct PendingApproval {
+    request: ApprovalRequest,
+    response_tx: Option<oneshot::Sender<ApprovalOutcome>>,
+}
+
 struct LiveTurn {
     turn_id: String,
     run_id: Option<String>,
@@ -563,6 +635,7 @@ struct LiveTurn {
     presentations: Vec<ToolPresentation>,
     metrics: Option<ResponseMetrics>,
     pending_question: Option<PendingQuestion>,
+    pending_approval: Option<PendingApproval>,
     image_context_omitted_ids: Vec<String>,
     debug_prompt: Option<Value>,
     placeholder_saved: bool,
@@ -610,6 +683,7 @@ struct SessionActor {
     turn: Option<LiveTurn>,
     seq: u64,
     history_version: u64,
+    approval_auto_approve: bool,
     recent_events: EventRingBuffer,
     subscribers: HashMap<ConnectionId, SubscriberHandle>,
     subscriber_capacity: usize,
@@ -661,6 +735,7 @@ impl SessionActor {
             turn: None,
             seq: 0,
             history_version,
+            approval_auto_approve: false,
             recent_events: EventRingBuffer::new(ring_max_events, ring_max_bytes),
             subscribers: HashMap::new(),
             subscriber_capacity,
@@ -738,6 +813,8 @@ impl SessionActor {
             SessionCommand::Shutdown => {
                 if let Some(turn) = &self.turn {
                     turn.cancel_token.cancel();
+                    let turn_id = turn.turn_id.clone();
+                    self.cancel_pending_approval(&turn_id, "cancelled");
                 }
                 self.subscribers.clear();
                 self.state.session_runtimes.remove(&self.info.session_key);
@@ -760,8 +837,8 @@ impl SessionActor {
                 let _ = reply.send(result);
             }
             SessionCommand::Abort { reply } => {
-                let outcome = if self.deleting_flag {
-                    AbortOutcome::NoActiveResponse
+                let (outcome, cancelled_turn) = if self.deleting_flag {
+                    (AbortOutcome::NoActiveResponse, None)
                 } else if let Some(turn) = &mut self.turn
                     && self.status == "running"
                 {
@@ -774,10 +851,14 @@ impl SessionActor {
                             answer: None,
                         });
                     }
-                    AbortOutcome::Aborted
+                    let turn_id = turn.turn_id.clone();
+                    (AbortOutcome::Aborted, Some(turn_id))
                 } else {
-                    AbortOutcome::NoActiveResponse
+                    (AbortOutcome::NoActiveResponse, None)
                 };
+                if let Some(turn_id) = cancelled_turn {
+                    self.cancel_pending_approval(&turn_id, "cancelled");
+                }
                 let _ = reply.send(outcome);
             }
             SessionCommand::AskUserResponse { frame, reply } => {
@@ -837,6 +918,29 @@ impl SessionActor {
                     );
                 }
             }
+            SessionCommand::ApprovalRequested {
+                request,
+                response_tx,
+            } => {
+                self.handle_approval_requested(request, response_tx);
+            }
+            SessionCommand::ApprovalResponse { frame, reply } => {
+                let result = self.submit_approval_response(&frame);
+                let _ = reply.send(result);
+            }
+            SessionCommand::ApprovalTimedOut { request_id } => {
+                self.handle_approval_timeout(&request_id);
+            }
+            SessionCommand::SetApprovalAutoApprove { enabled } => {
+                self.approval_auto_approve = enabled;
+                self.publish_event(
+                    None,
+                    json!({
+                        "type": "approval_policy",
+                        "auto_approve": enabled,
+                    }),
+                );
+            }
             SessionCommand::RemoteToolsChanged { connection_id } => {
                 debug!(%connection_id, "remote tools changed");
             }
@@ -864,6 +968,8 @@ impl SessionActor {
                             answer: None,
                         });
                     }
+                    let turn_id = turn.turn_id.clone();
+                    self.cancel_pending_approval(&turn_id, "cancelled");
                     self.delete_waiter = Some(reply);
                 } else {
                     self.delete_waiter = Some(reply);
@@ -1046,6 +1152,7 @@ impl SessionActor {
             presentations: Vec::new(),
             metrics: None,
             pending_question: None,
+            pending_approval: None,
             image_context_omitted_ids: omitted_ids.clone(),
             debug_prompt: None,
             placeholder_saved: false,
@@ -1326,6 +1433,220 @@ impl SessionActor {
         }
     }
 
+    fn handle_approval_requested(
+        &mut self,
+        call: PendingApprovalCall,
+        response_tx: Option<oneshot::Sender<ApprovalOutcome>>,
+    ) {
+        if self.deleting_flag {
+            if let Some(tx) = response_tx {
+                let _ = tx.send(ApprovalOutcome::Cancelled);
+            }
+            return;
+        }
+        if !approval_required(
+            &self.info.autonomy,
+            &call.tool_name,
+            self.approval_auto_approve,
+        ) {
+            if let Some(tx) = response_tx {
+                let _ = tx.send(ApprovalOutcome::AllowOnce);
+            }
+            return;
+        }
+        let Some(turn) = self.turn.as_mut() else {
+            if let Some(tx) = response_tx {
+                let _ = tx.send(ApprovalOutcome::Reject("no active turn".into()));
+            }
+            return;
+        };
+        if turn.pending_approval.is_some() {
+            if let Some(tx) = response_tx {
+                let _ = tx.send(ApprovalOutcome::Reject(
+                    "another approval is pending".into(),
+                ));
+            }
+            return;
+        }
+        let request = ApprovalRequest {
+            request_id: call.request_id,
+            session_id: self.info.session_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            tool_call_id: call.tool_call_id,
+            tool_name: call.tool_name,
+            arguments: call.arguments,
+            reason: None,
+        };
+        let turn_id = turn.turn_id.clone();
+        turn.pending_approval = Some(PendingApproval {
+            request: request.clone(),
+            response_tx,
+        });
+        let mut event = serde_json::to_value(&request).unwrap_or_default();
+        if let Some(object) = event.as_object_mut() {
+            object.insert("type".into(), json!("approval_request"));
+        }
+        self.publish_event(Some(&turn_id), event);
+    }
+
+    fn submit_approval_response(&mut self, frame: &Value) -> ApprovalReply {
+        let request_id = frame["request_id"].as_str().map(str::to_owned);
+        let Some(request_id) = request_id else {
+            return ApprovalReply {
+                request_id: None,
+                status: "rejected".into(),
+                error: Some("missing request_id".into()),
+            };
+        };
+        let choice = match serde_json::from_value::<ApprovalChoice>(frame["decision"].clone()) {
+            Ok(choice) => choice,
+            Err(_) => {
+                return ApprovalReply {
+                    request_id: Some(request_id),
+                    status: "rejected".into(),
+                    error: Some("invalid approval decision".into()),
+                };
+            }
+        };
+        let turn_id_field = frame["turn_id"].as_str().map(str::to_owned);
+        let tool_call_id_field = frame["tool_call_id"].as_str().map(str::to_owned);
+        let current_turn_id = self.turn.as_ref().map(|turn| turn.turn_id.clone());
+
+        let mut accepted: Option<(
+            ApprovalRequest,
+            Option<oneshot::Sender<ApprovalOutcome>>,
+            ApprovalOutcome,
+        )> = None;
+        let status: String;
+        let mut error = None;
+        if let Some(turn) = self.turn.as_mut() {
+            match turn.pending_approval.as_ref() {
+                Some(pending) if pending.request.request_id != request_id => {
+                    status = "not_pending".into();
+                }
+                Some(pending)
+                    if turn_id_field
+                        .as_deref()
+                        .is_some_and(|turn_id| turn_id != turn.turn_id)
+                        || tool_call_id_field
+                            .as_deref()
+                            .is_some_and(|id| id != pending.request.tool_call_id) =>
+                {
+                    status = "rejected".into();
+                    error = Some("request identity mismatch".into());
+                }
+                Some(_) => {
+                    let pending = turn.pending_approval.take().expect("checked above");
+                    let outcome = match choice {
+                        ApprovalChoice::AllowOnce => ApprovalOutcome::AllowOnce,
+                        ApprovalChoice::AllowSession => ApprovalOutcome::AllowSession,
+                        ApprovalChoice::Reject => {
+                            ApprovalOutcome::Reject("rejected by user".into())
+                        }
+                    };
+                    accepted = Some((pending.request, pending.response_tx, outcome));
+                    status = "accepted".into();
+                }
+                None => {
+                    status = "not_pending".into();
+                }
+            }
+        } else {
+            status = "not_pending".into();
+        }
+
+        if let Some((request, response_tx, outcome)) = accepted {
+            let allow_session = matches!(&outcome, ApprovalOutcome::AllowSession);
+            if allow_session {
+                self.approval_auto_approve = true;
+            }
+            let decision = choice.as_str();
+            let ack_turn_id = current_turn_id.unwrap_or_else(|| request.turn_id.clone());
+            // Publish before waking the gate so subscribers observe the decision
+            // before any tool invocation it unblocks.
+            self.publish_event(
+                Some(&ack_turn_id),
+                json!({
+                    "type": "approval_decided",
+                    "request_id": request.request_id,
+                    "turn_id": ack_turn_id,
+                    "tool_call_id": request.tool_call_id,
+                    "decision": decision,
+                }),
+            );
+            if allow_session {
+                self.publish_event(
+                    None,
+                    json!({
+                        "type": "approval_policy",
+                        "auto_approve": true,
+                    }),
+                );
+            }
+            if let Some(tx) = response_tx {
+                let _ = tx.send(outcome);
+            }
+        }
+
+        ApprovalReply {
+            request_id: Some(request_id),
+            status,
+            error,
+        }
+    }
+
+    fn handle_approval_timeout(&mut self, request_id: &str) {
+        let matched = self
+            .turn
+            .as_mut()
+            .and_then(|turn| match turn.pending_approval.as_ref() {
+                Some(pending) if pending.request.request_id == request_id => {
+                    let pending = turn.pending_approval.take().expect("checked above");
+                    Some((turn.turn_id.clone(), pending))
+                }
+                _ => None,
+            });
+        let Some((turn_id, mut pending)) = matched else {
+            return;
+        };
+        if let Some(tx) = pending.response_tx.take() {
+            let _ = tx.send(ApprovalOutcome::Expired);
+        }
+        self.publish_event(
+            Some(&turn_id),
+            json!({
+                "type": "approval_decided",
+                "request_id": request_id,
+                "turn_id": turn_id,
+                "tool_call_id": pending.request.tool_call_id,
+                "decision": "expired",
+            }),
+        );
+    }
+
+    fn cancel_pending_approval(&mut self, turn_id: &str, decision: &str) {
+        let pending = self
+            .turn
+            .as_mut()
+            .and_then(|turn| turn.pending_approval.take());
+        let Some(mut pending) = pending else {
+            return;
+        };
+        if let Some(tx) = pending.response_tx.take() {
+            let _ = tx.send(ApprovalOutcome::Cancelled);
+        }
+        self.publish_event(
+            Some(turn_id),
+            json!({
+                "type": "approval_decided",
+                "request_id": pending.request.request_id,
+                "turn_id": turn_id,
+                "tool_call_id": pending.request.tool_call_id,
+                "decision": decision,
+            }),
+        );
+    }
+
     fn submit_ask_user_response(&mut self, frame: &Value) -> AskUserReply {
         let parsed_response = serde_json::from_value::<AskUserResponse>(json!({
             "status": frame["status"],
@@ -1578,6 +1899,7 @@ impl SessionActor {
             turn_id: self.turn.as_ref().map(|turn| turn.turn_id.clone()),
             turn_started_at: self.turn.as_ref().map(|turn| turn.started_at),
             history_version: self.history_version,
+            approval_auto_approve: self.approval_auto_approve,
             active_turn: self.turn.as_ref().map(|turn| ActiveTurnSnapshot {
                 turn_id: turn.turn_id.clone(),
                 run_id: turn.run_id.clone(),
@@ -1586,6 +1908,10 @@ impl SessionActor {
                 timeline: turn.timeline.clone(),
                 pending_question: turn
                     .pending_question
+                    .as_ref()
+                    .map(|pending| pending.request.clone()),
+                pending_approval: turn
+                    .pending_approval
                     .as_ref()
                     .map(|pending| pending.request.clone()),
                 metrics: turn.metrics.clone(),
@@ -1619,6 +1945,21 @@ impl SessionActor {
                 status: AskUserStatus::Cancelled,
                 answer: None,
             });
+        }
+        if let Some(mut pending) = turn.pending_approval.take() {
+            if let Some(tx) = pending.response_tx.take() {
+                let _ = tx.send(ApprovalOutcome::Cancelled);
+            }
+            self.publish_event(
+                Some(&turn.turn_id),
+                json!({
+                    "type": "approval_decided",
+                    "request_id": pending.request.request_id,
+                    "turn_id": turn.turn_id,
+                    "tool_call_id": pending.request.tool_call_id,
+                    "decision": "cancelled",
+                }),
+            );
         }
 
         if self.deleting_flag {
@@ -1742,7 +2083,10 @@ impl SessionActor {
                 self.maybe_spawn_title(&turn.user_content, &final_response, &key);
             }
             Err(error) => {
-                if turn.placeholder_saved {
+                // Persist the interrupted turn whenever any progress was made
+                // (streamed text or UI-only thinking/tool timeline) so failed
+                // turns do not drop thinking history on reconnect.
+                if turn.placeholder_saved || timeline.is_some() {
                     let interrupted = if turn.accumulated_text.is_empty() {
                         "[interrupted by error]".to_string()
                     } else {
@@ -1756,7 +2100,7 @@ impl SessionActor {
                             turn_id: &turn.turn_id,
                             content: &interrupted,
                             status: "interrupted",
-                            placeholder_saved: true,
+                            placeholder_saved: turn.placeholder_saved,
                             metrics: turn.metrics.as_ref(),
                             presentation: presentation.as_ref(),
                             timeline: timeline.as_ref(),

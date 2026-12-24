@@ -92,18 +92,32 @@ fun stripEnrichmentPrefixes(content: String): String {
     val contextUpdate = Regex("^\\[Context update\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Context update\\]\\r?\\n\\r?\\n")
     // Strip timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
     val timestamp = Regex("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [^\\]]+\\]\\s*")
-    // The gateway emits blocks in any order before the timestamp, but accept any
-    // combination so older or future persisted content is also cleaned up.
-    var result = content
-    while (true) {
-        val stripped = result
-            .replace(timestamp, "")
-            .replace(memoryContext, "")
-            .replace(contextSnapshot, "")
-            .replace(contextUpdate, "")
-        if (stripped == result) return result
-        result = stripped
+    fun stripPass(input: String): String {
+        // The gateway emits blocks in any order before the timestamp, but accept any
+        // combination so older or future persisted content is also cleaned up.
+        var result = input
+        while (true) {
+            val stripped = result
+                .replace(timestamp, "")
+                .replace(memoryContext, "")
+                .replace(contextSnapshot, "")
+                .replace(contextUpdate, "")
+            if (stripped == result) return result
+            result = stripped
+        }
     }
+    var result = stripPass(content)
+    // Older builds could persist the tail of an enrichment block when a failed
+    // turn was regenerated with malformed prefixes. Recover the real user text
+    // after the last stale closing delimiter.
+    val staleClosing = Regex("\\r?\\n\\[/Context(?: update)?\\]\\r?\\n\\r?\\n|\\r?\\n\\[/Memory context\\]\\r?\\n\\r?\\n")
+    while (true) {
+        val last = staleClosing.findAll(result).lastOrNull() ?: break
+        val tail = stripPass(result.substring(last.range.last + 1))
+        if (tail == result) break
+        result = tail
+    }
+    return result
 }
 
 internal fun normalizeSessionTitle(value: String): String? = value.trim().takeIf { it.isNotEmpty() }
@@ -141,6 +155,10 @@ data class ChatUiState(
     val authPrompt: AuthPrompt? = null,
     val pendingQuestion: ChatEvent.AskUserRequested? = null,
     val questionSubmitting: Boolean = false,
+    /** Pending tool permission card for the active session. */
+    val pendingApproval: ChatEvent.ApprovalRequested? = null,
+    /** Whether this conversation auto-allows future tool approvals. */
+    val approvalAutoApprove: Boolean = false,
     val speechOutputEnabled: Boolean = false,
     val isSpeaking: Boolean = false,
     val speakingMessageId: String? = null,
@@ -171,6 +189,8 @@ internal data class SessionSlot(
     var lifetimeJob: Job? = null,
     var pendingQuestion: ChatEvent.AskUserRequested? = null,
     var questionSubmitting: Boolean = false,
+    var pendingApproval: ChatEvent.ApprovalRequested? = null,
+    var approvalAutoApprove: Boolean = false,
     val onGenerationStateChanged: (Boolean) -> Unit = {},
     val storeHandle: ChatSessionStore.SessionHandle? = null,
 ) {
@@ -1373,6 +1393,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             modelRoutingSupported = false,
             pendingQuestion = null,
             questionSubmitting = false,
+            pendingApproval = null,
+            approvalAutoApprove = false,
             error = null,
         )
 
@@ -1403,6 +1425,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         slot.storeHandle?.let { handle ->
             slot.pendingQuestion = handle.pendingQuestion.value
             slot.questionSubmitting = handle.questionSubmitting.value
+            slot.pendingApproval = handle.pendingApproval.value
+            slot.approvalAutoApprove = handle.approvalAutoApprove.value
             viewModelScope.launch {
                 val entries = withContext(Dispatchers.Default) {
                     mapHistoryMessages(slot.session, handle.sessionId, handle.history.value)
@@ -1445,6 +1469,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             modelRoutingSupported = slot.session.sessionInfo.value?.modelRoutingSupported == true,
             pendingQuestion = slot.pendingQuestion,
             questionSubmitting = slot.questionSubmitting,
+            pendingApproval = slot.pendingApproval,
+            approvalAutoApprove = slot.approvalAutoApprove,
         )
 
         // Resume observation
@@ -1505,6 +1531,8 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     history = history,
                     pendingQuestion = handle?.pendingQuestion?.value ?: session.pendingQuestion.value,
                     questionSubmitting = handle?.questionSubmitting?.value ?: false,
+                    pendingApproval = handle?.pendingApproval?.value,
+                    approvalAutoApprove = handle?.approvalAutoApprove?.value ?: false,
                     storeHandle = handle,
                 )
                 currentSlot = slot
@@ -1693,6 +1721,53 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             }
     }
 
+    fun respondApproval(decision: String) {
+        val slot = currentSlot ?: return
+        val request = slot.pendingApproval ?: return
+        val handle = slot.storeHandle
+        if (handle != null) {
+            if (!handle.respondApproval(decision)) {
+                _uiState.value = _uiState.value.copy(
+                    error = getApplication<Application>().getString(R.string.chat_approval_send_failed),
+                )
+            }
+            return
+        }
+        runCatching { slot.session.respondApproval(request, decision) }
+            .onFailure { error ->
+                _uiState.value = _uiState.value.copy(
+                    error = error.message ?: getApplication<Application>().getString(R.string.chat_approval_send_failed),
+                )
+            }
+    }
+
+    fun setApprovalAutoApprove(enabled: Boolean) {
+        val slot = currentSlot ?: return
+        val update = {
+            slot.approvalAutoApprove = enabled
+            _uiState.value = _uiState.value.copy(approvalAutoApprove = enabled)
+        }
+        val handle = slot.storeHandle
+        if (handle != null) {
+            if (handle.setApprovalAutoApprove(enabled)) {
+                update()
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    error = getApplication<Application>().getString(R.string.chat_approval_policy_failed),
+                )
+            }
+            return
+        }
+        runCatching {
+            slot.session.setApprovalAutoApprove(enabled)
+            update()
+        }.onFailure { error ->
+            _uiState.value = _uiState.value.copy(
+                error = error.message ?: getApplication<Application>().getString(R.string.chat_approval_policy_failed),
+            )
+        }
+    }
+
     private suspend fun mapHistoryMessages(
         session: ClawSeedSession,
         sessionId: String,
@@ -1738,6 +1813,22 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     slot.questionSubmitting = submitting
                     if (currentSlot === slot) {
                         _uiState.value = _uiState.value.copy(questionSubmitting = submitting)
+                    }
+                }
+            }
+            launch {
+                handle.pendingApproval.collect { request ->
+                    slot.pendingApproval = request
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(pendingApproval = request)
+                    }
+                }
+            }
+            launch {
+                handle.approvalAutoApprove.collect { enabled ->
+                    slot.approvalAutoApprove = enabled
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(approvalAutoApprove = enabled)
                     }
                 }
             }
