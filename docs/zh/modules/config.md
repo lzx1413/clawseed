@@ -138,7 +138,7 @@ model_context_windows = { "deepseek-v4-pro" = 1000000 }
 
 `max_tool_iterations` 支持按 persona 单独覆盖（`[agents.<name>]` 下的 `max_tool_iterations`）：未设置或 `null` 时继承全局值；`0` 会被配置校验拒绝。覆盖对新建立的连接生效，已建立的连接保持旧上限直到重连（与 persona 的 model/provider 覆盖语义一致）。
 
-Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_tools` 非空时替换全局白名单；**空列表**是 persona-only 准入之前写入的旧配置，继续继承全局白名单。显式的“不启用任何工具”在内部以 `__persona_no_tools__` 哨兵保存；persona API 不会暴露该哨兵，而是返回 `tools_configured`，让客户端区分“从未配置”和“显式关闭”。
+Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_tools` 非空时替换全局白名单；**空列表**是 persona-only 准入之前写入的旧配置，继续继承全局白名单。显式的“不启用任何工具”在内部以 `__persona_no_tools__` 哨兵保存；persona API 不会暴露该哨兵，而是返回 `tools_configured`，让客户端区分“从未配置”和“显式关闭”。Android 客户端在选中的工具覆盖全部实时工具时保存为 `["*"]`，这样后续版本新增的工具继续自动启用；只选择部分工具时仍保存显式名单。
 
 ### McpConfig — MCP 服务器配置
 

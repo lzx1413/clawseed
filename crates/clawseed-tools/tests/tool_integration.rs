@@ -124,6 +124,7 @@ async fn registry_all_tools_instantiated() {
         "memory_store",
         "memory_update",
         "shell",
+        "todo_write",
         "web_fetch",
         "web_search_tool",
     ] {

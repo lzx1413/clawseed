@@ -172,7 +172,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
                     val detail = client.persona(name).getOrThrow()
                     val saved = detail.toDraft(state.tools, state.availableProviders)
                     val next = change(saved)
-                    client.upsertPersona(name, detail.withChanges(saved, next)).getOrThrow()
+                    client.upsertPersona(name, detail.withChanges(saved, next, state.tools)).getOrThrow()
                     val current = _uiState.value.editing
                     if (current?.originalName == name) {
                         _uiState.value = _uiState.value.copy(editing = change(current), savedDraft = next)
@@ -246,11 +246,16 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             val localAvatar = PersonaAvatarStorage.ensureLocalAvatar(getApplication(), name, draft.avatar)
             val edited = draft.copy(avatar = localAvatar)
             val gateway = ClawSeedAndroid.gatewayClient()
+            val tools = _uiState.value.tools
             val result = runCatching {
                 val payload = draft.originalName?.let { original ->
                     val detail = gateway.persona(original).getOrThrow()
-                    detail.withChanges(detail.toDraft(_uiState.value.tools, _uiState.value.availableProviders), edited)
-                } ?: edited.toUpsert()
+                    detail.withChanges(
+                        detail.toDraft(tools, _uiState.value.availableProviders),
+                        edited,
+                        tools,
+                    )
+                } ?: edited.toUpsert(tools)
                 gateway.upsertPersona(name, payload).getOrThrow()
             }
             result
@@ -405,7 +410,26 @@ internal fun effectiveAllowedTools(
     else -> stored.filterNot { it == PERSONA_NO_TOOLS }.toSet()
 }
 
-internal fun PersonaDraft.toUpsert(): PersonaUpsert {
+internal const val ALL_TOOLS_PATTERN = "*"
+
+/**
+ * Persist "every currently live tool" as the wildcard so tools added in later
+ * releases remain enabled. A partial selection stays explicit.
+ */
+internal fun normalizeAllowedToolsForSave(
+    allowedTools: Set<String>,
+    tools: List<ToolInfo>,
+): List<String> {
+    if (ALL_TOOLS_PATTERN in allowedTools) return listOf(ALL_TOOLS_PATTERN)
+    val liveNames = tools.map { it.name }.distinct()
+    return if (liveNames.isNotEmpty() && liveNames.all { it in allowedTools }) {
+        listOf(ALL_TOOLS_PATTERN)
+    } else {
+        allowedTools.sorted()
+    }
+}
+
+internal fun PersonaDraft.toUpsert(tools: List<ToolInfo> = emptyList()): PersonaUpsert {
     return PersonaUpsert(
         provider = provider.trim(),
         identity = null,
@@ -415,7 +439,7 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
         } else {
             null
         },
-        allowedTools = allowedTools.sorted(),
+        allowedTools = normalizeAllowedToolsForSave(allowedTools, tools),
         deniedTools = emptyList(),
         deniedSkills = deniedSkills.sorted(),
         model = model.trim(),
@@ -432,8 +456,12 @@ internal fun PersonaDraft.toUpsert(): PersonaUpsert {
 // stored when the user changes a different setting. Tool access is always
 // written as the effective selection, so a legacy entry that inherits the
 // global list becomes explicit instead of being saved back as "no tools".
-internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft): PersonaUpsert {
-    val changed = after.toUpsert()
+internal fun PersonaDetail.withChanges(
+    before: PersonaDraft,
+    after: PersonaDraft,
+    tools: List<ToolInfo> = emptyList(),
+): PersonaUpsert {
+    val changed = after.toUpsert(tools)
     return PersonaUpsert(
         provider = if (before.provider != after.provider) changed.provider else provider,
         model = if (before.model != after.model || before.provider != after.provider) changed.model else model,
@@ -449,7 +477,7 @@ internal fun PersonaDetail.withChanges(before: PersonaDraft, after: PersonaDraft
         color = if (before.color != after.color) changed.color else color,
         memoryNamespace = if (before.memoryMode != after.memoryMode || (before.name != after.name && memoryNamespace == before.name)) changed.memoryNamespace else memoryNamespace,
         allowedTools = if (before.allowedTools == after.allowedTools && toolsConfigured) {
-            allowedTools
+            normalizeAllowedToolsForSave(allowedTools.toSet(), tools)
         } else {
             changed.allowedTools
         },

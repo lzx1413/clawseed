@@ -109,6 +109,7 @@ import dev.clawseed.demo.ui.chat.components.ChatErrorDialog
 import dev.clawseed.demo.ui.chat.components.AskUserPrompt
 import dev.clawseed.demo.ui.chat.components.EmptyChatState
 import dev.clawseed.demo.ui.chat.components.MessageBubble
+import dev.clawseed.demo.ui.chat.components.TodoBar
 import dev.clawseed.demo.ui.chat.components.appendQuote
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
@@ -589,6 +590,14 @@ fun ChatScreen(
                             enabled = uiState.connState == ConnectionState.CONNECTED,
                             onAnswer = viewModel::answerQuestion,
                             modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    uiState.todos?.takeIf { it.isNotEmpty() }?.let { todos ->
+                        TodoBar(
+                            todos = todos,
+                            running = uiState.isGenerating,
+                            sessionId = uiState.currentSessionId,
+                            modifier = Modifier.padding(horizontal = 12.dp),
                         )
                     }
                     ChatBottomBar(

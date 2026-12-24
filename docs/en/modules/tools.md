@@ -142,9 +142,12 @@ Both obtain the session-bound admitter through `ToolContext::media_admitter()`; 
 | `JavaScriptTool` | `eval_javascript` | Sandboxed QuickJS ES2020 evaluation with bounded execution and output |
 | `KnowledgeTool` | `knowledge` | Manually capture entities and evidence, search entities or one-hop relations, relate entities, and count the visible graph |
 | `AskUserTool` | `ask_user` | Request confirmation, a selection, or short text from the current user |
+| `TodoWriteTool` | `todo_write` | Maintain the conversation's user-visible task list via complete replacement |
 | `BackupTool` | `backup` | Backup management |
 
 `ask_user` supports `confirm`, `single_select`, `multi_select`, and `text` questions. Gateway requests are bound to the session, turn, and tool-call IDs; only the first valid response is accepted. Pending questions expire after five minutes and are cancelled with their agent turn. The tool rejects prompts for passwords, API keys, access tokens, and payment information. Interactive CLI chat uses terminal input, while non-interactive callers receive `interaction_unavailable`.
+
+`todo_write` accepts a complete `todos` array: at most 30 items, each with non-empty `content` up to 200 Unicode scalar values and `status` `pending`, `in_progress`, or `completed`. An empty array clears the list. The tool is stateless and returns only a short count summary; it never echoes the list. Clients fold successful calls from the existing tool-call timeline into the task bar above the composer, keeping the list after a turn ends and clearing it when the next user turn starts. No system-prompt or per-turn context injection is used.
 
 > `LlmTaskTool` (`llm_task`) and `ModelRoutingConfigTool` (`model_routing_config`) are placeholder stubs whose `execute()` paths always fail, so the registry intentionally does not register them ([registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs) comment: "intentionally NOT registered… so the model never sees capabilities it cannot use"). They will be registered once real implementations land.
 

@@ -31,6 +31,10 @@ and their release notes remain available in
   MiMo cloud voice. Automatic playback starts while the reply is still streaming,
   sentence by sentence, and hands over to the finalized message; users can also play
   or stop individual replies from the chat screen.
+- **Todo progress** shows the assistant's task list for multi-step work above the
+  composer. The model updates it with the built-in `todo_write` tool; the app folds
+  successful calls from the conversation timeline, keeps the list after a turn ends,
+  and clears it when the next user turn starts.
 - **Scheduled tasks** run prompts in the background and retain their own session so
   device and CETP tools remain available during execution.
 - **Cross-app tools** are discovered through CETP and bridged into every active tool

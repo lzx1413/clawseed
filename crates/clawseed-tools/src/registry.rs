@@ -141,6 +141,7 @@ use crate::read_image::ReadImageTool;
 use crate::shell::ShellTool;
 use crate::skill_create::SkillCreateTool;
 use crate::skill_tool::SkillTool;
+use crate::todo_write::TodoWriteTool;
 use crate::web_fetch::WebFetchTool;
 use crate::web_search_tool::WebSearchTool;
 
@@ -215,6 +216,7 @@ pub fn all_tools_with_runtime(
         Box::new(FileWriteTool::new()),
         Box::new(GlobSearchTool::new()),
         Box::new(JavaScriptTool::new()),
+        Box::new(TodoWriteTool::new()),
     ];
     if command_runtime.has_backend("host") {
         tools.push(Box::new(BackgroundRunTool::new(background_manager.clone())));

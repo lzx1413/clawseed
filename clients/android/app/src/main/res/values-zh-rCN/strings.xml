@@ -148,6 +148,16 @@
     <string name="chat_usage_turns">%1$d 轮</string>
     <string name="chat_usage_input_includes_cache">输入含缓存 token</string>
     <string name="chat_usage_unavailable">—</string>
+    <string name="chat_todo_all_done">全部完成</string>
+    <string name="chat_todo_current">正在：%1$s</string>
+    <string name="chat_todo_next">下一步：%1$s</string>
+    <string name="chat_todo_expand">展开待办清单</string>
+    <string name="chat_todo_collapse">收起待办清单</string>
+    <string name="chat_todo_summary">%1$s · %2$s</string>
+    <string name="chat_todo_item">%1$s：%2$s</string>
+    <string name="chat_todo_completed">已完成</string>
+    <string name="chat_todo_in_progress">进行中</string>
+    <string name="chat_todo_pending">未开始</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">复制</string>

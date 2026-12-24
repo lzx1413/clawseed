@@ -148,6 +148,16 @@
     <string name="chat_usage_turns">%1$d turns</string>
     <string name="chat_usage_input_includes_cache">Input includes cached tokens</string>
     <string name="chat_usage_unavailable">—</string>
+    <string name="chat_todo_all_done">All done</string>
+    <string name="chat_todo_current">Now: %1$s</string>
+    <string name="chat_todo_next">Next: %1$s</string>
+    <string name="chat_todo_expand">Show task list</string>
+    <string name="chat_todo_collapse">Hide task list</string>
+    <string name="chat_todo_summary">%1$s · %2$s</string>
+    <string name="chat_todo_item">%1$s: %2$s</string>
+    <string name="chat_todo_completed">Completed</string>
+    <string name="chat_todo_in_progress">In progress</string>
+    <string name="chat_todo_pending">Not started</string>
 
     <!-- ========== Message / Bubbles ========== -->
     <string name="msg_copy">Copy</string>

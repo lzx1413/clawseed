@@ -126,6 +126,8 @@ data class ChatUiState(
     val currentProvider: String? = null,
     val currentModel: String? = null,
     val messages: List<ChatEntry> = emptyList(),
+    /** Current todo list folded from the conversation timeline. */
+    val todos: List<TodoItem>? = null,
     val streamingContent: String = "",
     val thinkingContent: String = "",
     val turnState: TurnState = TurnState.IDLE,
@@ -153,6 +155,9 @@ data class ChatUiState(
     val currentWorkspaceTitle: String? = null,
     val currentWorkspaceCwd: String? = null,
 )
+
+private fun ChatUiState.withMessages(messages: List<ChatEntry>): ChatUiState =
+    copy(messages = messages, todos = foldTodos(messages))
 
 /**
  * Per-session state kept alive in the background pool.
@@ -1348,6 +1353,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         // ── Reset UI state for the new session ──
         _uiState.value = _uiState.value.copy(
             messages = emptyList(),
+            todos = null,
             streamingContent = "",
             thinkingContent = "",
             turnState = TurnState.IDLE,
@@ -1403,7 +1409,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 }
                 slot.history = entries
                 if (currentSlot === slot) {
-                    _uiState.value = _uiState.value.copy(messages = slot.messages())
+                    _uiState.value = _uiState.value.withMessages(slot.messages())
                 }
             }
         }
@@ -1414,6 +1420,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         val isStreaming = slot.accumulator.streamingContent.value.isNotEmpty()
         _uiState.value = _uiState.value.copy(
             messages = existingMessages,
+            todos = foldTodos(existingMessages),
             streamingContent = slot.accumulator.streamingContent.value,
             thinkingContent = slot.accumulator.thinkingContent.value,
             turnState = if (isStreaming) TurnState.STREAMING_TEXT else TurnState.IDLE,
@@ -1710,7 +1717,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     }
                     slot.history = entries
                     if (currentSlot === slot) {
-                        _uiState.value = _uiState.value.copy(messages = slot.messages())
+                        _uiState.value = _uiState.value.withMessages(slot.messages())
                     }
                 }
             }
@@ -1770,7 +1777,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                         finishStreamingSpeech(null)
                     }
                     wasGenerating = generating
-                    _uiState.value = _uiState.value.copy(isGenerating = generating, messages = slot.messages())
+                    _uiState.value = _uiState.value
+                        .withMessages(slot.messages())
+                        .copy(isGenerating = generating)
                 }
             }
             launch {
@@ -1799,9 +1808,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             launch {
                 acc.messages.collect { accumulated ->
                     if (currentSlot !== slot) return@collect
-                    _uiState.value = _uiState.value.copy(
-                        messages = slot.messages(),
-                    )
+                    _uiState.value = _uiState.value.withMessages(slot.messages())
                     // Speak the authoritative finalized assistant message once it lands.
                     val lastAcc = accumulated.lastOrNull()
                     if (lastAcc is dev.clawseed.sdk.android.AccumulatedMessage.Assistant &&
@@ -2032,7 +2039,9 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         resetStreamingSpeech()
         tts.stop()
         currentSlot?.regenerate(debugEnabled)
-        _uiState.value = _uiState.value.copy(messages = currentSlot?.messages().orEmpty(), error = null)
+        _uiState.value = _uiState.value
+            .withMessages(currentSlot?.messages().orEmpty())
+            .copy(error = null)
     }
 
     fun retryLastRequest() {

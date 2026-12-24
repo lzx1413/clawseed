@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -291,6 +292,39 @@ class SessionSlotTest {
         assertEquals(listOf(true, false), registered)
         assertEquals("socket closed", acc.error.value)
         assertFalse(acc.isGenerating.value)
+    }
+
+    @Test fun liveTodoWriteUpdatesAndNextUserClears() = runTest {
+        val session = FakeSession()
+        val acc = ChatAccumulator(session).also { it.startIn(backgroundScope) }
+        runCurrent()
+        val slot = SessionSlot(session, acc)
+
+        slot.sendMessage("question")
+        val args = Json.parseToJsonElement(
+            """{"todos":[
+                {"content":"read code","status":"completed"},
+                {"content":"write implementation","status":"in_progress"}
+            ]}""",
+        ).jsonObject
+        session.events.emit(ChatEvent.ToolCallStarted("c1", "todo_write", args))
+        session.events.emit(
+            ChatEvent.ToolCallCompleted("c1", "todo_write", "Todo list updated (1/2).", success = true),
+        )
+        session.events.emit(ChatEvent.Done("answer"))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                TodoItem("read code", TodoStatus.COMPLETED),
+                TodoItem("write implementation", TodoStatus.IN_PROGRESS),
+            ),
+            foldTodos(slot.messages()),
+        )
+
+        slot.sendMessage("next")
+        runCurrent()
+        assertNull(foldTodos(slot.messages()))
     }
 
     private class FakeSession : ClawSeedSession {

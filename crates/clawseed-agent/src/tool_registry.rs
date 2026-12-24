@@ -680,4 +680,21 @@ mod tests {
         );
         assert_eq!(registry.tool_names(), vec!["file_read"]);
     }
+
+    #[test]
+    fn wildcard_allowed_tool_filter_includes_existing_and_future_tools() {
+        let registry = DefaultToolRegistry::with_filters(
+            vec!["*".to_string()],
+            vec![],
+            std::collections::HashMap::new(),
+        );
+        registry.register(Box::new(MockTool::new("todo_write")), ToolSource::BuiltIn);
+        registry.register(Box::new(MockTool::new("shell")), ToolSource::BuiltIn);
+        for name in registry.tool_names() {
+            assert!(registry.is_tool_enabled(&name));
+        }
+        registry.register(Box::new(MockTool::new("future_tool")), ToolSource::BuiltIn);
+        assert!(registry.get_tool("future_tool").is_some());
+        assert!(registry.is_tool_enabled("future_tool"));
+    }
 }

@@ -2383,6 +2383,72 @@ fn mcp_tools_keep_system_prompt_and_history_prefix_stable() {
 }
 
 #[test]
+fn todo_tool_keeps_system_prompt_and_tool_catalog_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = |with_todo: bool| {
+        let tools: Vec<Box<dyn Tool>> = if with_todo {
+            vec![Box::new(clawseed_tools::todo_write::TodoWriteTool::new())]
+        } else {
+            Vec::new()
+        };
+        Agent::builder()
+            .provider(Box::new(MockProvider {
+                responses: Mutex::new(vec![]),
+            }))
+            .tools(tools)
+            .memory(make_memory())
+            .observer(Arc::new(crate::observer::NoopObserver))
+            .tool_dispatcher(Box::new(NativeToolDispatcher))
+            .workspace_dir(dir.path().to_path_buf())
+            .build()
+            .unwrap()
+    };
+
+    let plain = build(false);
+    let mut with_todo = build(true);
+    assert_eq!(
+        with_todo.build_system_prompt().unwrap(),
+        plain.build_system_prompt().unwrap()
+    );
+
+    let catalog = |agent: &Agent| {
+        agent
+            .tool_registry
+            .tool_specs()
+            .into_iter()
+            .map(|spec| (spec.name, spec.description, spec.parameters))
+            .collect::<Vec<_>>()
+    };
+    let initial = catalog(&with_todo);
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].0, "todo_write");
+
+    with_todo.prepare_turn("first").unwrap();
+    with_todo.inject_turn_context().unwrap();
+    let snapshot = with_todo.history().to_vec();
+    assert!(
+        !with_todo
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+
+    with_todo.prepare_turn("second").unwrap();
+    with_todo.inject_turn_context().unwrap();
+    assert_eq!(
+        serde_json::to_value(&with_todo.history()[..snapshot.len()]).unwrap(),
+        serde_json::to_value(&snapshot[..]).unwrap()
+    );
+    assert_eq!(catalog(&with_todo), initial);
+    assert!(
+        !with_todo
+            .last_user_message_content()
+            .unwrap()
+            .contains("[Context]")
+    );
+}
+
+#[test]
 fn system_prompt_is_independent_of_dynamic_profile_and_memory_context() {
     use clawseed_api::memory_traits::{MemoryCategory, MemoryEntry};
     use clawseed_api::user_profile::{ProfileCategory, ProfileItem, ProfileSource, ProfileStatus};

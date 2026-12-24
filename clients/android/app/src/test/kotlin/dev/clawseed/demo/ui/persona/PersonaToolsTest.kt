@@ -47,6 +47,38 @@ class PersonaToolsTest {
         assertEquals(listOf("file_read", "media_present"), upsert.allowedTools)
     }
 
+    @Test fun selectingEveryLiveToolSavesWildcardForFutureTools() {
+        val detail = PersonaDetail(name = "default", allowedTools = emptyList(), toolsConfigured = false)
+        val all = tools.map { it.name }.toSet()
+        val before = PersonaDraft(name = "default", allowedTools = all)
+        val after = before.copy(avatar = "avatar.png")
+
+        val upsert = detail.withChanges(before, after, tools)
+
+        assertEquals(listOf(ALL_TOOLS_PATTERN), upsert.allowedTools)
+    }
+
+    @Test fun partialSelectionStaysExplicitWhenSaving() {
+        val detail = PersonaDetail(name = "worker", allowedTools = emptyList(), toolsConfigured = false)
+        val before = PersonaDraft(name = "worker", allowedTools = setOf("file_read"))
+        val after = before.copy(avatar = "avatar.png")
+
+        val upsert = detail.withChanges(before, after, tools)
+
+        assertEquals(listOf("file_read"), upsert.allowedTools)
+    }
+
+    @Test fun wildcardSurvivesUnrelatedEditsAndExpandsToAllTools() {
+        val detail = PersonaDetail(name = "all", allowedTools = listOf(ALL_TOOLS_PATTERN), toolsConfigured = true)
+        val expanded = effectiveAllowedTools(detail.allowedTools, detail.toolsConfigured, tools)
+        assertEquals(tools.map { it.name }.toSet(), expanded)
+
+        val before = PersonaDraft(name = "all", allowedTools = expanded)
+        val after = before.copy(avatar = "avatar.png")
+
+        assertEquals(listOf(ALL_TOOLS_PATTERN), detail.withChanges(before, after, tools).allowedTools)
+    }
+
     @Test fun iterationPresetsIncludeCustomCurrentAndInheritedValues() {
         assertEquals(listOf(25, 50, 75, 100), iterationPresets(current = 25, inherited = 25))
         assertEquals(listOf(25, 40, 50, 75, 100), iterationPresets(current = 40, inherited = 25))

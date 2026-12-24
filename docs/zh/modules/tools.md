@@ -134,9 +134,12 @@ Gateway 重启后恢复历史结果，旧作业不会自动继续执行。所有
 | `JavaScriptTool` | `eval_javascript` | 沙箱化 QuickJS ES2020 执行，限制运行时间和输出大小 |
 | `KnowledgeTool` | `knowledge` | 手动捕获实体和证据、检索实体或一跳关系、关联实体、统计可见图谱 |
 | `AskUserTool` | `ask_user` | 请求当前用户确认、选择或输入短文本 |
+| `TodoWriteTool` | `todo_write` | 通过整表替换维护对话中的用户可见任务列表 |
 | `BackupTool` | `backup` | 备份管理 |
 
 `ask_user` 支持 `confirm`、`single_select`、`multi_select` 和 `text` 四类问题。Gateway 请求绑定会话、回合和工具调用 ID，只接受第一次有效回答。待回答问题五分钟后过期，并随 Agent 回合取消。工具拒绝索取密码、API Key、访问令牌和支付信息。交互式 CLI 使用终端输入，非交互入口返回 `interaction_unavailable`。
+
+`todo_write` 接受完整的 `todos` 数组：最多 30 项，每项的 `content` 去掉首尾空白后非空且不超过 200 个 Unicode 标量，`status` 为 `pending`、`in_progress` 或 `completed`；空数组表示清空。工具无状态，只返回简短的完成数量确认，不回显列表内容。客户端从现有工具调用时间线折叠成功调用，在输入框上方显示任务条；回合结束后保留，下一次用户消息开始时清空。该机制不使用 system prompt 或每轮动态上下文注入。
 
 > `LlmTaskTool`（`llm_task`）与 `ModelRoutingConfigTool`（`model_routing_config`）目前是占位 stub，`execute()` 恒失败，因此注册表故意不注册它们（[registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs) 注释："intentionally NOT registered… so the model never sees capabilities it cannot use"），待真实实现落地后再注册。
 
