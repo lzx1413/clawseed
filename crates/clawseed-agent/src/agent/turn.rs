@@ -1,6 +1,6 @@
 //! Standard and streaming agent turn orchestration.
 
-use super::{Agent, AgentStopReason, TurnEvent, TurnLimitError, TurnOutcome};
+use super::{Agent, AgentStopReason, SteerInbox, TurnEvent, TurnLimitError, TurnOutcome};
 use crate::dispatcher::{ParsedToolCall, ToolExecutionResult};
 use anyhow::Result;
 use clawseed_api::memory_traits::{MemoryCategory, MemoryQuery, MemoryScope};
@@ -239,6 +239,51 @@ impl Agent {
             .push(ConversationMessage::Chat(ChatMessage::user(enriched)));
         self.current_turn_user_index = Some(self.history.len() - 1);
 
+        Ok(())
+    }
+
+    /// Append an already-running turn's steering prompt as a normal user
+    /// message at the tail of history. The system prompt is never rebuilt and
+    /// earlier messages are never rewritten, preserving the cached prefix.
+    pub(super) fn prepare_steer_turn(&mut self, user_message: &str) {
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %Z");
+        let enriched = format!("[{now}] {user_message}");
+        self.history
+            .push(ConversationMessage::Chat(ChatMessage::user(enriched)));
+        self.current_turn_user_index = Some(self.history.len() - 1);
+    }
+
+    /// Drain steering prompts shared with the gateway at a safe step boundary
+    /// and append each one as an enriched user message.
+    async fn inject_steer_messages(
+        &mut self,
+        inbox: &SteerInbox,
+        sink: &TurnEventSink,
+    ) -> Result<()> {
+        loop {
+            let message = {
+                let mut queue = inbox.lock().unwrap_or_else(|error| error.into_inner());
+                queue.pop_front()
+            };
+            let Some(message) = message else {
+                break;
+            };
+            self.prepare_steer_turn(&message.content);
+            if let Some(ConversationMessage::Chat(entry)) = self.history.last_mut() {
+                entry.attachments = message.attachments.clone();
+                entry.media = message.media.clone();
+            }
+            self.inject_turn_context()?;
+            self.inject_recalled_memory(&message.content).await;
+            let Some(ConversationMessage::Chat(entry)) = self.history.last() else {
+                continue;
+            };
+            sink.send(TurnEvent::SteerInjected {
+                id: message.id,
+                message: entry.clone(),
+            })
+            .await;
+        }
         Ok(())
     }
 
@@ -506,6 +551,7 @@ impl Agent {
             None,
             false,
             false,
+            None,
         )
         .await
         .map(|outcome| outcome.text)
@@ -584,6 +630,34 @@ impl Agent {
             cancel_token,
             debug,
             true,
+            None,
+        )
+        .await
+    }
+
+    /// Streaming turn with a shared steering inbox. Prompts pushed into
+    /// `steer_inbox` are appended at safe step boundaries inside this turn.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn turn_streamed_with_media_and_steer_outcome(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<clawseed_api::provider::ImageAttachment>,
+        media: Vec<clawseed_api::media::MediaRef>,
+        event_tx: tokio::sync::mpsc::Sender<TurnEvent>,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
+        debug: bool,
+        steer_inbox: SteerInbox,
+    ) -> Result<TurnOutcome> {
+        let sink = TurnEventSink::channel(event_tx);
+        self.run_turn(
+            user_message,
+            attachments,
+            media,
+            &sink,
+            cancel_token,
+            debug,
+            true,
+            Some(&steer_inbox),
         )
         .await
     }
@@ -599,6 +673,7 @@ impl Agent {
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         debug: bool,
         streaming: bool,
+        steer_inbox: Option<&SteerInbox>,
     ) -> Result<TurnOutcome> {
         let generation = self.begin_learning_turn().await;
         self.current_turn_user_index = None;
@@ -625,6 +700,12 @@ impl Agent {
         // When stable memory injection is enabled, entries already in the system
         // prompt (tracked by injected_core_state) are deduplicated.
         self.inject_recalled_memory(user_message).await;
+        if let Some(ConversationMessage::Chat(message)) = self.history.last() {
+            sink.send(TurnEvent::UserMessagePrepared {
+                content: message.content.clone(),
+            })
+            .await;
+        }
 
         let effective_model = self.model_name.clone();
         let max_iterations = self.config.max_tool_iterations;
@@ -634,6 +715,13 @@ impl Agent {
         use futures_util::StreamExt;
 
         for iteration in 0..max_iterations {
+            if cancellation_requested(&cancel_token) {
+                self.discard_turn_artifacts();
+                return Err(cancelled_error());
+            }
+            if let Some(inbox) = steer_inbox {
+                self.inject_steer_messages(inbox, sink).await?;
+            }
             if cancellation_requested(&cancel_token) {
                 self.discard_turn_artifacts();
                 return Err(cancelled_error());

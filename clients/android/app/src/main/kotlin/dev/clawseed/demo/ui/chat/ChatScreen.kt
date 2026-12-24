@@ -50,7 +50,9 @@ import dev.clawseed.demo.ui.components.GlassBackdropHost
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -103,6 +105,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.clawseed.sdk.core.model.ConnectionState
+import dev.clawseed.sdk.core.model.PendingPrompt
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.demo.data.ChatEntry
 import dev.clawseed.demo.ui.chat.components.ChatBottomBar
 import dev.clawseed.demo.ui.chat.components.ChatErrorDialog
@@ -111,6 +115,7 @@ import dev.clawseed.demo.ui.chat.components.ApprovalPrompt
 import dev.clawseed.demo.ui.chat.components.AskUserPrompt
 import dev.clawseed.demo.ui.chat.components.EmptyChatState
 import dev.clawseed.demo.ui.chat.components.MessageBubble
+import dev.clawseed.demo.ui.chat.components.PendingPromptBubble
 import dev.clawseed.demo.ui.chat.components.TodoBar
 import dev.clawseed.demo.ui.chat.components.appendQuote
 import dev.clawseed.demo.ui.components.ClawSeedButton
@@ -248,6 +253,7 @@ fun ChatScreen(
     var showAttachmentPanel by remember { mutableStateOf(false) }
     var showAlbumSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
+    var showSendModeDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
     // Context pressure and token totals come from metrics already attached to
@@ -314,6 +320,21 @@ fun ChatScreen(
     fun dismissInput() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+    }
+
+    fun sendDraft(mode: SendMode = SendMode.NOW) {
+        val text = input
+        dismissInput()
+        if ((selectedImages.isNotEmpty() || selectedFiles.isNotEmpty()) && imageTarget != null) {
+            if (viewModel.sendImageDraft(text, imageTarget)) {
+                showAttachmentPanel = false
+                feel.play(Haptic.Send)
+            }
+        } else if (viewModel.sendMessage(text, uiState.currentSessionId, mode = mode)) {
+            showAttachmentPanel = false
+            feel.play(Haptic.Send)
+            viewModel.updateDraft(draftKey, "")
+        }
     }
 
     val providerActionLauncher = rememberLauncherForActivityResult(
@@ -622,24 +643,28 @@ fun ChatScreen(
                             modifier = Modifier.padding(horizontal = 12.dp),
                         )
                     }
+                    // Waiting prompts live in the fixed bottom dock rather than
+                    // the scrolling list, so streaming text growth above cannot
+                    // push or bounce the steer/queue bubbles.
+                    for (prompt in uiState.pendingPrompts) {
+                        PendingPromptBubble(
+                            prompt = prompt,
+                            isGenerating = isLoading,
+                            onSendNow = { viewModel.sendQueuedPromptNow(prompt) },
+                            onSteer = { viewModel.updateQueuedPrompt(prompt, "steer") },
+                            onWithdraw = {
+                                if (viewModel.updateQueuedPrompt(prompt, "remove")) {
+                                    if (input.isEmpty()) viewModel.updateDraft(draftKey, prompt.content)
+                                }
+                            },
+                        )
+                    }
                     ChatBottomBar(
                         input = input,
                         onInputChange = { viewModel.updateDraft(draftKey, it) },
-                        onSend = {
-                            val text = input
-                            dismissInput()
-                            if ((selectedImages.isNotEmpty() || selectedFiles.isNotEmpty()) && imageTarget != null) {
-                                if (viewModel.sendImageDraft(text, imageTarget)) {
-                                    showAttachmentPanel = false
-                                    feel.play(Haptic.Send)
-                                }
-                            } else if (viewModel.sendMessage(text, uiState.currentSessionId)) {
-                                showAttachmentPanel = false
-                                feel.play(Haptic.Send)
-                                viewModel.updateDraft(draftKey, "")
-                            }
-                        },
+                        onSend = { sendDraft() },
                         onStop = { viewModel.abortGeneration() },
+                        onLongPressSend = { showSendModeDialog = true },
                         isLoading = isLoading,
                         canSend = sessionSwitchReady && imageDraftsReady && fileDraftsReady,
                         hasImages = selectedImages.isNotEmpty() || selectedFiles.isNotEmpty(),
@@ -887,6 +912,45 @@ fun ChatScreen(
             },
             dismissButton = {
                 ClawSeedTextButton(onClick = viewModel::dismissAuthPrompt) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
+    if (showSendModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showSendModeDialog = false },
+            title = { Text(stringResource(R.string.chat_send_mode)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((mode, label, hint) in listOf(
+                        Triple(SendMode.STEER, R.string.chat_mode_steer, R.string.chat_mode_steer_hint),
+                        Triple(SendMode.QUEUE, R.string.chat_mode_queue, R.string.chat_mode_queue_hint),
+                        Triple(SendMode.INTERRUPT, R.string.chat_mode_interrupt, R.string.chat_mode_interrupt_hint),
+                    )) {
+                        TextButton(
+                            onClick = {
+                                showSendModeDialog = false
+                                sendDraft(mode)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(stringResource(label))
+                                Text(
+                                    stringResource(hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSendModeDialog = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             },

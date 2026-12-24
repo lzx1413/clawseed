@@ -5,6 +5,8 @@ import dev.clawseed.sdk.core.ClawSeedSession
 import dev.clawseed.sdk.core.model.ChatEvent
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.MediaRef
+import dev.clawseed.sdk.core.model.PendingPrompt
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.sdk.core.model.SessionHistory
 import dev.clawseed.sdk.core.model.SessionMessage
 import dev.clawseed.sdk.core.model.seq
@@ -24,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
+import java.util.UUID
 
 /** App-layer hooks invoked by [ChatSessionStore]; notifications/leases are injected here. */
 interface ChatSessionListener {
@@ -70,6 +73,7 @@ class ChatSessionStore(
         val thinkingContent: StateFlow<String> get() = entry.accumulator.thinkingContent
         val messages: StateFlow<List<AccumulatedMessage>> get() = entry.accumulator.messages
         val error: StateFlow<String?> get() = entry.accumulator.error
+        val pendingPrompts: StateFlow<List<PendingPrompt>> get() = entry.pendingPrompts
 
         fun sendMessage(
             session: ClawSeedSession,
@@ -78,9 +82,13 @@ class ChatSessionStore(
             media: List<MediaRef> = emptyList(),
             runId: String? = null,
             expectedSessionId: String? = null,
+            mode: SendMode = SendMode.NOW,
         ): Boolean = entry.store.sendMessage(
-            sessionId, session, content, debug, media, runId, expectedSessionId,
+            sessionId, session, content, debug, media, runId, expectedSessionId, mode,
         )
+
+        fun updateQueue(itemId: String, action: String, session: ClawSeedSession? = null): Boolean =
+            entry.store.updateQueue(sessionId, itemId, action, session)
 
         fun regenerate(session: ClawSeedSession, debug: Boolean = false): Boolean =
             entry.store.regenerate(sessionId, session, debug)
@@ -126,6 +134,8 @@ class ChatSessionStore(
         val pendingApproval: StateFlow<ChatEvent.ApprovalRequested?> = _pendingApproval.asStateFlow()
         val _approvalAutoApprove = MutableStateFlow(false)
         val approvalAutoApprove: StateFlow<Boolean> = _approvalAutoApprove.asStateFlow()
+        val _pendingPrompts = MutableStateFlow<List<PendingPrompt>>(emptyList())
+        val pendingPrompts: StateFlow<List<PendingPrompt>> = _pendingPrompts.asStateFlow()
         val _sync = MutableStateFlow(ChatSyncState())
         val sync: StateFlow<ChatSyncState> = _sync.asStateFlow()
         val mutex = Mutex()
@@ -230,25 +240,125 @@ class ChatSessionStore(
         media: List<MediaRef> = emptyList(),
         runId: String? = null,
         expectedSessionId: String? = null,
+        mode: SendMode = SendMode.NOW,
     ): Boolean {
         val entry = entryOrNull(sessionId) ?: return false
         if ((content.isBlank() && media.isEmpty()) ||
-            entry.accumulator.isGenerating.value ||
             session.connectionState.value != ConnectionState.CONNECTED
         ) return false
         if (expectedSessionId != null && session.sessionInfo.value?.sessionId != expectedSessionId) return false
-        entry.accumulator.addUserMessage(content, media)
+        val generating = entry.accumulator.isGenerating.value
+        val effective = if (generating) {
+            if (mode == SendMode.NOW) SendMode.STEER else mode
+        } else {
+            SendMode.NOW
+        }
+        val requestId = UUID.randomUUID().toString()
+        if (generating) {
+            val status = when (effective) {
+                SendMode.INTERRUPT -> "stopping"
+                SendMode.QUEUE -> "sending"
+                else -> "sending"
+            }
+            val pending = PendingPrompt(
+                requestId = requestId,
+                content = content.ifBlank { "[media]" },
+                mode = effective.wire,
+                status = status,
+            )
+            entry._pendingPrompts.value = entry._pendingPrompts.value + pending
+        } else {
+            entry.accumulator.addUserMessage(content, media)
+        }
         refreshGenerating()
         return runCatching {
             if (runId != null) {
-                session.sendMessageWithRunId(content, runId, debug)
+                session.sendMessage(content, debug, media.map { it.mediaId }, effective, requestId, runId)
             } else {
-                session.sendMessage(content, debug, mediaIds = media.map { it.mediaId })
+                session.sendMessage(content, debug, media.map { it.mediaId }, effective, requestId)
             }
-        }.onFailure {
-            entry.accumulator.failTurn(it.message ?: "Failed to send message")
+        }.onFailure { error ->
+            if (generating) {
+                markPendingFailed(entry, requestId, error.message ?: "Failed to send message")
+            } else {
+                entry.accumulator.failTurn(error.message ?: "Failed to send message")
+            }
             refreshGenerating()
         }.isSuccess
+    }
+
+    fun updateQueue(
+        sessionId: String,
+        itemId: String,
+        action: String,
+        session: ClawSeedSession? = null,
+    ): Boolean {
+        val entry = entryOrNull(sessionId) ?: return false
+        val target = session ?: activeSession(entry) ?: return false
+        return runCatching { target.updateQueue(itemId, action) }.isSuccess
+    }
+
+    private fun markPendingFailed(entry: SessionEntry, requestId: String, message: String?) {
+        entry._pendingPrompts.value = entry._pendingPrompts.value.map { item ->
+            if (item.requestId == requestId) item.copy(status = "failed", error = message) else item
+        }
+    }
+
+    private fun reconcilePending(entry: SessionEntry, inbox: List<PendingPrompt>) {
+        val local = entry._pendingPrompts.value
+        val merged = ArrayList<PendingPrompt>(inbox.size + local.size)
+        val matchedLocal = HashSet<String>()
+        for (item in inbox) {
+            val existing = local.firstOrNull {
+                (it.itemId != null && it.itemId == item.itemId) || it.requestId == item.requestId
+            }
+            if (existing != null) matchedLocal.add(existing.requestId)
+            merged.add(
+                (existing ?: item).copy(
+                    requestId = existing?.requestId ?: item.requestId,
+                    itemId = item.itemId,
+                    content = item.content.ifBlank { existing?.content.orEmpty() },
+                    mode = item.mode,
+                    slot = item.slot,
+                    status = if (item.mode == "interrupt") "stopping" else if (item.slot == "next-step") "steered" else "queued",
+                    error = null,
+                )
+            )
+        }
+        for (item in local) {
+            if (item.requestId in matchedLocal) continue
+            if (item.status == "failed" || item.status == "sending" || item.status == "stopping") {
+                // Keep local prompts that have not been reconciled yet (or failed ones).
+                if (item.status == "failed" || item.status == "sending") merged.add(item)
+            }
+        }
+        entry._pendingPrompts.value = merged
+    }
+
+    private fun handleMessageAck(entry: SessionEntry, event: ChatEvent.MessageAck) {
+        if (event.status == "started") {
+            entry._pendingPrompts.value = entry._pendingPrompts.value.filterNot { it.requestId == event.requestId }
+            return
+        }
+        val pending = entry._pendingPrompts.value
+        if (event.status == "failed" && pending.none { it.requestId == event.requestId }) {
+            // Idle sends do not create a pending bubble; surface the rejection
+            // the same way the old error frame did.
+            entry.accumulator.failTurn(event.error ?: event.code ?: "Failed to send message")
+            return
+        }
+        entry._pendingPrompts.value = pending.map { item ->
+            if (item.requestId != event.requestId) return@map item
+            if (event.status == "failed") {
+                item.copy(status = "failed", error = event.error ?: event.code ?: "send failed")
+            } else {
+                item.copy(
+                    itemId = event.itemId ?: item.itemId,
+                    status = event.status,
+                    error = null,
+                )
+            }
+        }
     }
 
     fun regenerate(sessionId: String, session: ClawSeedSession, debug: Boolean = false): Boolean {
@@ -274,9 +384,10 @@ class ChatSessionStore(
         val entry = entryOrNull(sessionId) ?: return null
         val generationId = entry.accumulator.generationId
         val target = session ?: synchronized(entry.attachmentLock) { entry.jobs.keys.firstOrNull() } ?: return null
+        val turnId = entry.knownRunningTurnId ?: entry.turnId
         return scope.launch {
             try {
-                withTimeoutOrNull(5_000) { target.abort() }
+                withTimeoutOrNull(5_000) { target.abortTurn(turnId) }
             } finally {
                 entry.accumulator.finishTurnIfCurrent(generationId)
                 refreshGenerating()
@@ -399,6 +510,32 @@ class ChatSessionStore(
             }
             is ChatEvent.BackgroundJobCompleted -> {
                 listener?.onBackgroundJobCompleted(entry.sessionId, event)
+            }
+            is ChatEvent.MessageAck -> {
+                handleMessageAck(entry, event)
+            }
+            is ChatEvent.QueueUpdated -> {
+                reconcilePending(entry, event.inbox)
+            }
+            is ChatEvent.UserMessageInjected -> {
+                entry._pendingPrompts.value = entry._pendingPrompts.value.filterNot {
+                    (event.itemId != null && it.itemId == event.itemId) || it.requestId == event.requestId
+                }
+                // A history refresh may already include this persisted user
+                // message (for example after abort settled the previous turn);
+                // avoid rendering it twice.
+                val persisted = entry._history.value
+                    .lastOrNull { it.role == "user" }
+                    ?.content
+                    ?.contains(event.content) == true
+                if (!persisted) {
+                    entry.accumulator.appendInjectedUserMessage(event.content)
+                }
+            }
+            is ChatEvent.QueueUpdateAck -> {
+                if (event.status == "failed") {
+                    event.error?.takeIf { it.isNotBlank() }?.let { entry.accumulator.setError(it) }
+                }
             }
             is ChatEvent.Connected, is ChatEvent.ToolsRegistered, is ChatEvent.ResultAcknowledged,
             is ChatEvent.ToolCallRequested -> {
@@ -553,6 +690,7 @@ class ChatSessionStore(
         }
         entry._pendingApproval.value = snapshot.activeTurn?.pendingApproval
         entry._approvalAutoApprove.value = snapshot.approvalAutoApprove
+        reconcilePending(entry, snapshot.inbox)
         entry.knownRunningTurnId = if (snapshot.state == "running") snapshot.turnId else null
         entry.accumulator.applySnapshot(
             snapshot.activeTurn,

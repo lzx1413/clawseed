@@ -482,7 +482,7 @@ pub async fn handle_api_session_abort(
 
     let session_key = format!("gw_{id}");
     let outcome = match state.session_runtimes.get(&session_key) {
-        Some(runtime) => runtime.abort().await,
+        Some(runtime) => runtime.abort(None).await,
         None => crate::session_runtime::AbortOutcome::NoActiveResponse,
     };
     match outcome {

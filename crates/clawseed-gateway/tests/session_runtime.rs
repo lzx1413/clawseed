@@ -1473,3 +1473,365 @@ async fn failed_reasoning_turn_persists_thinking_and_regenerate_recovers_raw_use
     );
     assert_eq!(last_user.content.matches("explain 这个").count(), 1);
 }
+
+struct PingTool;
+
+#[async_trait::async_trait]
+impl clawseed_api::tool::Tool for PingTool {
+    fn name(&self) -> &str {
+        "ping"
+    }
+    fn description(&self) -> &str {
+        "Sleep briefly and return pong"
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> anyhow::Result<clawseed_api::tool::ToolResult> {
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        Ok(clawseed_api::tool::ToolResult {
+            media: Vec::new(),
+            success: true,
+            output: "pong".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn queued_prompt_runs_after_running_turn() {
+    let env = setup(vec![
+        MockReply::text(&["first ", "reply"], 120),
+        MockReply::text(&["second reply"], 0),
+    ])
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "queue-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "r1",
+            "mode": "now",
+            "content": "first"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "r2",
+            "mode": "queue",
+            "content": "second"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack = expect_type(&mut rx, "message_ack").await;
+    assert_eq!(ack["request_id"], "r2");
+    assert_eq!(ack["status"], "queued");
+    assert!(ack["item_id"].is_string());
+    let updated = expect_type(&mut rx, "queue_updated").await;
+    assert!(
+        updated["inbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["request_id"] == "r2" && item["content"] == "second")
+    );
+    expect_type(&mut rx, "user_message_injected").await;
+    expect_type(&mut rx, "done").await;
+    wait_for_idle(&env.state, "queue-me").await;
+
+    let history = env.backend.load_with_presentations("gw_queue-me");
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[0].role, "user");
+    assert!(history[0].content.contains("first"));
+    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[2].role, "user");
+    assert!(history[2].content.contains("second"));
+    assert_eq!(history[3].role, "assistant");
+}
+
+#[tokio::test]
+async fn stop_button_aborts_and_continues_queued_prompt() {
+    let env = setup(vec![
+        MockReply::text(&["partial ", "reply"], 200),
+        MockReply::text(&["queued reply"], 0),
+    ])
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "stop-queue").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "s1",
+            "mode": "now",
+            "content": "first"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "s2",
+            "mode": "queue",
+            "content": "queued"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "message_ack").await;
+    tx.send(Message::Text("{\"type\":\"abort\"}".into()))
+        .await
+        .unwrap();
+    expect_type(&mut rx, "aborted").await;
+    expect_type(&mut rx, "done").await;
+    wait_for_idle(&env.state, "stop-queue").await;
+
+    let history = env.backend.load_with_presentations("gw_stop-queue");
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[1].status, "interrupted");
+    assert!(history[3].content.contains("queued reply"));
+}
+
+#[tokio::test]
+async fn interrupt_prompt_stops_turn_and_runs_first() {
+    let env = setup(vec![
+        MockReply::text(&["old ", "reply"], 250),
+        MockReply::text(&["new reply"], 0),
+    ])
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "interrupt-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "i1",
+            "mode": "now",
+            "content": "old"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "i2",
+            "mode": "interrupt",
+            "content": "new"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack = expect_type(&mut rx, "message_ack").await;
+    assert_eq!(ack["status"], "stopping");
+    expect_type(&mut rx, "aborted").await;
+    let injected = expect_type(&mut rx, "user_message_injected").await;
+    assert_eq!(injected["content"], "new");
+    expect_type(&mut rx, "done").await;
+    wait_for_idle(&env.state, "interrupt-me").await;
+
+    let history = env.backend.load_with_presentations("gw_interrupt-me");
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[1].status, "interrupted");
+    assert!(history[2].content.contains("new"));
+    assert!(history[3].content.contains("new reply"));
+}
+
+#[tokio::test]
+async fn steering_prompt_is_injected_and_persisted_mid_turn() {
+    let env = setup_with(
+        vec![
+            MockReply::ToolCalls(vec![clawseed_api::provider::ToolCall {
+                id: "call_ping".into(),
+                name: "ping".into(),
+                arguments: "{}".into(),
+            }]),
+            MockReply::text(&["after steer"], 0),
+        ],
+        |state| {
+            let tool: Arc<dyn clawseed_api::tool::Tool> = Arc::new(PingTool);
+            *state.shared_builtin_tools.write() = Arc::from([tool]);
+        },
+    )
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "steer-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "st1",
+            "mode": "now",
+            "content": "first"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "tool_call").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "st2",
+            "mode": "steer",
+            "content": "steer now"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack = expect_type(&mut rx, "message_ack").await;
+    assert_eq!(ack["request_id"], "st2");
+    assert_eq!(ack["status"], "steered");
+    let injected = expect_type(&mut rx, "user_message_injected").await;
+    assert_eq!(injected["content"], "steer now");
+    expect_type(&mut rx, "done").await;
+    wait_for_idle(&env.state, "steer-me").await;
+
+    let history = env.backend.load_with_presentations("gw_steer-me");
+    assert_eq!(history.len(), 3, "{history:?}");
+    assert_eq!(history[0].role, "user");
+    assert!(history[0].content.contains("first"));
+    assert_eq!(history[1].role, "user");
+    assert!(history[1].content.contains("steer now"));
+    assert_eq!(history[2].role, "assistant");
+    assert!(history[2].content.contains("after steer"));
+}
+
+#[tokio::test]
+async fn queued_prompt_can_be_withdrawn_before_claim() {
+    let env = setup(vec![MockReply::text(&["partial ", "reply"], 250)]).await;
+    let (mut tx, mut rx, _) = connect(env.addr, "withdraw-me").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "w1",
+            "mode": "now",
+            "content": "first"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "chunk").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "w2",
+            "mode": "queue",
+            "content": "withdraw me"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ack = expect_type(&mut rx, "message_ack").await;
+    let item_id = ack["item_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "queue_update",
+            "item_id": item_id,
+            "action": {"kind": "remove"}
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "queue_update_ack").await;
+    let updated = expect_type(&mut rx, "queue_updated").await;
+    assert!(updated["inbox"].as_array().unwrap().is_empty());
+    tx.send(Message::Text("{\"type\":\"abort\"}".into()))
+        .await
+        .unwrap();
+    expect_type(&mut rx, "aborted").await;
+    wait_for_idle(&env.state, "withdraw-me").await;
+
+    let history = env.backend.load_with_presentations("gw_withdraw-me");
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert!(!history[0].content.contains("withdraw me"));
+}
+
+#[tokio::test]
+async fn duplicate_abort_for_old_turn_does_not_cancel_queued_next_turn() {
+    let env = setup(vec![
+        MockReply::text(&["old ", "reply"], 200),
+        MockReply::text(&["queued reply"], 0),
+    ])
+    .await;
+    let (mut tx, mut rx, _) = connect(env.addr, "abort-target").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "a1",
+            "mode": "now",
+            "content": "first"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let chunk = expect_type(&mut rx, "chunk").await;
+    let first_turn = chunk["turn_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "request_id": "a2",
+            "mode": "queue",
+            "content": "queued"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "message_ack").await;
+    tx.send(Message::Text(
+        serde_json::json!({"type": "abort", "turn_id": first_turn})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    expect_type(&mut rx, "aborted").await;
+    // Duplicate/late abort targeting the retired turn must be ignored.
+    tx.send(Message::Text(
+        serde_json::json!({"type": "abort", "turn_id": first_turn})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let late = expect_type(&mut rx, "abort_ack").await;
+    assert_eq!(late["status"], "no_active_response");
+    wait_for_idle(&env.state, "abort-target").await;
+
+    let history = env.backend.load_with_presentations("gw_abort-target");
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[1].status, "interrupted");
+    assert!(history[3].content.contains("queued reply"));
+}

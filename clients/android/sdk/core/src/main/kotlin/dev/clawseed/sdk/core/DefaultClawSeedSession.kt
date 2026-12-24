@@ -3,6 +3,7 @@ package dev.clawseed.sdk.core
 import dev.clawseed.sdk.core.client.ChatClient
 import dev.clawseed.sdk.core.client.GatewayClient
 import dev.clawseed.sdk.core.model.ChatEvent
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.SessionInfo
 import dev.clawseed.sdk.core.tool.ToolRegistry
@@ -142,6 +143,29 @@ internal class DefaultClawSeedSession(
         chatClient.sendMessage(content, debug, mediaIds = mediaIds)
     }
 
+    override fun sendMessage(
+        content: String,
+        debug: Boolean,
+        mediaIds: List<String>,
+        mode: SendMode?,
+        requestId: String?,
+        runId: String?,
+    ) {
+        check(mediaIds.isEmpty() || sessionInfo.value?.mediaV2 == true) { "当前 Gateway 不支持媒体引用，请升级 Gateway" }
+        chatClient.sendMessage(
+            content,
+            debug,
+            runId = runId,
+            mediaIds = mediaIds,
+            mode = mode,
+            requestId = requestId,
+        )
+    }
+
+    override fun updateQueue(itemId: String, action: String) {
+        chatClient.sendQueueUpdate(itemId, action)
+    }
+
     override fun selectChatModel(provider: String, model: String) {
         check(sessionInfo.value?.modelRoutingSupported == true) { "Gateway does not support model selection" }
         chatClient.modelRoute = provider to model
@@ -160,9 +184,14 @@ internal class DefaultClawSeedSession(
     }
 
     override suspend fun abort() {
-        // Try WebSocket abort first (lower latency)
-        chatClient.sendAbort()
-        // Also call REST abort as fallback for reliability
+        abortTurn(null)
+    }
+
+    override suspend fun abortTurn(turnId: String?) {
+        // WebSocket abort is authoritative when it is sent successfully; only
+        // fall back to REST when the socket is unavailable, so a duplicate
+        // request cannot cancel a queued prompt that just became the next turn.
+        if (chatClient.sendAbort(turnId)) return
         val sid = _sessionInfo.value?.sessionId ?: return
         runCatching { gateway.abortSession(sid) }
     }

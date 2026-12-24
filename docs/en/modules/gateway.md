@@ -43,21 +43,28 @@ The primary communication channel, supporting the following message types:
 Each WebSocket connection creates its own Agent via `Agent::from_config_with_shared_components_and_sources()`, reusing the shared provider, memory, observer, model, temperature, and BuiltIn tool instances from `AppState` while preserving each tool's source metadata (`SharedToolBundle`). Per-connection components (hooks, dispatcher, skill index) are still created fresh; BuiltIn tools reuse shared `Arc<dyn Tool>` instances registered via `register_all_arc()`. Plugin hot reload (`POST /api/plugins/reload` or the `plugin` create action hook) rebuilds the shared bundle and bumps `tools_epoch`; established connections refresh plugin tools at their next turn boundary (`refresh_plugin_tools`), leaving BuiltIn/MCP/Remote tools untouched. See [Architecture Overview](../architecture.md) for the runtime init chain.
 
 **Client → Server**:
-- `{"type": "message", "content": "..."}` — Send a chat message
+- `{"type": "message", "content": "..."}` — Send a chat message; optional `request_id` (idempotency) and `mode` (`now` / `steer` / `queue` / `interrupt`). Idle sends start a turn; while running, `steer` joins the next step, `queue` waits for the next turn, and `interrupt` stops the current turn and handles this prompt first; legacy clients without `mode` still get `SESSION_BUSY` while running
+- `{"type": "queue_update", "item_id": "...", "action": {"kind": "remove" | "steer"}}` — Withdraw a waiting prompt or move a queued prompt to steering
 - `{"type": "register_tools", "tools": [...]}` — Register client tools
 - `{"type": "tool_result", "call_id": "...", "output": "..."}` — Return tool execution result
 - `{"type": "tool_error", "call_id": "...", "error": "..."}` — Return tool execution error
 
 **Server → Client**:
 - `session_start` — Session started (includes `workspace_id`, `cwd`, `workspace_title`; see [Workspaces and path policy](workspaces.md))
+- `message_ack` — Send acknowledgement (`request_id`, `item_id`, `status`: `started` / `queued` / `steered` / `stopping` / `failed`)
+- `queue_updated` — Session inbox snapshot (`next-step` steering and `next-turn` queued prompts); `session_snapshot` also carries `inbox`
+- `queue_update_ack` — Queue action acknowledgement
+- `user_message_injected` — A queued/steering prompt entered the current or next turn (raw text lets clients clear their waiting bubble)
 - `chunk` — Streaming text chunk
 - `thinking` — Agent thinking process
 - `tool_call` — Tool call notification
 - `tool_call_request` — Request client to execute a remote tool
 - `done` — Turn completed (carries provider token metrics when reported)
 - `result_acknowledged` — Result received acknowledgment
-- `aborted` — Turn aborted
+- `aborted` — Turn aborted; if queued prompts exist, the gateway starts the next one automatically
 - `error` — Error notification
+
+The chat input inbox lives in the `SessionActor` in memory (`gateway.inbox_max_depth`, default 16). A completed or user-aborted turn starts the queue head; a failed turn pauses the queue. The inbox is not persisted, so waiting prompts are lost on gateway restart. Steering prompts are appended as new user messages at Agent step boundaries (after a tool batch) without modifying the system prompt or history prefix.
 
 `session_start` also carries `context_window_tokens` (the effective context
 window for the selected model/channel used by compaction). Clients use it to

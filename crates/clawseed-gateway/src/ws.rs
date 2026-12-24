@@ -894,7 +894,11 @@ async fn dispatch_client_message(
             }
         }
         "abort" => {
-            let outcome = runtime.abort().await;
+            let turn_id = parsed["turn_id"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned);
+            let outcome = runtime.abort(turn_id).await;
             let status = match outcome {
                 crate::session_runtime::AbortOutcome::Aborted => "aborted",
                 crate::session_runtime::AbortOutcome::NoActiveResponse => "no_active_response",
@@ -1005,10 +1009,50 @@ async fn dispatch_client_message(
             runtime.sync(connection_id, resume);
         }
         "message" => {
-            if let Err(error) = runtime.send_message(connection_id, parsed).await {
-                send_ws_error(sender, &error.code, error.message).await;
+            let request_id = parsed["request_id"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned);
+            match runtime.send_message(connection_id, parsed).await {
+                Ok(ack) => {
+                    if request_id.is_some() {
+                        let _ = sender
+                            .send(Message::Text(ack.to_json().to_string().into()))
+                            .await;
+                    }
+                }
+                Err(error) => {
+                    if let Some(request_id) = request_id {
+                        let ack = serde_json::json!({
+                            "type": "message_ack",
+                            "request_id": request_id,
+                            "item_id": serde_json::Value::Null,
+                            "status": "failed",
+                            "error": error.message,
+                            "code": error.code,
+                        });
+                        let _ = sender.send(Message::Text(ack.to_string().into())).await;
+                    } else {
+                        send_ws_error(sender, &error.code, error.message).await;
+                    }
+                }
             }
         }
+        "queue_update" => match runtime.queue_update(parsed).await {
+            Ok(()) => {
+                let ack = serde_json::json!({ "type": "queue_update_ack", "status": "ok" });
+                let _ = sender.send(Message::Text(ack.to_string().into())).await;
+            }
+            Err(error) => {
+                let ack = serde_json::json!({
+                    "type": "queue_update_ack",
+                    "status": "failed",
+                    "code": error.code,
+                    "error": error.message,
+                });
+                let _ = sender.send(Message::Text(ack.to_string().into())).await;
+            }
+        },
         "regenerate" => {
             if let Err(error) = runtime.regenerate(connection_id, parsed).await {
                 send_ws_error(sender, &error.code, error.message).await;
@@ -1573,6 +1617,22 @@ pub(crate) fn resolve_image_message(
     session_key: &str,
     parsed: &serde_json::Value,
 ) -> anyhow::Result<clawseed_api::provider::ChatMessage> {
+    let message =
+        resolve_image_message_with(state, session_key, parsed, agent.supports_image_input())?;
+    agent.validate_image_model(!message.attachments.is_empty())?;
+    Ok(message)
+}
+
+/// Resolve attachments and media references without requiring exclusive access
+/// to the running Agent. Used while a turn is active (queued / steering input),
+/// where the Agent is owned by the turn task; `supports_images` is captured from
+/// the active model at turn start.
+pub(crate) fn resolve_image_message_with(
+    state: &AppState,
+    session_key: &str,
+    parsed: &serde_json::Value,
+    supports_images: bool,
+) -> anyhow::Result<clawseed_api::provider::ChatMessage> {
     let mut message =
         clawseed_api::provider::ChatMessage::user(parsed["content"].as_str().unwrap_or(""));
     let mut ids = Vec::new();
@@ -1616,16 +1676,15 @@ pub(crate) fn resolve_image_message(
     // Images must reach a vision model as pixels no matter which channel the
     // client used; documents stay text-readable through `media_read`.
     let mut vision_ids = ids.clone();
-    vision_ids.extend(vision_media_ids(
-        &message.media,
-        &ids,
-        agent.supports_image_input(),
-    ));
+    vision_ids.extend(vision_media_ids(&message.media, &ids, supports_images));
     anyhow::ensure!(
         vision_ids.len() <= crate::session_attachments::MAX_MESSAGE_IMAGES,
         "At most 4 images may be attached to a message"
     );
-    agent.validate_image_model(!vision_ids.is_empty())?;
+    anyhow::ensure!(
+        !(!vision_ids.is_empty() && !supports_images),
+        "Model does not support image attachments; select a supported vision model"
+    );
     if !vision_ids.is_empty() {
         let backend = state
             .session_backend

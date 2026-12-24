@@ -392,6 +392,13 @@ pub trait SessionBackend: Send + Sync + 'static {
     /// cache fidelity).
     fn update_last_user(&self, session_key: &str, message: &ChatMessage) -> anyhow::Result<()>;
 
+    /// Update the last user message's enriched content without advancing
+    /// `history_version`. Used mid-turn (before the assistant commit), so
+    /// streaming snapshots do not treat the turn as committed yet.
+    fn update_last_user_content(&self, session_key: &str, content: &str) -> anyhow::Result<()> {
+        self.update_last_user(session_key, &ChatMessage::user(content))
+    }
+
     /// Store client-facing rich content for the last assistant message in a
     /// completed turn. The plain assistant content remains the LLM history.
     fn set_last_assistant_presentation(

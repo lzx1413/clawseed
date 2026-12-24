@@ -1,5 +1,9 @@
 package dev.clawseed.demo.ui.chat.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.GlassLevel
 import dev.clawseed.demo.ui.components.GlassSurface
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import dev.clawseed.demo.ui.theme.ClawSeedShadows
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
@@ -55,6 +60,7 @@ fun ChatBottomBar(
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    onLongPressSend: (() -> Unit)? = null,
     isLoading: Boolean,
     canSend: Boolean,
     modifier: Modifier = Modifier,
@@ -164,9 +170,9 @@ fun ChatBottomBar(
                     },
                 )
             }
-            // The ring gives way to the send button: while there is something
-            // to send, the trailing action is send, not context usage.
-            val showSend = !isLoading && (input.isNotBlank() || hasImages) && canSend
+            // With text in the field the trailing action is send (while a turn
+            // runs it steers by default); with an empty field it is stop.
+            val showSend = (input.isNotBlank() || hasImages) && canSend
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
@@ -174,7 +180,7 @@ fun ChatBottomBar(
                 if (contextFraction != null && onOpenContextUsage != null && !showSend) {
                     ContextUsageRing(fraction = contextFraction, onClick = onOpenContextUsage)
                 }
-                if (isLoading) {
+                if (isLoading && !showSend) {
                     ComposerCircleButton(
                         icon = StopIcon,
                         onClick = onStop,
@@ -186,6 +192,7 @@ fun ChatBottomBar(
                     ComposerCircleButton(
                         icon = SendIcon,
                         onClick = { submitQuestion() },
+                        onLongClick = if (isLoading) onLongPressSend else null,
                         contentDescription = stringResource(R.string.chat_send),
                         testTag = "chat_send",
                         // Sending has its own swell-then-click pattern.
@@ -200,6 +207,7 @@ fun ChatBottomBar(
 
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerCircleButton(
     icon: ImageVector,
@@ -209,7 +217,27 @@ private fun ComposerCircleButton(
     testTag: String? = null,
     isBreathing: Boolean = false,
     haptic: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
 ) {
+    if (onLongClick != null) {
+        Box(
+            modifier = modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .then(testTag?.let { Modifier.testTag(it) } ?: Modifier)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        return
+    }
     val breathingModifier = if (isBreathing) {
         val transition = rememberInfiniteTransition(label = "composerBreathing")
         val progress by transition.animateFloat(

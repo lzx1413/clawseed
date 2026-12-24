@@ -43,21 +43,28 @@
 每个 WebSocket 连接通过 `Agent::from_config_with_shared_components_and_sources()` 创建独立的 Agent 实例，复用 `AppState` 中的共享 provider、memory、observer、model、temperature 和 BuiltIn 工具实例，并保留每个工具的来源元数据（`SharedToolBundle`）。每连接组件（hooks、dispatcher、skill index）仍独立创建；BuiltIn 工具通过 `register_all_arc()` 注册共享的 `Arc<dyn Tool>` 实例。插件热重载（`POST /api/plugins/reload` 或 `plugin` create 动作钩子）会重建共享工具包并递增 `tools_epoch`；已建立的连接在下一回合开始前按 epoch 刷新插件工具（`refresh_plugin_tools`），BuiltIn/MCP/Remote 工具不受影响。运行时初始化链路详见[架构概览](../architecture.md)。
 
 **客户端 → 服务器**：
-- `{"type": "message", "content": "..."}` — 发送聊天消息
+- `{"type": "message", "content": "..."}` — 发送聊天消息；可选 `request_id`（幂等）和 `mode`（`now` / `steer` / `queue` / `interrupt`）。空闲时直接开始一轮，运行中 `steer` 在下一步注入、`queue` 排队到下一轮、`interrupt` 停止当前轮并优先处理本条；不带 `mode` 的旧客户端在运行中仍返回 `SESSION_BUSY`
+- `{"type": "queue_update", "item_id": "...", "action": {"kind": "remove" | "steer"}}` — 撤回等待中的消息或把排队消息改为插话
 - `{"type": "register_tools", "tools": [...]}` — 注册客户端工具
 - `{"type": "tool_result", "call_id": "...", "output": "..."}` — 返回工具执行结果
 - `{"type": "tool_error", "call_id": "...", "error": "..."}` — 返回工具执行错误
 
 **服务器 → 客户端**：
 - `session_start` — 会话开始（含 `workspace_id`、`cwd`、`workspace_title`，见[多 Workspace 与路径策略](workspaces.md)）
+- `message_ack` — 发送确认（`request_id`、`item_id`、`status`: `started` / `queued` / `steered` / `stopping` / `failed`）
+- `queue_updated` — 当前会话 inbox 快照（`next-step` 插话与 `next-turn` 排队消息）；`session_snapshot` 也携带 `inbox`
+- `queue_update_ack` — 队列操作确认
+- `user_message_injected` — 排队/插话消息已进入当前或下一轮（带原始文本用于客户端消去等待气泡）
 - `chunk` — 流式文本块
 - `thinking` — Agent 思考过程
 - `tool_call` — 工具调用通知
 - `tool_call_request` — 请求客户端执行远程工具
 - `done` — 回合完成（provider 报告时携带 token 指标）
 - `result_acknowledged` — 确认结果已收到
-- `aborted` — 回合中止
+- `aborted` — 回合中止；若有排队消息，Gateway 自动启动下一条
 - `error` — 错误通知
+
+聊天输入队列保存在 `SessionActor` 内存 inbox 中（`gateway.inbox_max_depth`，默认 16）；当前轮完成或用户中止后自动启动队首，当前轮出错时队列暂停。首版不持久化 inbox，Gateway 重启后等待中的消息会丢失。插话在 Agent 迭代边界（工具批次结束后）追加为新的 user 消息，不修改 system prompt 或历史前缀。
 
 `session_start` 还携带 `context_window_tokens`（当前所选模型/渠道的有效上下文窗口，
 用于自动压缩）。客户端用它显示上下文占用；字段缺失或为 `null` 表示旧 Gateway

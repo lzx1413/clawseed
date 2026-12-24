@@ -215,7 +215,9 @@ async fn run_chat(
                     TurnEvent::DebugPrompt { .. }
                     | TurnEvent::Metrics(_)
                     | TurnEvent::ChunkReset
-                    | TurnEvent::ToolProgress { .. } => {}
+                    | TurnEvent::ToolProgress { .. }
+                    | TurnEvent::UserMessagePrepared { .. }
+                    | TurnEvent::SteerInjected { .. } => {}
                 }
             }
             if in_thinking {

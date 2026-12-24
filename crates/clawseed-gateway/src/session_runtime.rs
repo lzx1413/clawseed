@@ -2,12 +2,12 @@
 //! execution independent from any single WebSocket connection.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use clawseed_agent::agent::{Agent, TurnEvent};
+use clawseed_agent::agent::{Agent, SteerInbox, SteerMessage, TurnEvent};
 use clawseed_api::provider::{ChatMessage, ImageAttachment, ResponseMetrics};
 use clawseed_api::tool::ToolPresentation;
 use clawseed_tools::ask_user::{AskUserRequest, AskUserResponse, AskUserStatus, validate_response};
@@ -25,6 +25,170 @@ use crate::remote_tool::{ConnectionId, RemoteToolHub};
 use crate::session_backend::AssistantTurnCommit;
 
 const PARTIAL_SAVE_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_ACCEPTED_REQUESTS: usize = 256;
+
+/// How a prompt sent while a turn is running reaches the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendMode {
+    /// Idle: start a turn. Running: treated as `steer`.
+    Now,
+    /// Append to the running turn at its next step.
+    Steer,
+    /// Run after the current turn ends.
+    Queue,
+    /// Cancel the running turn, then run this prompt next.
+    Interrupt,
+}
+
+impl SendMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::Steer => "steer",
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+}
+
+/// Acknowledgement returned to the sender of a `message` frame.
+#[derive(Debug, Clone)]
+pub struct MessageAck {
+    pub request_id: String,
+    pub item_id: Option<String>,
+    pub status: String,
+}
+
+impl MessageAck {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "type": "message_ack",
+            "request_id": self.request_id,
+            "item_id": self.item_id,
+            "status": self.status,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingPrompt {
+    id: String,
+    request_id: String,
+    frame: Value,
+    display_content: String,
+    message: ChatMessage,
+    mode: SendMode,
+    created_at: DateTime<Utc>,
+    connection_id: Option<ConnectionId>,
+}
+
+impl PendingPrompt {
+    fn slot_str(&self) -> &'static str {
+        match self.mode {
+            SendMode::Steer => "next-step",
+            _ => "next-turn",
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "request_id": self.request_id,
+            "content": self.display_content,
+            "mode": self.mode.as_str(),
+            "slot": self.slot_str(),
+            "created_at": self.created_at.to_rfc3339(),
+        })
+    }
+}
+
+struct InboxState {
+    next_step: VecDeque<PendingPrompt>,
+    next_turn: VecDeque<PendingPrompt>,
+    interrupt_prompt: Option<PendingPrompt>,
+    next_seq: u64,
+    max_depth: usize,
+    accepted: HashMap<String, MessageAck>,
+    accepted_order: VecDeque<String>,
+}
+
+impl InboxState {
+    fn new(max_depth: usize) -> Self {
+        Self {
+            next_step: VecDeque::new(),
+            next_turn: VecDeque::new(),
+            interrupt_prompt: None,
+            next_seq: 0,
+            max_depth: max_depth.max(1),
+            accepted: HashMap::new(),
+            accepted_order: VecDeque::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.next_step.len() + self.next_turn.len() + usize::from(self.interrupt_prompt.is_some())
+    }
+
+    fn next_id(&mut self) -> String {
+        self.next_seq += 1;
+        format!("q-{}", self.next_seq)
+    }
+
+    fn accepted(&self, request_id: &str) -> Option<MessageAck> {
+        self.accepted.get(request_id).cloned()
+    }
+
+    fn record_accept(&mut self, ack: MessageAck) {
+        if self.accepted.contains_key(&ack.request_id) {
+            return;
+        }
+        self.accepted_order.push_back(ack.request_id.clone());
+        self.accepted.insert(ack.request_id.clone(), ack);
+        while self.accepted_order.len() > MAX_ACCEPTED_REQUESTS {
+            if let Some(oldest) = self.accepted_order.pop_front() {
+                self.accepted.remove(&oldest);
+            }
+        }
+    }
+
+    fn items_json(&self) -> Vec<Value> {
+        let mut items = Vec::with_capacity(self.len());
+        for item in &self.next_step {
+            items.push(item.to_json());
+        }
+        if let Some(item) = &self.interrupt_prompt {
+            items.push(item.to_json());
+        }
+        for item in &self.next_turn {
+            items.push(item.to_json());
+        }
+        items
+    }
+
+    fn clear(&mut self) {
+        self.next_step.clear();
+        self.next_turn.clear();
+        self.interrupt_prompt = None;
+    }
+}
+
+fn push_steer_inbox(inbox: &SteerInbox, prompt: &PendingPrompt) {
+    let mut queue = inbox.lock().unwrap_or_else(|error| error.into_inner());
+    queue.push_back(SteerMessage {
+        id: prompt.id.clone(),
+        request_id: prompt.request_id.clone(),
+        content: prompt.message.content.clone(),
+        attachments: prompt.message.attachments.clone(),
+        media: prompt.message.media.clone(),
+    });
+}
+
+fn remove_from_steer_inbox(inbox: &SteerInbox, item_id: &str) -> bool {
+    let mut queue = inbox.lock().unwrap_or_else(|error| error.into_inner());
+    let before = queue.len();
+    queue.retain(|message| message.id != item_id);
+    queue.len() != before
+}
 
 /// Continuous window of recently published session events for reconnect replay.
 struct EventRingBuffer {
@@ -185,6 +349,7 @@ pub struct SessionRuntimeSnapshot {
     pub history_version: u64,
     pub approval_auto_approve: bool,
     pub active_turn: Option<ActiveTurnSnapshot>,
+    pub inbox: Vec<Value>,
 }
 
 impl SessionRuntimeSnapshot {
@@ -201,6 +366,7 @@ impl SessionRuntimeSnapshot {
             "history_version": self.history_version,
             "approval_auto_approve": self.approval_auto_approve,
             "active_turn": self.active_turn.as_ref().map(|turn| turn.to_json()),
+            "inbox": self.inbox,
         });
         if include_type {
             value["type"] = json!("session_snapshot");
@@ -314,6 +480,10 @@ pub enum SessionCommand {
     SendMessage {
         connection_id: ConnectionId,
         frame: Value,
+        reply: oneshot::Sender<Result<MessageAck, CommandError>>,
+    },
+    QueueUpdate {
+        frame: Value,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
     Regenerate {
@@ -322,6 +492,9 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
     Abort {
+        /// When set, only this turn may be cancelled; a late/duplicate abort
+        /// must not stop a queued prompt that already became the next turn.
+        turn_id: Option<String>,
         reply: oneshot::Sender<AbortOutcome>,
     },
     AskUserResponse {
@@ -462,10 +635,29 @@ impl SessionRuntime {
         &self,
         connection_id: ConnectionId,
         frame: Value,
-    ) -> Result<(), CommandError> {
+    ) -> Result<MessageAck, CommandError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         if !self.send(SessionCommand::SendMessage {
             connection_id,
+            frame,
+            reply: reply_tx,
+        }) {
+            return Err(CommandError::new(
+                "SESSION_CLOSED",
+                "Session runtime is closed",
+            ));
+        }
+        reply_rx.await.unwrap_or_else(|_| {
+            Err(CommandError::new(
+                "SESSION_CLOSED",
+                "Session runtime stopped",
+            ))
+        })
+    }
+
+    pub async fn queue_update(&self, frame: Value) -> Result<(), CommandError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if !self.send(SessionCommand::QueueUpdate {
             frame,
             reply: reply_tx,
         }) {
@@ -506,9 +698,12 @@ impl SessionRuntime {
         })
     }
 
-    pub async fn abort(&self) -> AbortOutcome {
+    pub async fn abort(&self, turn_id: Option<String>) -> AbortOutcome {
         let (reply_tx, reply_rx) = oneshot::channel();
-        if !self.send(SessionCommand::Abort { reply: reply_tx }) {
+        if !self.send(SessionCommand::Abort {
+            turn_id,
+            reply: reply_tx,
+        }) {
             return AbortOutcome::NoActiveResponse;
         }
         reply_rx.await.unwrap_or(AbortOutcome::NoActiveResponse)
@@ -640,6 +835,8 @@ struct LiveTurn {
     debug_prompt: Option<Value>,
     placeholder_saved: bool,
     last_partial_save: Instant,
+    supports_image_input: bool,
+    steer_inbox: SteerInbox,
 }
 
 struct SubscriberHandle {
@@ -685,6 +882,7 @@ struct SessionActor {
     history_version: u64,
     approval_auto_approve: bool,
     recent_events: EventRingBuffer,
+    inbox: InboxState,
     subscribers: HashMap<ConnectionId, SubscriberHandle>,
     subscriber_capacity: usize,
     snapshot_chunk_bytes: usize,
@@ -712,7 +910,13 @@ impl SessionActor {
             .as_ref()
             .map(|backend| backend.history_version(&info.session_key))
             .unwrap_or(0);
-        let (ring_max_events, ring_max_bytes, subscriber_capacity, snapshot_chunk_bytes) = {
+        let (
+            ring_max_events,
+            ring_max_bytes,
+            subscriber_capacity,
+            snapshot_chunk_bytes,
+            inbox_max_depth,
+        ) = {
             let config = state.config.lock();
             let gateway = &config.gateway;
             (
@@ -720,6 +924,7 @@ impl SessionActor {
                 gateway.event_ring_max_bytes,
                 gateway.subscriber_queue_capacity.max(1),
                 gateway.snapshot_chunk_bytes.max(1),
+                gateway.inbox_max_depth.max(1),
             )
         };
         Self {
@@ -737,6 +942,7 @@ impl SessionActor {
             history_version,
             approval_auto_approve: false,
             recent_events: EventRingBuffer::new(ring_max_events, ring_max_bytes),
+            inbox: InboxState::new(inbox_max_depth),
             subscribers: HashMap::new(),
             subscriber_capacity,
             snapshot_chunk_bytes,
@@ -811,11 +1017,8 @@ impl SessionActor {
                 self.deliver_plan(connection_id, plan);
             }
             SessionCommand::Shutdown => {
-                if let Some(turn) = &self.turn {
-                    turn.cancel_token.cancel();
-                    let turn_id = turn.turn_id.clone();
-                    self.cancel_pending_approval(&turn_id, "cancelled");
-                }
+                self.cancel_active_turn();
+                self.inbox.clear();
                 self.subscribers.clear();
                 self.state.session_runtimes.remove(&self.info.session_key);
                 self.exiting = true;
@@ -828,6 +1031,10 @@ impl SessionActor {
                 let result = self.start_message(connection_id, frame).await;
                 let _ = reply.send(result);
             }
+            SessionCommand::QueueUpdate { frame, reply } => {
+                let result = self.apply_queue_update(&frame);
+                let _ = reply.send(result);
+            }
             SessionCommand::Regenerate {
                 connection_id,
                 frame,
@@ -836,29 +1043,20 @@ impl SessionActor {
                 let result = self.start_regenerate(connection_id, frame).await;
                 let _ = reply.send(result);
             }
-            SessionCommand::Abort { reply } => {
-                let (outcome, cancelled_turn) = if self.deleting_flag {
-                    (AbortOutcome::NoActiveResponse, None)
-                } else if let Some(turn) = &mut self.turn
-                    && self.status == "running"
-                {
-                    turn.cancel_token.cancel();
-                    if let Some(mut pending) = turn.pending_question.take()
-                        && let Some(tx) = pending.response_tx.take()
-                    {
-                        let _ = tx.send(AskUserResponse {
-                            status: AskUserStatus::Cancelled,
-                            answer: None,
-                        });
-                    }
-                    let turn_id = turn.turn_id.clone();
-                    (AbortOutcome::Aborted, Some(turn_id))
-                } else {
-                    (AbortOutcome::NoActiveResponse, None)
+            SessionCommand::Abort { turn_id, reply } => {
+                let matches_turn = match (&turn_id, &self.turn) {
+                    (Some(wanted), Some(turn)) => turn.turn_id == *wanted,
+                    (None, _) => true,
+                    (Some(_), None) => false,
                 };
-                if let Some(turn_id) = cancelled_turn {
-                    self.cancel_pending_approval(&turn_id, "cancelled");
-                }
+                let outcome = if self.deleting_flag {
+                    AbortOutcome::NoActiveResponse
+                } else if self.status == "running" && self.turn.is_some() && matches_turn {
+                    self.cancel_active_turn();
+                    AbortOutcome::Aborted
+                } else {
+                    AbortOutcome::NoActiveResponse
+                };
                 let _ = reply.send(outcome);
             }
             SessionCommand::AskUserResponse { frame, reply } => {
@@ -958,18 +1156,9 @@ impl SessionActor {
                 self.deleting_flag = true;
                 self.deleting.store(true, Ordering::Release);
                 self.status = "deleting".to_string();
-                if let Some(turn) = &mut self.turn {
-                    turn.cancel_token.cancel();
-                    if let Some(mut pending) = turn.pending_question.take()
-                        && let Some(tx) = pending.response_tx.take()
-                    {
-                        let _ = tx.send(AskUserResponse {
-                            status: AskUserStatus::Cancelled,
-                            answer: None,
-                        });
-                    }
-                    let turn_id = turn.turn_id.clone();
-                    self.cancel_pending_approval(&turn_id, "cancelled");
+                self.inbox.clear();
+                if self.turn.is_some() {
+                    self.cancel_active_turn();
                     self.delete_waiter = Some(reply);
                 } else {
                     self.delete_waiter = Some(reply);
@@ -1011,11 +1200,159 @@ impl SessionActor {
         Ok(())
     }
 
+    fn cancel_active_turn(&mut self) {
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        turn.cancel_token.cancel();
+        if let Some(mut pending) = turn.pending_question.take()
+            && let Some(tx) = pending.response_tx.take()
+        {
+            let _ = tx.send(AskUserResponse {
+                status: AskUserStatus::Cancelled,
+                answer: None,
+            });
+        }
+        let turn_id = turn.turn_id.clone();
+        self.cancel_pending_approval(&turn_id, "cancelled");
+    }
+
+    fn publish_queue_updated(&mut self) {
+        let inbox = self.inbox.items_json();
+        self.publish_event(None, json!({ "type": "queue_updated", "inbox": inbox }));
+    }
+
     async fn start_message(
         &mut self,
         connection_id: ConnectionId,
         frame: Value,
-    ) -> Result<(), CommandError> {
+    ) -> Result<MessageAck, CommandError> {
+        let request_id = frame["request_id"]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mode = match frame.get("mode").and_then(Value::as_str) {
+            None => None,
+            Some("now") => Some(SendMode::Now),
+            Some("steer") => Some(SendMode::Steer),
+            Some("queue") => Some(SendMode::Queue),
+            Some("interrupt") => Some(SendMode::Interrupt),
+            Some(other) => {
+                return Err(CommandError::new(
+                    "INVALID_MODE",
+                    format!("Unsupported send mode: {other}"),
+                ));
+            }
+        };
+        if let Some(existing) = self.inbox.accepted(&request_id) {
+            return Ok(existing);
+        }
+        let running = self.status == "running" || self.turn.is_some();
+        if !running {
+            let ack = self.start_now(connection_id, frame, request_id).await?;
+            self.inbox.record_accept(ack.clone());
+            return Ok(ack);
+        }
+        // Legacy clients (no `mode`) keep the old busy error while running.
+        if mode.is_none() {
+            self.check_can_start()?;
+        }
+        if self.deleting_flag || self.status == "deleting" {
+            return Err(CommandError::new(
+                "SESSION_DELETING",
+                "Session is being deleted",
+            ));
+        }
+        let requested = mode.unwrap_or(SendMode::Now);
+        let effective = match requested {
+            SendMode::Now => SendMode::Steer,
+            other => other,
+        };
+        if self.inbox.len() >= self.inbox.max_depth {
+            return Err(CommandError::new(
+                "QUEUE_FULL",
+                format!(
+                    "Session inbox is full ({} waiting prompts)",
+                    self.inbox.max_depth
+                ),
+            ));
+        }
+        let supports_images = self
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.supports_image_input);
+        let message = crate::ws::resolve_image_message_with(
+            &self.state,
+            &self.info.session_key,
+            &frame,
+            supports_images,
+        )
+        .map_err(|error| CommandError::new("INVALID_IMAGE_MESSAGE", error.to_string()))?;
+        if message.content.is_empty() && message.attachments.is_empty() && message.media.is_empty()
+        {
+            return Err(CommandError::new(
+                "EMPTY_CONTENT",
+                "Message content cannot be empty",
+            ));
+        }
+        let display_content = if message.content.trim().is_empty() {
+            "[media]".to_string()
+        } else {
+            message.content.clone()
+        };
+        let item_id = self.inbox.next_id();
+        let prompt = PendingPrompt {
+            id: item_id.clone(),
+            request_id: request_id.clone(),
+            frame,
+            display_content,
+            message,
+            mode: effective,
+            created_at: Utc::now(),
+            connection_id: Some(connection_id),
+        };
+        let status = match effective {
+            SendMode::Steer => {
+                let Some(turn) = self.turn.as_ref() else {
+                    return Err(CommandError::new(
+                        "SESSION_NOT_READY",
+                        "Session turn is unavailable",
+                    ));
+                };
+                push_steer_inbox(&turn.steer_inbox, &prompt);
+                self.inbox.next_step.push_back(prompt);
+                "steered"
+            }
+            SendMode::Queue => {
+                self.inbox.next_turn.push_back(prompt);
+                "queued"
+            }
+            SendMode::Interrupt => {
+                if let Some(previous) = self.inbox.interrupt_prompt.replace(prompt) {
+                    self.inbox.next_turn.push_front(previous);
+                }
+                self.cancel_active_turn();
+                "stopping"
+            }
+            SendMode::Now => unreachable!("running Now is mapped to Steer"),
+        };
+        self.publish_queue_updated();
+        let ack = MessageAck {
+            request_id,
+            item_id: Some(item_id),
+            status: status.to_string(),
+        };
+        self.inbox.record_accept(ack.clone());
+        Ok(ack)
+    }
+
+    async fn start_now(
+        &mut self,
+        connection_id: ConnectionId,
+        frame: Value,
+        request_id: String,
+    ) -> Result<MessageAck, CommandError> {
         self.check_can_start()?;
         let agent = self.agent.as_mut().expect("checked above");
         crate::ws::apply_model_selection(&self.state, agent, &frame)
@@ -1066,7 +1403,176 @@ impl SessionActor {
             user_message.media,
             debug,
             run_id,
+        )?;
+        Ok(MessageAck {
+            request_id,
+            item_id: None,
+            status: "started".to_string(),
+        })
+    }
+
+    fn launch_prepared_prompt(&mut self, prompt: &PendingPrompt) -> Result<(), CommandError> {
+        self.check_can_start()?;
+        let connection_id = prompt.connection_id.unwrap_or(0);
+        let agent = self.agent.as_mut().expect("checked above");
+        crate::ws::apply_model_selection(&self.state, agent, &prompt.frame)
+            .map_err(|error| CommandError::new("INVALID_MODEL_ROUTE", error.to_string()))?;
+        let persona = self.info.persona.clone();
+        crate::ws::refresh_tools_if_stale(
+            &self.state,
+            agent,
+            persona.as_deref(),
+            &mut self.tools_epoch_seen,
+        );
+        let remote_tools = self.hub.build_tools(Some(connection_id));
+        agent.sync_remote_tools(remote_tools, self.info.session_id.clone());
+
+        if let Some(backend) = &self.state.session_backend {
+            backend
+                .append(&self.info.session_key, &prompt.message)
+                .map_err(|error| {
+                    let message = error.to_string();
+                    let code = if message.contains("SESSION_DELETING") {
+                        "SESSION_DELETING"
+                    } else {
+                        "PERSISTENCE_FAILED"
+                    };
+                    CommandError::new(code, message)
+                })?;
+            self.history_version = backend.history_version(&self.info.session_key);
+        }
+
+        let debug = prompt.frame["debug"].as_bool().unwrap_or(false);
+        let run_id = prompt.frame["run_id"].as_str().map(str::to_owned);
+        self.launch_turn(
+            connection_id,
+            prompt.message.content.clone(),
+            prompt.message.attachments.clone(),
+            prompt.message.media.clone(),
+            debug,
+            run_id,
         )
+    }
+
+    async fn dispatch_next_prompt(&mut self) {
+        if self.deleting_flag || self.exiting || self.status == "running" || self.turn.is_some() {
+            return;
+        }
+        let next = self
+            .inbox
+            .interrupt_prompt
+            .take()
+            .or_else(|| self.inbox.next_turn.pop_front());
+        let Some(prompt) = next else {
+            return;
+        };
+        self.publish_queue_updated();
+        let request_id = prompt.request_id.clone();
+        let item_id = prompt.id.clone();
+        let display = prompt.display_content.clone();
+        match self.launch_prepared_prompt(&prompt) {
+            Ok(()) => {
+                self.publish_event(
+                    None,
+                    json!({
+                        "type": "user_message_injected",
+                        "request_id": request_id,
+                        "item_id": item_id,
+                        "content": display,
+                    }),
+                );
+            }
+            Err(error) => {
+                self.inbox.next_turn.push_front(prompt);
+                self.publish_queue_updated();
+                self.publish_event(
+                    None,
+                    json!({
+                        "type": "error",
+                        "code": error.code,
+                        "message": error.message,
+                    }),
+                );
+            }
+        }
+    }
+
+    fn apply_queue_update(&mut self, frame: &Value) -> Result<(), CommandError> {
+        let item_id = frame["item_id"]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| CommandError::new("INVALID_REQUEST", "item_id is required"))?;
+        let action = frame["action"]["kind"]
+            .as_str()
+            .ok_or_else(|| CommandError::new("INVALID_REQUEST", "action.kind is required"))?;
+        match action {
+            "remove" => {
+                if let Some(index) = self.inbox.next_step.iter().position(|p| p.id == item_id) {
+                    // If the running turn already claimed the prompt from the
+                    // steering channel, it is too late to withdraw it.
+                    if let Some(turn) = &self.turn
+                        && !remove_from_steer_inbox(&turn.steer_inbox, item_id)
+                    {
+                        return Err(CommandError::new(
+                            "QUEUE_ITEM_CLAIMED",
+                            "Prompt was already picked up by the running turn",
+                        ));
+                    }
+                    self.inbox.next_step.remove(index);
+                    self.publish_queue_updated();
+                    return Ok(());
+                }
+                if let Some(index) = self.inbox.next_turn.iter().position(|p| p.id == item_id) {
+                    self.inbox.next_turn.remove(index);
+                    self.publish_queue_updated();
+                    return Ok(());
+                }
+                if self
+                    .inbox
+                    .interrupt_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.id == item_id)
+                {
+                    self.inbox.interrupt_prompt = None;
+                    self.publish_queue_updated();
+                    return Ok(());
+                }
+                Err(CommandError::new(
+                    "QUEUE_ITEM_NOT_FOUND",
+                    "Prompt is no longer waiting in the inbox",
+                ))
+            }
+            "steer" => {
+                if self.inbox.next_step.iter().any(|p| p.id == item_id) {
+                    return Ok(());
+                }
+                let Some(index) = self.inbox.next_turn.iter().position(|p| p.id == item_id) else {
+                    return Err(CommandError::new(
+                        "QUEUE_ITEM_NOT_FOUND",
+                        "Prompt is no longer waiting in the inbox",
+                    ));
+                };
+                let Some(steer_inbox) = self.turn.as_ref().map(|turn| turn.steer_inbox.clone())
+                else {
+                    return Err(CommandError::new(
+                        "QUEUE_ITEM_CLAIMED",
+                        "No running turn can take this steer",
+                    ));
+                };
+                let Some(mut prompt) = self.inbox.next_turn.remove(index) else {
+                    return Ok(());
+                };
+                prompt.mode = SendMode::Steer;
+                push_steer_inbox(&steer_inbox, &prompt);
+                self.inbox.next_step.push_back(prompt);
+                self.publish_queue_updated();
+                Ok(())
+            }
+            other => Err(CommandError::new(
+                "QUEUE_ACTION_UNSUPPORTED",
+                format!("Unsupported queue action: {other}"),
+            )),
+        }
     }
 
     async fn start_regenerate(
@@ -1117,6 +1623,7 @@ impl SessionActor {
         run_id: Option<String>,
     ) -> Result<(), CommandError> {
         let agent = self.agent.as_mut().expect("checked above");
+        let supports_image_input = agent.supports_image_input();
         let mut image_history: Vec<ChatMessage> = agent
             .history()
             .iter()
@@ -1136,6 +1643,7 @@ impl SessionActor {
         agent.set_turn_id(Some(turn_id.clone()));
         let cancel_token = CancellationToken::new();
         let started_at = Utc::now();
+        let steer_inbox: SteerInbox = Arc::new(StdMutex::new(VecDeque::new()));
         if let Some(backend) = &self.state.session_backend {
             let _ = backend.set_session_state(&self.info.session_key, "running", Some(&turn_id));
         }
@@ -1157,6 +1665,8 @@ impl SessionActor {
             debug_prompt: None,
             placeholder_saved: false,
             last_partial_save: Instant::now(),
+            supports_image_input,
+            steer_inbox: steer_inbox.clone(),
         });
 
         self.publish_event(
@@ -1202,15 +1712,17 @@ impl SessionActor {
                 }
             });
             let result = agent
-                .turn_streamed_with_media(
+                .turn_streamed_with_media_and_steer_outcome(
                     &content,
                     attachments,
                     media,
                     event_tx,
                     Some(cancel_token),
                     debug,
+                    steer_inbox,
                 )
-                .await;
+                .await
+                .map(|outcome| outcome.text);
             let _ = forward.await;
             let _ = cmd_tx.send(SessionCommand::TurnFinished {
                 turn_id: turn_id_task,
@@ -1430,6 +1942,35 @@ impl SessionActor {
                     "message": message,
                 }),
             ),
+            TurnEvent::UserMessagePrepared { content } => {
+                if let Some(backend) = &self.state.session_backend {
+                    let _ = backend.update_last_user_content(&self.info.session_key, &content);
+                }
+            }
+            TurnEvent::SteerInjected { id, message } => {
+                let mut removed = None;
+                if let Some(index) = self.inbox.next_step.iter().position(|p| p.id == id) {
+                    removed = self.inbox.next_step.remove(index);
+                }
+                if let Some(backend) = &self.state.session_backend {
+                    let _ = backend.append(&self.info.session_key, &message);
+                    self.history_version = backend.history_version(&self.info.session_key);
+                }
+                if removed.is_some() {
+                    self.publish_queue_updated();
+                }
+                if let Some(prompt) = removed {
+                    self.publish_event(
+                        Some(&turn_id),
+                        json!({
+                            "type": "user_message_injected",
+                            "request_id": prompt.request_id,
+                            "item_id": prompt.id,
+                            "content": prompt.display_content,
+                        }),
+                    );
+                }
+            }
         }
     }
 
@@ -1920,6 +2461,7 @@ impl SessionActor {
                 image_context_omitted_ids: turn.image_context_omitted_ids.clone(),
                 debug_prompt: turn.debug_prompt.clone(),
             }),
+            inbox: self.inbox.items_json(),
         }
     }
 
@@ -1967,6 +2509,30 @@ impl SessionActor {
             self.agent = Some(agent);
             self.finish_delete().await;
             return;
+        }
+
+        // Steering prompts that arrived too late for any step boundary run as
+        // the next queued turn instead of being dropped.
+        let leftover_ids: Vec<String> = {
+            let mut queue = turn
+                .steer_inbox
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            queue.drain(..).map(|message| message.id).collect()
+        };
+        if !leftover_ids.is_empty() {
+            let mut moved = VecDeque::new();
+            for id in leftover_ids {
+                if let Some(index) = self.inbox.next_step.iter().position(|p| p.id == id)
+                    && let Some(item) = self.inbox.next_step.remove(index)
+                {
+                    moved.push_back(item);
+                }
+            }
+            while let Some(item) = moved.pop_back() {
+                self.inbox.next_turn.push_front(item);
+            }
+            self.publish_queue_updated();
         }
 
         let key = self.info.session_key.clone();
@@ -2027,9 +2593,11 @@ impl SessionActor {
             self.publish_event(Some(&turn.turn_id), json!({"type": "aborted"}));
             self.publish_event(None, json!({"type": "agent_end"}));
             self.agent = Some(agent);
+            self.dispatch_next_prompt().await;
             return;
         }
 
+        let mut dispatch_next = false;
         match result {
             Ok(response) => {
                 let final_response = if turn.accumulated_text.is_empty() {
@@ -2082,6 +2650,7 @@ impl SessionActor {
                 );
                 self.publish_event(None, json!({"type": "agent_end"}));
                 self.maybe_spawn_title(&turn.user_content, &final_response, &key);
+                dispatch_next = true;
             }
             Err(error) => {
                 // Persist the interrupted turn whenever any progress was made
@@ -2163,6 +2732,9 @@ impl SessionActor {
             }
         }
         self.agent = Some(agent);
+        if dispatch_next {
+            self.dispatch_next_prompt().await;
+        }
     }
 
     fn enter_persistence_error(

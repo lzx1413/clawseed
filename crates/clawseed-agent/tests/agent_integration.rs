@@ -253,3 +253,119 @@ async fn e2e_multi_turn_history_fidelity() {
         matches!(&history[6], ConversationMessage::Chat(c) if c.role == "assistant" && c.content == "response 3")
     );
 }
+
+struct SteeringTool {
+    inbox: clawseed_agent::agent::SteerInbox,
+}
+
+#[async_trait::async_trait]
+impl clawseed_api::tool::Tool for SteeringTool {
+    fn name(&self) -> &str {
+        "steer_test"
+    }
+    fn description(&self) -> &str {
+        "Push a steering prompt while the turn runs"
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> anyhow::Result<clawseed_api::tool::ToolResult> {
+        self.inbox
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(clawseed_agent::agent::SteerMessage {
+                id: "steer-1".into(),
+                request_id: "req-steer".into(),
+                content: "steer now".into(),
+                attachments: Vec::new(),
+                media: Vec::new(),
+            });
+        Ok(clawseed_api::tool::ToolResult {
+            success: true,
+            output: "ok".into(),
+            error: None,
+            media: Vec::new(),
+            presentation: None,
+        })
+    }
+}
+
+/// A steering prompt appended at the next step keeps the system prompt and
+/// prior request messages as an exact prefix (prompt-cache append-only), and
+/// appears exactly once in the next provider request.
+#[tokio::test]
+async fn steer_injection_preserves_prompt_prefix_and_appends_once() {
+    use clawseed_agent::agent::{SteerInbox, TurnEvent};
+    use std::sync::{Arc, Mutex};
+
+    let (provider, recorded) = RecordingProvider::new(vec![
+        tool_response(vec![ToolCall {
+            id: "tc_steer".into(),
+            name: "steer_test".into(),
+            arguments: "{}".into(),
+        }]),
+        text_response("after steer"),
+    ]);
+    let inbox: SteerInbox = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let mut agent = build_recording_agent(
+        Box::new(provider),
+        vec![Box::new(SteeringTool {
+            inbox: inbox.clone(),
+        })],
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<TurnEvent>(64);
+    let outcome = agent
+        .turn_streamed_with_media_and_steer_outcome(
+            "first",
+            Vec::new(),
+            Vec::new(),
+            tx,
+            None,
+            false,
+            inbox,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.text, "after steer");
+
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(format!("{event:?}"));
+    }
+    let events = events.join("\n");
+    assert!(events.contains("SteerInjected"), "{events}");
+    assert!(events.contains("steer now"), "{events}");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "one request per model step");
+    let first_messages = &requests[0];
+    let second_messages = &requests[1];
+    assert!(
+        second_messages.len() >= first_messages.len(),
+        "second request must extend the first"
+    );
+    let first_prefix = serde_json::to_value(&first_messages[..]).unwrap();
+    let second_prefix = serde_json::to_value(&second_messages[..first_messages.len()]).unwrap();
+    assert_eq!(
+        second_prefix, first_prefix,
+        "prior request messages must remain an exact prefix"
+    );
+    let system_first = first_messages.iter().find(|m| m.role == "system").unwrap();
+    let system_second = second_messages.iter().find(|m| m.role == "system").unwrap();
+    assert_eq!(system_first.content, system_second.content);
+
+    let steer_messages: Vec<_> = second_messages
+        .iter()
+        .filter(|m| m.role == "user" && m.content.contains("steer now"))
+        .collect();
+    assert_eq!(steer_messages.len(), 1, "steer must appear exactly once");
+    assert!(
+        second_messages
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains("first"))
+    );
+}

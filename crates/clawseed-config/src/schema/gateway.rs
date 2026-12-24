@@ -105,6 +105,10 @@ pub struct GatewayConfig {
     /// Maximum bytes per snapshot frame before it is split into chunks.
     #[serde(default = "default_snapshot_chunk_bytes")]
     pub snapshot_chunk_bytes: usize,
+
+    /// Maximum waiting prompts kept in a session inbox (queue + steering).
+    #[serde(default = "default_inbox_max_depth")]
+    pub inbox_max_depth: usize,
 }
 
 /// Pairing dashboard configuration.
@@ -179,6 +183,9 @@ fn default_subscriber_queue_capacity() -> usize {
 fn default_snapshot_chunk_bytes() -> usize {
     256 * 1024
 }
+fn default_inbox_max_depth() -> usize {
+    16
+}
 fn default_true() -> bool {
     true
 }
@@ -210,6 +217,7 @@ impl Default for GatewayConfig {
             event_ring_max_bytes: default_event_ring_max_bytes(),
             subscriber_queue_capacity: default_subscriber_queue_capacity(),
             snapshot_chunk_bytes: default_snapshot_chunk_bytes(),
+            inbox_max_depth: default_inbox_max_depth(),
         }
     }
 }

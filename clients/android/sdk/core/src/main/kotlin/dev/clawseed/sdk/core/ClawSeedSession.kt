@@ -3,6 +3,7 @@ package dev.clawseed.sdk.core
 import dev.clawseed.sdk.core.client.GatewayClient
 import dev.clawseed.sdk.core.model.ChatEvent
 import dev.clawseed.sdk.core.model.ConnectionState
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.sdk.core.model.SessionInfo
 import dev.clawseed.sdk.core.tool.ToolRegistry
 import kotlinx.serialization.json.JsonElement
@@ -58,10 +59,29 @@ interface ClawSeedSession : Closeable {
         check(mediaIds.isEmpty()) { "This session implementation does not support media" }
         sendMessage(content, debug)
     }
+    /** Sends a message with an explicit delivery mode and idempotency id. */
+    fun sendMessage(
+        content: String,
+        debug: Boolean,
+        mediaIds: List<String>,
+        mode: SendMode?,
+        requestId: String?,
+        runId: String? = null,
+    ) {
+        sendMessage(content, debug, mediaIds)
+    }
+    /** Removes or steers a waiting prompt in the session inbox. */
+    fun updateQueue(itemId: String, action: String) {
+        error("This session implementation does not support queued prompts")
+    }
     /** Requests the agent to regenerate its last response. */
     fun regenerate(debug: Boolean = false)
     /** Requests cancellation of the current agent turn. */
     suspend fun abort()
+    /** Requests cancellation of a specific turn; late duplicates are ignored. */
+    suspend fun abortTurn(turnId: String?) {
+        abort()
+    }
     /** Answers a pending structured question from the agent. */
     fun answerQuestion(request: ChatEvent.AskUserRequested, status: String, answer: JsonElement? = null) {
         error("This session implementation does not support structured questions")

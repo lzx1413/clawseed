@@ -2,6 +2,7 @@ package dev.clawseed.sdk.core.client
 
 import dev.clawseed.sdk.core.model.ChatEvent
 import dev.clawseed.sdk.core.model.ConnectionState
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.sdk.core.tool.ToolAsset
 import dev.clawseed.sdk.core.tool.ToolRegistry
 import dev.clawseed.sdk.core.tool.ToolResult
@@ -179,7 +180,14 @@ internal class ChatClient(
         webSocket?.send(msg)
     }
 
-    fun sendMessage(content: String, debug: Boolean = false, runId: String? = null, mediaIds: List<String> = emptyList()) {
+    fun sendMessage(
+        content: String,
+        debug: Boolean = false,
+        runId: String? = null,
+        mediaIds: List<String> = emptyList(),
+        mode: SendMode? = null,
+        requestId: String? = null,
+    ) {
         require(mediaIds.size <= dev.clawseed.sdk.core.model.MediaLimits.MAX_MESSAGE_MEDIA) { "At most 8 media items may be attached" }
         require(content.isNotBlank() || mediaIds.isNotEmpty()) { "Message cannot be empty" }
         val state = _connectionState.value
@@ -195,6 +203,8 @@ internal class ChatClient(
             })
             if (debug) put("debug", true)
             runId?.let { put("run_id", it) }
+            requestId?.let { put("request_id", it) }
+            mode?.let { put("mode", it.wire) }
         }.toString()
         if (state == ConnectionState.CONNECTED) {
             check(webSocket?.send(msg) == true) { "WebSocket rejected message" }
@@ -203,12 +213,22 @@ internal class ChatClient(
         }
     }
 
-    fun sendAbort() {
+    fun sendQueueUpdate(itemId: String, action: String) {
+        val msg = buildJsonObject {
+            put("type", "queue_update")
+            put("item_id", itemId)
+            put("action", buildJsonObject { put("kind", action) })
+        }.toString()
+        webSocket?.send(msg)
+    }
+
+    fun sendAbort(turnId: String? = null): Boolean {
         cancelActiveToolCalls()
         val msg = buildJsonObject {
             put("type", "abort")
+            turnId?.takeIf { it.isNotBlank() }?.let { put("turn_id", it) }
         }.toString()
-        webSocket?.send(msg)
+        return webSocket?.send(msg) == true
     }
 
     fun sendAskUserResponse(

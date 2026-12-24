@@ -35,6 +35,8 @@ import dev.clawseed.sdk.android.ChatSessionStore
 import dev.clawseed.sdk.core.ClawSeedSession
 import dev.clawseed.sdk.core.model.ConnectionState
 import dev.clawseed.sdk.core.model.ChatEvent
+import dev.clawseed.sdk.core.model.PendingPrompt
+import dev.clawseed.sdk.core.model.SendMode
 import dev.clawseed.sdk.core.model.ContentBlock
 import dev.clawseed.sdk.core.model.PersonaInfo
 import dev.clawseed.sdk.core.model.SessionMessage
@@ -157,6 +159,8 @@ data class ChatUiState(
     val questionSubmitting: Boolean = false,
     /** Pending tool permission card for the active session. */
     val pendingApproval: ChatEvent.ApprovalRequested? = null,
+    /** Prompts waiting in the server inbox (steering/queued) or failed local sends. */
+    val pendingPrompts: List<PendingPrompt> = emptyList(),
     /** Whether this conversation auto-allows future tool approvals. */
     val approvalAutoApprove: Boolean = false,
     val speechOutputEnabled: Boolean = false,
@@ -190,6 +194,7 @@ internal data class SessionSlot(
     var pendingQuestion: ChatEvent.AskUserRequested? = null,
     var questionSubmitting: Boolean = false,
     var pendingApproval: ChatEvent.ApprovalRequested? = null,
+    var pendingPrompts: List<PendingPrompt> = emptyList(),
     var approvalAutoApprove: Boolean = false,
     val onGenerationStateChanged: (Boolean) -> Unit = {},
     val storeHandle: ChatSessionStore.SessionHandle? = null,
@@ -203,7 +208,7 @@ internal data class SessionSlot(
 
     fun messages(): List<ChatEntry> = history + mapAccumulatedToEntries(accumulator.messages.value, generating = accumulator.isGenerating.value).first
 
-    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(), runId: String? = null): Boolean {
+    fun sendMessage(content: String, debug: Boolean = false, expectedSessionId: String? = null, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList(), runId: String? = null, mode: SendMode = SendMode.NOW): Boolean {
         val handle = storeHandle
         if (handle != null) {
             return handle.sendMessage(
@@ -213,6 +218,7 @@ internal data class SessionSlot(
                 media = media,
                 runId = runId,
                 expectedSessionId = expectedSessionId,
+                mode = mode,
             )
         }
         if ((content.isBlank() && media.isEmpty()) || accumulator.isGenerating.value || session.connectionState.value != ConnectionState.CONNECTED) return false
@@ -1426,6 +1432,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             slot.pendingQuestion = handle.pendingQuestion.value
             slot.questionSubmitting = handle.questionSubmitting.value
             slot.pendingApproval = handle.pendingApproval.value
+            slot.pendingPrompts = handle.pendingPrompts.value
             slot.approvalAutoApprove = handle.approvalAutoApprove.value
             viewModelScope.launch {
                 val entries = withContext(Dispatchers.Default) {
@@ -1470,6 +1477,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
             pendingQuestion = slot.pendingQuestion,
             questionSubmitting = slot.questionSubmitting,
             pendingApproval = slot.pendingApproval,
+            pendingPrompts = slot.pendingPrompts,
             approvalAutoApprove = slot.approvalAutoApprove,
         )
 
@@ -1532,6 +1540,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     pendingQuestion = handle?.pendingQuestion?.value ?: session.pendingQuestion.value,
                     questionSubmitting = handle?.questionSubmitting?.value ?: false,
                     pendingApproval = handle?.pendingApproval?.value,
+                    pendingPrompts = handle?.pendingPrompts?.value ?: emptyList(),
                     approvalAutoApprove = handle?.approvalAutoApprove?.value ?: false,
                     storeHandle = handle,
                 )
@@ -1817,6 +1826,14 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 }
             }
             launch {
+                handle.pendingPrompts.collect { prompts ->
+                    slot.pendingPrompts = prompts
+                    if (currentSlot === slot) {
+                        _uiState.value = _uiState.value.copy(pendingPrompts = prompts)
+                    }
+                }
+            }
+            launch {
                 handle.pendingApproval.collect { request ->
                     slot.pendingApproval = request
                     if (currentSlot === slot) {
@@ -1977,8 +1994,35 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
         }
     }
 
-    fun sendMessage(content: String, expectedSessionId: String? = null): Boolean =
-        currentSlot?.sendMessage(content, debugEnabled, expectedSessionId) ?: false
+    fun sendMessage(
+        content: String,
+        expectedSessionId: String? = null,
+        mode: SendMode = SendMode.NOW,
+    ): Boolean = currentSlot?.sendMessage(content, debugEnabled, expectedSessionId, mode = mode) ?: false
+
+    /** Takes a waiting prompt out of the server inbox or moves it to the running turn. */
+    fun updateQueuedPrompt(prompt: PendingPrompt, action: String): Boolean {
+        val itemId = prompt.itemId ?: return false
+        val slot = currentSlot ?: return false
+        val handle = slot.storeHandle
+        return if (handle != null) {
+            handle.updateQueue(itemId, action, slot.session)
+        } else {
+            runCatching { slot.session.updateQueue(itemId, action) }.isSuccess
+        }
+    }
+
+    /** Sends a waiting prompt immediately: stops the turn (if running) and removes the old queue item. */
+    fun sendQueuedPromptNow(prompt: PendingPrompt): Boolean {
+        val slot = currentSlot ?: return false
+        if (prompt.itemId != null && !updateQueuedPrompt(prompt, "remove")) return false
+        slot.pendingPrompts = slot.pendingPrompts.filterNot { it.requestId == prompt.requestId }
+        if (currentSlot === slot) {
+            _uiState.value = _uiState.value.copy(pendingPrompts = slot.pendingPrompts)
+        }
+        val mode = if (accumulator?.isGenerating?.value == true) SendMode.INTERRUPT else SendMode.NOW
+        return sendMessage(prompt.content, slot.session.sessionInfo.value?.sessionId, mode)
+    }
 
     /** Execute a scheduled task "Run now" inside the session the user just opened. */
     fun startManualTaskRun(request: ManualTaskRunRequest) {

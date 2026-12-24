@@ -16,7 +16,8 @@ use clawseed_api::tool::Tool;
 use clawseed_api::tool_registry::{ToolRegistry, ToolSource};
 use clawseed_api::user_profile::{ProfileItem, UserContext, UserProfileStore};
 use clawseed_config::schema::{AutonomyLevel, IdentityConfig};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 mod metrics;
 mod state;
@@ -142,7 +143,32 @@ pub enum TurnEvent {
         before_tokens: usize,
         message: String,
     },
+    /// The initial user message of a turn is fully enriched (timestamp,
+    /// dynamic context, recalled memory) and ready to be persisted.
+    UserMessagePrepared {
+        content: String,
+    },
+    /// A steering prompt was appended to history as a user message at a safe
+    /// step boundary. Carries the enriched message exactly as sent.
+    SteerInjected {
+        id: String,
+        message: clawseed_api::provider::ChatMessage,
+    },
 }
+
+/// A prompt queued to be injected into the running turn at its next step.
+#[derive(Debug, Clone)]
+pub struct SteerMessage {
+    pub id: String,
+    pub request_id: String,
+    pub content: String,
+    pub attachments: Vec<clawseed_api::provider::ImageAttachment>,
+    pub media: Vec<clawseed_api::media::MediaRef>,
+}
+
+/// Shared inbox the gateway pushes steering prompts into and the turn drains
+/// at safe boundaries. Unconsumed prompts remain for the gateway to requeue.
+pub type SteerInbox = Arc<Mutex<VecDeque<SteerMessage>>>;
 
 /// Per-section hashes of mutable context last injected into user history.
 /// `None` means no marker has been observed for that section yet; `"-"` means

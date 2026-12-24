@@ -1119,4 +1119,20 @@
     <string name="permission_status_system_settings">系统设置</string>
     <string name="permission_status_unknown">未知</string>
     <string name="background_network_restricted_hint">后台期间系统限制了 ClawSeed 的后台网络。可前往 权限管理 → 后台网络 查看。</string>
+    <string name="chat_send_mode">发送方式</string>
+    <string name="chat_mode_steer">插话</string>
+    <string name="chat_mode_steer_hint">不打断，AI 下一步会看到</string>
+    <string name="chat_mode_queue">排队</string>
+    <string name="chat_mode_queue_hint">本轮结束后发送</string>
+    <string name="chat_mode_interrupt">中断并发送</string>
+    <string name="chat_mode_interrupt_hint">停止当前任务，先处理这条</string>
+    <string name="chat_pending_queued">排队中 · 本轮结束后发送</string>
+    <string name="chat_pending_steering">插话 · 下一步生效</string>
+    <string name="chat_pending_stopping">正在停止本轮</string>
+    <string name="chat_pending_sending">发送中…</string>
+    <string name="chat_pending_failed">发送失败</string>
+    <string name="chat_pending_retry">重试</string>
+    <string name="chat_send_now">立即发送</string>
+    <string name="chat_steer_instead">改为插话</string>
+    <string name="chat_withdraw">撤回</string>
 </resources>

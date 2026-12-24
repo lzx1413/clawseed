@@ -1,6 +1,7 @@
 package dev.clawseed.sdk.core.model
 
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,25 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** How a message sent while a turn is running reaches the agent. */
+enum class SendMode(val wire: String) {
+    NOW("now"),
+    STEER("steer"),
+    QUEUE("queue"),
+    INTERRUPT("interrupt"),
+}
+
+/** A prompt waiting in the session inbox (or optimistically shown before ack). */
+data class PendingPrompt(
+    val requestId: String,
+    val itemId: String? = null,
+    val content: String,
+    val mode: String = "steer",
+    val slot: String? = null,
+    val status: String = "sending",
+    val error: String? = null,
+)
 
 /** Streaming events emitted by the ClawSeed gateway chat protocol. */
 sealed class ChatEvent {
@@ -119,6 +139,7 @@ sealed class ChatEvent {
         val historyVersion: Long = 0,
         val activeTurn: ActiveTurn? = null,
         val approvalAutoApprove: Boolean = false,
+        val inbox: List<PendingPrompt> = emptyList(),
     ) : ChatEvent()
 
     /** One fragment of an oversized snapshot; ChatClient reassembles chunks. */
@@ -263,6 +284,30 @@ sealed class ChatEvent {
         val message: String,
     ) : ChatEvent()
 
+    data class MessageAck(
+        val requestId: String,
+        val itemId: String? = null,
+        val status: String,
+        val error: String? = null,
+        val code: String? = null,
+    ) : ChatEvent()
+
+    data class QueueUpdated(
+        val inbox: List<PendingPrompt>,
+    ) : ChatEvent()
+
+    data class QueueUpdateAck(
+        val status: String,
+        val error: String? = null,
+        val code: String? = null,
+    ) : ChatEvent()
+
+    data class UserMessageInjected(
+        val requestId: String? = null,
+        val itemId: String? = null,
+        val content: String,
+    ) : ChatEvent()
+
     companion object {
         fun parse(text: String, json: kotlinx.serialization.json.Json): ChatEvent? {
             val element = runCatching { json.parseToJsonElement(text) }.getOrElse {
@@ -403,6 +448,26 @@ sealed class ChatEvent {
                     id = obj["id"]?.jsonPrimitive?.content ?: "",
                 )
                 "chunk_reset" -> ChunkReset()
+                "message_ack" -> MessageAck(
+                    requestId = obj["request_id"]?.jsonPrimitive?.content ?: "",
+                    itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    status = obj["status"]?.jsonPrimitive?.content ?: "failed",
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull,
+                )
+                "queue_updated" -> QueueUpdated(
+                    inbox = parseInbox(obj["inbox"]),
+                )
+                "queue_update_ack" -> QueueUpdateAck(
+                    status = obj["status"]?.jsonPrimitive?.content ?: "ok",
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull,
+                )
+                "user_message_injected" -> UserMessageInjected(
+                    requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() },
+                    content = obj["content"]?.jsonPrimitive?.content ?: "",
+                )
                 "aborted" -> Aborted()
                 "abort_ack" -> Aborted()
                 "title_updated" -> TitleUpdated(obj["title"]?.jsonPrimitive?.content ?: "")
@@ -440,6 +505,22 @@ sealed class ChatEvent {
             parsed.wireSeq = obj["seq"]?.jsonPrimitive?.longOrNull
             parsed.wireTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
             return parsed
+        }
+
+        private fun parseInbox(value: JsonElement?): List<PendingPrompt> {
+            val array = value?.takeUnless { it is JsonNull }?.let { runCatching { it.jsonArray }.getOrNull() } ?: return emptyList()
+            return array.mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                PendingPrompt(
+                    requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: id,
+                    itemId = id,
+                    content = obj["content"]?.jsonPrimitive?.content ?: "",
+                    mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "queue",
+                    slot = obj["slot"]?.jsonPrimitive?.contentOrNull,
+                    status = if (obj["mode"]?.jsonPrimitive?.contentOrNull == "interrupt") "stopping" else "queued",
+                )
+            }
         }
 
         private fun parseAskUserRequest(obj: JsonObject, kindKey: String = "kind"): AskUserRequested {
@@ -513,6 +594,7 @@ sealed class ChatEvent {
                 historyVersion = obj["history_version"]?.jsonPrimitive?.longOrNull ?: 0,
                 activeTurn = activeTurn,
                 approvalAutoApprove = obj["approval_auto_approve"]?.jsonPrimitive?.booleanOrNull ?: false,
+                inbox = parseInbox(obj["inbox"]),
             )
         }
     }

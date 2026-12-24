@@ -821,6 +821,18 @@ impl SessionBackend for SqliteSessionBackend {
         Ok(())
     }
 
+    fn update_last_user_content(&self, session_key: &str, content: &str) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        conn.execute(
+            "UPDATE messages SET content = ?1 WHERE id = (
+                SELECT id FROM messages WHERE session_key = ?2 AND role = 'user' ORDER BY id DESC LIMIT 1
+            )",
+            params![content, session_key],
+        )?;
+        Ok(())
+    }
+
     fn append_streaming_placeholder(
         &self,
         session_key: &str,

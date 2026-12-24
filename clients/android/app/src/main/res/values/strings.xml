@@ -1125,4 +1125,20 @@
     <string name="permission_status_system_settings">System settings</string>
     <string name="permission_status_unknown">Unknown</string>
     <string name="background_network_restricted_hint">The system restricted ClawSeed background network while the app was in the background. Open Permission management → Background network to review.</string>
+    <string name="chat_send_mode">Send mode</string>
+    <string name="chat_mode_steer">Steer</string>
+    <string name="chat_mode_steer_hint">The AI sees it at its next step, without interrupting</string>
+    <string name="chat_mode_queue">Queue</string>
+    <string name="chat_mode_queue_hint">Send after this turn ends</string>
+    <string name="chat_mode_interrupt">Interrupt and send</string>
+    <string name="chat_mode_interrupt_hint">Stop the current turn and handle this first</string>
+    <string name="chat_pending_queued">Queued · after this turn</string>
+    <string name="chat_pending_steering">Steering · next step</string>
+    <string name="chat_pending_stopping">Stopping this turn</string>
+    <string name="chat_pending_sending">Sending…</string>
+    <string name="chat_pending_failed">Send failed</string>
+    <string name="chat_pending_retry">Retry</string>
+    <string name="chat_send_now">Send now</string>
+    <string name="chat_steer_instead">Steer instead</string>
+    <string name="chat_withdraw">Withdraw</string>
 </resources>

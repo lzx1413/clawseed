@@ -294,6 +294,18 @@ class ChatAccumulator(private val session: ClawSeedSession) {
     /** Records a local user message so UI state stays aligned with sent input.
      *  Clears streaming buffers defensively — a new user turn always starts fresh,
      *  preventing any residual content from a previous turn leaking into the next. */
+    /** Appends a user message that arrived mid-turn (steer/queued dispatch)
+     *  without resetting the active turn or its streaming buffers. */
+    fun appendInjectedUserMessage(content: String, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()) {
+        closeThinkingBlock()
+        append(AccumulatedMessage.User(
+            id = nextId(),
+            timestamp = System.currentTimeMillis(),
+            content = content,
+            media = media,
+        ))
+    }
+
     fun addUserMessage(content: String, media: List<dev.clawseed.sdk.core.model.MediaRef> = emptyList()) {
         beginTurn()
         append(AccumulatedMessage.User(
@@ -358,6 +370,11 @@ class ChatAccumulator(private val session: ClawSeedSession) {
 
     fun clearError() {
         _error.value = null
+    }
+
+    /** Surface a non-turn error (for example a rejected queue action). */
+    fun setError(message: String) {
+        _error.value = message
     }
 
     fun failTurn(message: String) {
@@ -579,6 +596,10 @@ class ChatAccumulator(private val session: ClawSeedSession) {
             is ChatEvent.TransportNotice,
             is ChatEvent.AgentStarted,
             is ChatEvent.AgentEnded,
+            is ChatEvent.MessageAck,
+            is ChatEvent.QueueUpdated,
+            is ChatEvent.QueueUpdateAck,
+            is ChatEvent.UserMessageInjected,
             is ChatEvent.UnknownEvent -> {}
         }
     }
