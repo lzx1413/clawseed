@@ -813,6 +813,11 @@ impl SessionBackend for SqliteSessionBackend {
             )",
             params![message.content, session_key],
         )?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE sessions SET last_activity = ?1, history_version = history_version + 1 WHERE session_key = ?2",
+            params![now, session_key],
+        )?;
         Ok(())
     }
 

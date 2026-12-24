@@ -75,4 +75,16 @@ class EnrichmentPrefixTest {
         assertEquals("hello", (entries.first() as ChatEntry.UserMessage).content)
     }
 
+    @Test fun repairsCorruptedContextTailFromFailedRegenerate() {
+        val corrupted = "[2026-12-24 10:11:12 CST] response_style: \"concise\"\n" +
+            "</user_profile_data>\n[/Context]\n\n" +
+            "[2026-12-19 22:52:38 +08:00] 你好"
+        assertEquals("你好", stripEnrichmentPrefixes(corrupted))
+
+        val corruptedUpdate = contextUpdateBlock +
+            "[2026-12-24 10:11:12 CST] response_style: \"concise\"\n[/Context update]\n\n" +
+            "[2026-12-19 22:52:38 +08:00] hello"
+        assertEquals("hello", stripEnrichmentPrefixes(corruptedUpdate))
+    }
+
 }

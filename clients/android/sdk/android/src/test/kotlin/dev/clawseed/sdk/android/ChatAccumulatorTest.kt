@@ -505,6 +505,78 @@ class ChatAccumulatorTest {
         assertEquals(1, users.size)
     }
 
+    @Test
+    fun snapshotContinuesInFlightThinkingBlock() = runTest {
+        val session = FakeSession()
+        val accumulator = ChatAccumulator(session)
+        accumulator.startIn(backgroundScope)
+        runCurrent()
+
+        accumulator.applySnapshot(
+            ChatEvent.ActiveTurn(
+                text = "",
+                thinking = "plan",
+                timeline = listOf(
+                    kotlinx.serialization.json.Json.parseToJsonElement(
+                        """{"kind":"thinking","content":"plan"}""",
+                    ),
+                ),
+                pendingQuestion = null,
+                metrics = null,
+                imageContextOmittedIds = emptyList(),
+                debugPrompt = null,
+            ),
+            running = true,
+        )
+        val restored = accumulator.messages.value.filterIsInstance<AccumulatedMessage.Thinking>().single()
+        assertEquals("plan", restored.content)
+        assertEquals(true, restored.active)
+
+        session.emit(ChatEvent.ThinkingChunk(" more"))
+        runCurrent()
+        val thinking = accumulator.messages.value.filterIsInstance<AccumulatedMessage.Thinking>()
+        assertEquals(1, thinking.size)
+        assertEquals("plan more", thinking.single().content)
+        assertEquals(true, thinking.single().active)
+        assertEquals("plan more", accumulator.thinkingContent.value)
+
+        session.emit(ChatEvent.Done("answer"))
+        runCurrent()
+        val finished = accumulator.messages.value.filterIsInstance<AccumulatedMessage.Thinking>().single()
+        assertEquals(false, finished.active)
+        assertEquals("plan more", finished.content)
+    }
+
+    @Test
+    fun snapshotRestoresThinkingWhenTimelineOmitsIt() = runTest {
+        val session = FakeSession()
+        val accumulator = ChatAccumulator(session)
+        accumulator.startIn(backgroundScope)
+        runCurrent()
+
+        accumulator.applySnapshot(
+            ChatEvent.ActiveTurn(
+                text = "",
+                thinking = "legacy plan",
+                timeline = emptyList(),
+                pendingQuestion = null,
+                metrics = null,
+                imageContextOmittedIds = emptyList(),
+                debugPrompt = null,
+            ),
+            running = true,
+        )
+        val thinking = accumulator.messages.value.filterIsInstance<AccumulatedMessage.Thinking>().single()
+        assertEquals("legacy plan", thinking.content)
+        assertEquals(true, thinking.active)
+        session.emit(ChatEvent.ThinkingChunk(" tail"))
+        runCurrent()
+        assertEquals(
+            "legacy plan tail",
+            accumulator.messages.value.filterIsInstance<AccumulatedMessage.Thinking>().single().content,
+        )
+    }
+
     private class FakeSession : ClawSeedSession {
         private val mutableEvents = MutableSharedFlow<ChatEvent>(extraBufferCapacity = 16)
         private val mutableConnectionState = MutableStateFlow(ConnectionState.CONNECTED)

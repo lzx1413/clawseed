@@ -79,10 +79,15 @@ impl Memory for MockMemory {
 
 #[derive(Clone)]
 enum MockReply {
-    Text { chunks: Vec<String>, delay_ms: u64 },
+    Text {
+        chunks: Vec<String>,
+        delay_ms: u64,
+    },
     ToolCalls(Vec<clawseed_api::provider::ToolCall>),
     /// Emit reasoning then end the stream without a finish chunk.
-    ReasoningThenEof { reasoning: String },
+    ReasoningThenEof {
+        reasoning: String,
+    },
 }
 
 impl MockReply {
@@ -106,9 +111,7 @@ async fn mock_chat(State(queue): State<MockQueue>, body: String) -> impl IntoRes
     let (chunks, tool_calls, delay_ms, reasoning) = match reply {
         MockReply::Text { chunks, delay_ms } => (chunks, Vec::new(), delay_ms, None),
         MockReply::ToolCalls(calls) => (Vec::new(), calls, 0, None),
-        MockReply::ReasoningThenEof { reasoning } => {
-            (Vec::new(), Vec::new(), 0, Some(reasoning))
-        }
+        MockReply::ReasoningThenEof { reasoning } => (Vec::new(), Vec::new(), 0, Some(reasoning)),
     };
     let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
     if !is_stream {
@@ -1394,7 +1397,9 @@ async fn failed_reasoning_turn_persists_thinking_and_regenerate_recovers_raw_use
     .await
     .unwrap();
     let error = loop {
-        let value = next_json(&mut rx).await.expect("socket closed before error");
+        let value = next_json(&mut rx)
+            .await
+            .expect("socket closed before error");
         if value["type"] == "error" || value["type"] == "done" {
             break value;
         }
@@ -1446,9 +1451,25 @@ async fn failed_reasoning_turn_persists_thinking_and_regenerate_recovers_raw_use
         .rev()
         .find(|message| message.role == "user")
         .unwrap();
-    assert!(last_user.content.contains("explain 这个"), "{}", last_user.content);
-    assert!(!last_user.content.contains("[Context"), "{}", last_user.content);
-    assert!(!last_user.content.contains("[/Context"), "{}", last_user.content);
-    assert!(!last_user.content.contains("response.style"), "{}", last_user.content);
+    assert!(
+        last_user.content.contains("explain 这个"),
+        "{}",
+        last_user.content
+    );
+    assert!(
+        !last_user.content.contains("[Context"),
+        "{}",
+        last_user.content
+    );
+    assert!(
+        !last_user.content.contains("[/Context"),
+        "{}",
+        last_user.content
+    );
+    assert!(
+        !last_user.content.contains("response.style"),
+        "{}",
+        last_user.content
+    );
     assert_eq!(last_user.content.matches("explain 这个").count(), 1);
 }
