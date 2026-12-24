@@ -38,7 +38,7 @@ data class PersonaDraft(
     val memoryMode: String = "shared",
     val allowedTools: Set<String> = emptySet(),
     val deniedSkills: Set<String> = emptySet(),
-    /** Persona permission mode: readonly (default), supervised, or full. */
+    /** Persona permission mode: none, readonly (default), or full. */
     val permissionMode: String = "readonly",
 )
 
@@ -330,7 +330,7 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
             memoryMode = if (ns.isBlank()) "shared" else "isolated",
             allowedTools = effectiveAllowedTools(allowedTools, toolsConfigured, tools),
             deniedSkills = deniedSkills.toSet(),
-            permissionMode = permissionMode.takeIf { it in PERMISSION_MODES } ?: PERMISSION_MODES.first(),
+            permissionMode = normalizePermissionMode(permissionMode),
         )
     }
 
@@ -452,7 +452,7 @@ internal fun PersonaDraft.toUpsert(tools: List<ToolInfo> = emptyList()): Persona
         vision = vision,
         avatar = avatar.trim().ifEmpty { null },
         color = color.trim().ifEmpty { null },
-        permissionMode = permissionMode.takeIf { it in PERMISSION_MODES } ?: PERMISSION_MODES.first(),
+        permissionMode = normalizePermissionMode(permissionMode),
     )
 }
 
@@ -497,4 +497,11 @@ internal fun PersonaDetail.withChanges(
     )
 }
 
-internal val PERMISSION_MODES = listOf("readonly", "supervised", "full")
+internal val PERMISSION_MODES = listOf("none", "readonly", "full")
+
+internal fun normalizePermissionMode(mode: String): String = when (mode) {
+    in PERMISSION_MODES -> mode
+    // Legacy gateways returned "supervised" for the middle tier.
+    "supervised" -> "readonly"
+    else -> PERMISSION_MODES.first()
+}

@@ -320,7 +320,7 @@ Replaces the previous 300+ line match chain. Android/embedded scenarios can pass
 
 ## Security Model
 
-- **Autonomy levels**: `ReadOnly` / `Supervised` / `Full`
+- **Autonomy levels**: `None` / `ReadOnly` / `Full`
 - **SecurityPolicy**: Injected as a Hook — implements the `Hook` trait to globally intercept tool calls before execution (checking autonomy level, rate limits, command allowlists, path guards); always the first hook in the pipeline
 - **Command allowlists**: `allowed_commands` validates shell commands
 - **Path guards**: Blocks access to sensitive paths (`/etc/passwd`, `/root/.ssh`, etc.)

@@ -500,13 +500,9 @@ async fn run_prompt_with_permissions(
     (response, updates, server_requests)
 }
 
-fn supervised_mock_config(
-    workspace: &std::path::Path,
-    base_url: &str,
-    timeout_secs: u64,
-) -> Config {
+fn readonly_mock_config(workspace: &std::path::Path, base_url: &str, timeout_secs: u64) -> Config {
     let mut config = mock_provider_config(workspace, base_url);
-    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::ReadOnly;
     config.autonomy.auto_approve.clear();
     config.autonomy.always_ask.clear();
     config.acp.permission_timeout_secs = timeout_secs;
@@ -521,7 +517,7 @@ async fn permission_allow_once_executes_tool() {
     let base_url =
         start_mock_openai_script(tool_server_responses("touch allowed.txt", "call_1")).await;
     let mut client =
-        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+        start_server_with_config(readonly_mock_config(temp.path(), &base_url, 10)).await;
     client
         .request("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -556,7 +552,7 @@ async fn permission_reject_once_does_not_execute_tool() {
     let base_url =
         start_mock_openai_script(tool_server_responses("touch rejected.txt", "call_2")).await;
     let mut client =
-        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+        start_server_with_config(readonly_mock_config(temp.path(), &base_url, 10)).await;
     client
         .request("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -584,7 +580,7 @@ async fn permission_timeout_does_not_execute_tool() {
     let base_url =
         start_mock_openai_script(tool_server_responses("touch timed_out.txt", "call_3")).await;
     let mut client =
-        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 1)).await;
+        start_server_with_config(readonly_mock_config(temp.path(), &base_url, 1)).await;
     client
         .request("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -1666,7 +1662,7 @@ async fn allow_always_and_reject_always_are_remembered_for_session() {
     ));
     let base_url = start_mock_openai_script(script).await;
     let mut client =
-        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+        start_server_with_config(readonly_mock_config(temp.path(), &base_url, 10)).await;
     client
         .request("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -1709,7 +1705,7 @@ async fn allow_always_and_reject_always_are_remembered_for_session() {
     ));
     let base_url = start_mock_openai_script(script).await;
     let mut client =
-        start_server_with_config(supervised_mock_config(temp.path(), &base_url, 10)).await;
+        start_server_with_config(readonly_mock_config(temp.path(), &base_url, 10)).await;
     client
         .request("initialize", json!({ "protocolVersion": 1 }))
         .await;

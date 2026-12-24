@@ -929,8 +929,8 @@ private fun PersonaEditor(
             PersonaSection(title = stringResource(R.string.persona_permission_section)) {
                 ClawSeedSegmentedPill(
                     options = listOf(
+                        stringResource(R.string.persona_permission_none),
                         stringResource(R.string.persona_permission_readonly),
-                        stringResource(R.string.persona_permission_supervised),
                         stringResource(R.string.persona_permission_full),
                     ),
                     selectedIndex = PERMISSION_MODES.indexOf(draft.permissionMode).coerceAtLeast(0),
@@ -1248,7 +1248,7 @@ private fun PersonaDetail.toInfo(): PersonaInfo =
 @Composable
 private fun permissionModeLabel(mode: String): String = stringResource(
     when (mode) {
-        "supervised" -> R.string.persona_permission_supervised
+        "none" -> R.string.persona_permission_none
         "full" -> R.string.persona_permission_full
         else -> R.string.persona_permission_readonly
     },

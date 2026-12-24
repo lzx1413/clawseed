@@ -732,7 +732,11 @@ impl AgentBuilder {
             tool_writable_roots: Vec::new(),
             tool_bind_mounts: Vec::new(),
             platform_info: self.platform_info.unwrap_or_default(),
-            autonomy_level: self.autonomy_level.unwrap_or_default(),
+            // Builder callers that omit an explicit level are embedding the
+            // agent without an interactive approval gate (tests, scripts);
+            // keep their historical unrestricted behavior. Config-driven
+            // constructors always pass `config.autonomy.level`.
+            autonomy_level: self.autonomy_level.unwrap_or(AutonomyLevel::Full),
             identity_config: self.identity_config.unwrap_or_default(),
             auto_save: self.auto_save.unwrap_or(false),
             auto_recall: self.auto_recall.unwrap_or(true),

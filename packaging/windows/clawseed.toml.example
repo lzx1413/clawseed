@@ -16,7 +16,7 @@ base_url = "https://api.deepseek.com"
 # api_key = ""
 
 [autonomy]
-level = "supervised"
+level = "readonly"
 auto_approve = [
   "file_read",
   "memory_recall",

@@ -1447,6 +1447,7 @@ impl SessionActor {
         if !approval_required(
             &self.info.autonomy,
             &call.tool_name,
+            &call.arguments,
             self.approval_auto_approve,
         ) {
             if let Some(tx) = response_tx {

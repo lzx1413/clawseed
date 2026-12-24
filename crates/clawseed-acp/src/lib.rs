@@ -2257,7 +2257,7 @@ impl ToolApprovalGate for AcpApprovalGate {
         {
             return ApprovalDecision::Deny("rejected for this session".into());
         }
-        if !self.approvals.needs_approval(&call.name) {
+        if !self.approvals.needs_approval(&call.name, &call.arguments) {
             self.send_in_progress(call);
             return ApprovalDecision::Allow;
         }

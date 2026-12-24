@@ -55,29 +55,58 @@ struct ResolvedToolCall {
 }
 
 impl Agent {
-    async fn gate_denied(
+    async fn approval_denied(
         &self,
         tool_call_id: Option<String>,
         name: &str,
         arguments: &serde_json::Value,
     ) -> Option<ToolExecutionResult> {
-        let gate = self.approval_gate.as_ref()?;
-        let call = clawseed_api::hook::ToolCall {
-            id: tool_call_id.clone().unwrap_or_default(),
-            name: name.to_string(),
-            arguments: arguments.clone(),
-        };
-        match gate.request_approval(&call).await {
-            clawseed_api::hook::ApprovalDecision::Allow => None,
-            clawseed_api::hook::ApprovalDecision::Deny(reason) => Some(ToolExecutionResult {
+        if let Some(gate) = self.approval_gate.as_ref() {
+            let call = clawseed_api::hook::ToolCall {
+                id: tool_call_id.clone().unwrap_or_default(),
                 name: name.to_string(),
-                output: format!("Denied by approval gate: {reason}"),
-                success: false,
-                tool_call_id,
-                presentation: None,
-                media: Vec::new(),
-            }),
+                arguments: arguments.clone(),
+            };
+            return match gate.request_approval(&call).await {
+                clawseed_api::hook::ApprovalDecision::Allow => None,
+                clawseed_api::hook::ApprovalDecision::Deny(reason) => Some(ToolExecutionResult {
+                    name: name.to_string(),
+                    output: format!("Denied by approval gate: {reason}"),
+                    success: false,
+                    tool_call_id,
+                    presentation: None,
+                    media: Vec::new(),
+                }),
+            };
         }
+
+        // Without an interactive gate, enforce the permission mode statically:
+        // read-only mode runs only read-only calls; "none" runs nothing.
+        let allowed = match self.autonomy_level {
+            clawseed_config::schema::AutonomyLevel::Full => true,
+            clawseed_config::schema::AutonomyLevel::ReadOnly => {
+                crate::security::is_read_only_tool_call(name, arguments)
+            }
+            clawseed_config::schema::AutonomyLevel::None => false,
+        };
+        if allowed {
+            return None;
+        }
+        let mode = match self.autonomy_level {
+            clawseed_config::schema::AutonomyLevel::Full => "full",
+            clawseed_config::schema::AutonomyLevel::ReadOnly => "readonly",
+            clawseed_config::schema::AutonomyLevel::None => "none",
+        };
+        Some(ToolExecutionResult {
+            name: name.to_string(),
+            output: format!(
+                "Permission denied: permission mode '{mode}' requires approval for '{name}', but no interactive approval is available"
+            ),
+            success: false,
+            tool_call_id,
+            presentation: None,
+            media: Vec::new(),
+        })
     }
 
     /// Build the tool context for a single tool execution.
@@ -173,7 +202,7 @@ impl Agent {
         }
 
         if let Some(denied) = self
-            .gate_denied(call.tool_call_id.clone(), &tool_name, &tool_args)
+            .approval_denied(call.tool_call_id.clone(), &tool_name, &tool_args)
             .await
         {
             return denied;
@@ -390,7 +419,7 @@ impl Agent {
         }
 
         if let Some(denied) = self
-            .gate_denied(
+            .approval_denied(
                 resolved.tool_call_id.clone(),
                 &resolved.name,
                 &resolved.args,

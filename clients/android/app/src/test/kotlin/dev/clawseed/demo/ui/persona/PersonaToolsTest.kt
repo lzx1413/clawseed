@@ -99,14 +99,16 @@ class PersonaToolsTest {
         assertEquals("readonly", detail.permissionMode)
         assertEquals("readonly", before.permissionMode)
         assertEquals("readonly", before.toUpsert().permissionMode)
+        assertEquals(listOf("none", "readonly", "full"), PERMISSION_MODES)
+        assertEquals("readonly", normalizePermissionMode("supervised"))
 
-        val supervised = detail.withChanges(before, before.copy(permissionMode = "supervised"))
-        assertEquals("supervised", supervised.permissionMode)
+        val none = detail.withChanges(before, before.copy(permissionMode = "none"))
+        assertEquals("none", none.permissionMode)
 
-        val stored = PersonaDetail(name = "worker", permissionMode = "supervised")
-        val saved = PersonaDraft(name = "worker", permissionMode = "supervised")
+        val stored = PersonaDetail(name = "worker", permissionMode = "none")
+        val saved = PersonaDraft(name = "worker", permissionMode = "none")
         assertEquals(
-            "supervised",
+            "none",
             stored.withChanges(saved, saved.copy(avatar = "x.png")).permissionMode,
         )
         assertEquals(

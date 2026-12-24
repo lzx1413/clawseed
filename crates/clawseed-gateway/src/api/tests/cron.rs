@@ -3,11 +3,12 @@ use super::*;
 #[tokio::test]
 async fn cron_api_shell_roundtrip_includes_delivery() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let config = clawseed_config::schema::Config {
+    let mut config = clawseed_config::schema::Config {
         workspace_dir: tmp.path().join("workspace"),
         config_path: tmp.path().join("config.toml"),
         ..clawseed_config::schema::Config::default()
     };
+    config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
     std::fs::create_dir_all(&config.workspace_dir).unwrap();
     let state = test_state(config);
 

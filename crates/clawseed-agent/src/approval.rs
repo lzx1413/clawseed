@@ -1,4 +1,4 @@
-//! Interactive approval workflow for supervised mode.
+//! Interactive approval workflow for permission modes that require confirmation.
 //!
 //! Provides a pre-execution hook that prompts the user before tool calls,
 //! with session-scoped "Always" allowlists and audit logging.
@@ -84,27 +84,36 @@ impl ApprovalManager {
     }
 
     /// Check whether a tool call requires interactive approval.
-    pub fn needs_approval(&self, tool_name: &str) -> bool {
+    ///
+    /// `Full` never asks; `None` asks for every tool; `ReadOnly` runs
+    /// read-only tools and read-only shell commands directly and asks for
+    /// everything else. `always_ask` wins over the session allowlist.
+    pub fn needs_approval(&self, tool_name: &str, arguments: &serde_json::Value) -> bool {
         if self.autonomy_level == AutonomyLevel::Full {
-            return false;
-        }
-        if self.autonomy_level == AutonomyLevel::ReadOnly {
             return false;
         }
         if self.always_ask.contains("*") || self.always_ask.contains(tool_name) {
             return true;
         }
-        if self.non_interactive && tool_name == "shell" {
-            return false;
+        {
+            let allowlist = self.session_allowlist.lock();
+            if allowlist.contains(tool_name) {
+                return false;
+            }
         }
-        if self.auto_approve.contains("*") || self.auto_approve.contains(tool_name) {
-            return false;
+        match self.autonomy_level {
+            AutonomyLevel::Full => false,
+            AutonomyLevel::None => true,
+            AutonomyLevel::ReadOnly => {
+                if crate::security::is_read_only_tool_call(tool_name, arguments) {
+                    return false;
+                }
+                if self.auto_approve.contains("*") || self.auto_approve.contains(tool_name) {
+                    return false;
+                }
+                true
+            }
         }
-        let allowlist = self.session_allowlist.lock();
-        if allowlist.contains(tool_name) {
-            return false;
-        }
-        true
     }
 
     /// Record an approval decision and update session state.
@@ -198,71 +207,88 @@ fn truncate_for_summary(input: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn supervised_config() -> (Vec<String>, Vec<String>, AutonomyLevel) {
+    fn readonly_config() -> (Vec<String>, Vec<String>, AutonomyLevel) {
         (
             vec!["file_read".into(), "memory_recall".into()],
             vec!["shell".into()],
-            AutonomyLevel::Supervised,
+            AutonomyLevel::ReadOnly,
         )
     }
 
     #[test]
     fn auto_approve_tools_skip_prompt() {
-        let (auto, ask, level) = supervised_config();
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
-        assert!(!mgr.needs_approval("file_read"));
-        assert!(!mgr.needs_approval("memory_recall"));
+        assert!(!mgr.needs_approval("file_read", &json!({})));
+        assert!(!mgr.needs_approval("memory_recall", &json!({})));
     }
 
     #[test]
     fn always_ask_tools_always_prompt() {
-        let (auto, ask, level) = supervised_config();
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
-        assert!(mgr.needs_approval("shell"));
+        assert!(mgr.needs_approval("shell", &json!({"command": "ls"})));
     }
 
     #[test]
-    fn unknown_tool_needs_approval_in_supervised() {
-        let (auto, ask, level) = supervised_config();
+    fn unknown_tool_needs_approval_in_readonly() {
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
-        assert!(mgr.needs_approval("file_write"));
+        assert!(mgr.needs_approval("file_write", &json!({})));
+        assert!(mgr.needs_approval("device_info", &json!({})));
     }
 
     #[test]
-    fn memory_mutations_need_approval_in_supervised_mode() {
-        let (auto, ask, level) = supervised_config();
+    fn readonly_shell_classification() {
+        let (auto, _ask, level) = readonly_config();
+        let mgr = ApprovalManager::new(auto, vec![], level);
+        assert!(!mgr.needs_approval("shell", &json!({"command": "ls"})));
+        assert!(mgr.needs_approval("shell", &json!({"command": "touch x"})));
+    }
+
+    #[test]
+    fn memory_mutations_need_approval_in_readonly_mode() {
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
 
-        assert!(!mgr.needs_approval("memory_recall"));
-        assert!(mgr.needs_approval("memory_store"));
-        assert!(mgr.needs_approval("memory_update"));
-        assert!(mgr.needs_approval("memory_forget"));
+        assert!(!mgr.needs_approval("memory_recall", &json!({})));
+        assert!(mgr.needs_approval("memory_store", &json!({})));
+        assert!(mgr.needs_approval("memory_update", &json!({})));
+        assert!(mgr.needs_approval("memory_forget", &json!({})));
+    }
+
+    #[test]
+    fn none_mode_prompts_for_read_only_tools() {
+        let mgr = ApprovalManager::new(vec!["*".into()], vec![], AutonomyLevel::None);
+        assert!(mgr.needs_approval("file_read", &json!({})));
+        assert!(mgr.needs_approval("shell", &json!({"command": "ls"})));
     }
 
     #[test]
     fn full_autonomy_never_prompts() {
         let mgr = ApprovalManager::new(vec![], vec![], AutonomyLevel::Full);
-        assert!(!mgr.needs_approval("shell"));
+        assert!(!mgr.needs_approval("shell", &json!({"command": "touch x"})));
     }
 
     #[test]
     fn always_response_adds_to_session_allowlist() {
-        let (auto, ask, level) = supervised_config();
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
-        assert!(mgr.needs_approval("file_write"));
+        assert!(mgr.needs_approval("file_write", &json!({})));
         mgr.record_decision(
             "file_write",
             &serde_json::json!({}),
             ApprovalResponse::Always,
             "cli",
         );
-        assert!(!mgr.needs_approval("file_write"));
+        assert!(!mgr.needs_approval("file_write", &json!({})));
     }
 
     #[test]
     fn always_ask_overrides_session_allowlist() {
-        let (auto, ask, level) = supervised_config();
+        let (auto, ask, level) = readonly_config();
         let mgr = ApprovalManager::new(auto, ask, level);
         mgr.record_decision(
             "shell",
@@ -270,7 +296,7 @@ mod tests {
             ApprovalResponse::Always,
             "cli",
         );
-        assert!(mgr.needs_approval("shell"));
+        assert!(mgr.needs_approval("shell", &json!({"command": "ls"})));
     }
 
     #[test]

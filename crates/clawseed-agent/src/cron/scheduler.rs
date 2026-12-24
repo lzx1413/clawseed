@@ -243,16 +243,21 @@ async fn execute_and_persist_job(
     (job.id.clone(), success, output)
 }
 
+fn autonomy_block_message(security: &SecurityPolicy) -> String {
+    if security.autonomy_level() == clawseed_config::schema::AutonomyLevel::ReadOnly {
+        "blocked by security policy: autonomy is read-only".to_string()
+    } else {
+        "blocked by security policy: autonomy requires explicit approval".to_string()
+    }
+}
+
 async fn run_agent_job(
     config: &Config,
     security: &SecurityPolicy,
     job: &CronJob,
 ) -> (bool, String) {
     if !security.can_act() {
-        return (
-            false,
-            "blocked by security policy: autonomy is read-only".to_string(),
-        );
+        return (false, autonomy_block_message(security));
     }
 
     if security.is_rate_limited() {
@@ -586,10 +591,7 @@ async fn run_job_command_with_timeout(
     timeout: Duration,
 ) -> (bool, String) {
     if !security.can_act() {
-        return (
-            false,
-            "blocked by security policy: autonomy is read-only".to_string(),
-        );
+        return (false, autonomy_block_message(security));
     }
 
     if security.is_rate_limited() {
@@ -678,6 +680,8 @@ mod tests {
             config_path: tmp.path().join("config.toml"),
             ..Config::default()
         };
+        let mut config = config;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
         tokio::fs::create_dir_all(&config.workspace_dir)
             .await
             .unwrap();

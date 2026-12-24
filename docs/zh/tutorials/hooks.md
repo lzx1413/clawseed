@@ -109,7 +109,7 @@ impl ApprovalHook {
 impl Hook for ApprovalHook {
     fn before_tool_call(&self, call: &mut ToolCall) -> HookResult {
         if self.dangerous_tools.contains(&call.name) {
-            // 在 Supervised 模式下，需要用户审批
+            // 在 ReadOnly 模式下，写操作需要用户审批
             // 这里简单演示取消，实际实现会有审批流程
             HookResult::Cancel(format!(
                 "Tool '{}' requires approval. Please confirm to proceed.",

@@ -742,7 +742,8 @@ pub struct QdrantConfig {
 /// Autonomy configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutonomyConfig {
-    /// The autonomy level: "full", "supervised", or "readonly".
+    /// The autonomy level: "none", "readonly", or "full".
+    /// Legacy `"supervised"` values deserialize as `"readonly"`.
     #[serde(default)]
     pub level: AutonomyLevel,
     /// Tools that never need approval.
@@ -763,13 +764,21 @@ pub struct AutonomyConfig {
     pub max_actions_per_hour: u32,
 }
 
-/// Autonomy level.
+/// Autonomy level, ordered from least to most permissive.
+///
+/// - `None` ("无"): no tool call runs without interactive approval.
+/// - `ReadOnly` ("只读"): read-only tools and read-only shell commands run
+///   directly; mutating operations require interactive approval.
+/// - `Full` ("完全权限"): every tool call runs without approval.
+///
+/// Legacy `"supervised"` configs deserialize as `ReadOnly`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AutonomyLevel {
-    ReadOnly,
+    None,
     #[default]
-    Supervised,
+    #[serde(alias = "supervised")]
+    ReadOnly,
     Full,
 }
 
@@ -1112,7 +1121,7 @@ context_compaction_target_tokens = 2048
 context_compaction_keep_recent_turns = 1
 
 [autonomy]
-level = "supervised"
+level = "readonly"
 auto_approve = ["ask_user", "calculator", "content_search", "file_read", "glob_search", "media_read", "memory_recall", "read_image", "todo_write", "web_fetch", "web_search", "web_search_tool"]
 
 [memory]
@@ -1618,6 +1627,26 @@ mod tests {
         let config = Config::default().with_env_overrides();
         assert_eq!(config.agent.temperature, Some(0.5));
         unsafe { std::env::remove_var("CLAWSEED_TEMPERATURE") };
+    }
+
+    #[test]
+    fn autonomy_level_serializes_three_modes_and_maps_legacy_supervised() {
+        let parse = |value: &str| -> AutonomyLevel {
+            toml::from_str::<AutonomyConfig>(&format!("level = \"{value}\""))
+                .unwrap()
+                .level
+        };
+        assert_eq!(parse("none"), AutonomyLevel::None);
+        assert_eq!(parse("readonly"), AutonomyLevel::ReadOnly);
+        assert_eq!(parse("full"), AutonomyLevel::Full);
+        assert_eq!(parse("supervised"), AutonomyLevel::ReadOnly);
+
+        let none = toml::to_string(&AutonomyConfig {
+            level: AutonomyLevel::None,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(none.contains("level = \"none\""));
     }
 
     #[test]
@@ -2583,8 +2612,9 @@ pub struct AgentEntryConfig {
     #[serde(default)]
     pub system_prompt: Option<String>,
 
-    /// Per-persona permission mode. Missing values use `ReadOnly`, the safe
-    /// default for every persona regardless of the global `[autonomy]` level.
+    /// Per-persona permission mode. Missing values use `ReadOnly` ("只读"),
+    /// the safe default for every persona regardless of the global
+    /// `[autonomy]` level.
     #[serde(default)]
     pub permission_mode: Option<AutonomyLevel>,
 }

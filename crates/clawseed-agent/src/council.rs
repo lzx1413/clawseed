@@ -49,7 +49,7 @@ pub struct Council {
 
 /// A reviewer agent with role-specific evaluation focus.
 pub struct ReviewerAgent {
-    /// The underlying Agent instance (Supervised, restricted tools).
+    /// The underlying Agent instance (restricted tool registry).
     agent: Agent,
     /// Role identifier (e.g. "security", "quality", "strategy").
     role: String,
@@ -465,10 +465,10 @@ fn build_reviewer_agent(
         Box::new(crate::dispatcher::XmlToolDispatcher)
     };
 
-    // Hook runner: SecurityPolicy with Supervised level
+    // Hook runner: SecurityPolicy for the isolated reviewer toolset
     let mut hook_runner = HookRunner::new();
     let autonomy_config = clawseed_config::schema::AutonomyConfig {
-        level: AutonomyLevel::Supervised,
+        level: AutonomyLevel::Full,
         auto_approve: vec![
             "file_read".into(),
             "memory_recall".into(),
@@ -550,7 +550,7 @@ fn build_reviewer_agent(
         .model_name(model_name)
         .temperature(0.3)
         .workspace_dir(config.workspace_dir.clone())
-        .autonomy_level(AutonomyLevel::Supervised)
+        .autonomy_level(AutonomyLevel::Full)
         .identity_config(identity_config)
         .auto_save(false)
         .auto_recall(true)

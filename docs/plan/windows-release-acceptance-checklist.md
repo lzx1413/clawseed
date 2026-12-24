@@ -73,7 +73,7 @@
 - [ ] 工具调用 UI 显示调用名称、参数、状态 `pending → in_progress → completed/failed`。
 - [ ] 工具卡片显示 `locations`、file diff、文本或图片结果。
 - [ ] `shell` 长耗时命令执行期间，dsh-Go 工具卡片能实时追加累计输出；结束后显示最终状态。
-- [ ] 权限执行在 supervised 模式下弹出确认：
+- [ ] 权限执行在 readonly 模式下对写操作弹出确认：
   - `allow_once` 执行成功
   - `allow_always` 后续同工具不再弹窗
   - `reject_once` 不执行

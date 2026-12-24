@@ -5,6 +5,7 @@
 //! tool calls before execution without per-tool checks.
 
 pub mod pairing;
+pub mod read_only;
 pub mod secrets;
 
 use clawseed_api::hook::{Hook, HookResult, ToolCall, ToolExecutionResult};
@@ -14,15 +15,19 @@ use std::time::{Duration, Instant};
 
 pub use clawseed_config::schema::AutonomyLevel;
 pub use pairing::PairingGuard;
+pub use read_only::{is_read_only_shell_command, is_read_only_tool_call, is_shell_command_tool};
 pub use secrets::{SecretStore, WebAuthnConfig, WebAuthnManager};
 
 /// Minimal security policy based on autonomy config.
 ///
 /// Enforces:
-/// - Autonomy level (read-only blocks all actions)
+/// - Autonomy level for unattended actions (`can_act` / command validation)
 /// - Command allowlist
 /// - Action rate limiting
 /// - Forbidden path arguments
+///
+/// Interactive permission escalation (read-only classification and approval
+/// requests) runs in the agent tool-execution pipeline before/after this hook.
 pub struct SecurityPolicy {
     autonomy_level: AutonomyLevel,
     allowed_commands: Vec<String>,
@@ -62,9 +67,15 @@ impl SecurityPolicy {
         }
     }
 
-    /// Whether the agent is allowed to take actions at all.
+    /// Whether the agent may perform unattended actions without an approval
+    /// step (cron jobs, background runs).
     pub fn can_act(&self) -> bool {
-        self.autonomy_level != AutonomyLevel::ReadOnly
+        self.autonomy_level == AutonomyLevel::Full
+    }
+
+    /// The configured autonomy level.
+    pub fn autonomy_level(&self) -> AutonomyLevel {
+        self.autonomy_level
     }
 
     /// Whether the action rate limit has been exceeded.
@@ -95,13 +106,20 @@ impl SecurityPolicy {
         true
     }
 
-    /// Validate a command for execution.
+    /// Validate a command for unattended execution (cron).
     ///
-    /// Checks the allowlist when one is defined. If no allowlist is set,
-    /// all commands are allowed (supervised/full autonomy).
+    /// `None` and `ReadOnly` never allow unattended commands; `ReadOnly`
+    /// reports the dedicated read-only error. `Full` checks the allowlist and
+    /// the medium-risk approval gate.
     pub fn validate_command_execution(&self, command: &str, approved: bool) -> Result<(), String> {
-        if self.autonomy_level == AutonomyLevel::ReadOnly {
-            return Err("autonomy is read-only".to_string());
+        match self.autonomy_level {
+            AutonomyLevel::None => {
+                return Err("autonomy requires explicit approval".to_string());
+            }
+            AutonomyLevel::ReadOnly => {
+                return Err("autonomy is read-only".to_string());
+            }
+            AutonomyLevel::Full => {}
         }
 
         if self.allowed_commands.is_empty() {
@@ -128,6 +146,27 @@ impl SecurityPolicy {
         Err(format!("command '{cmd_binary}' is not allowed"))
     }
 
+    /// Check whether a command binary is present in the configured allowlist.
+    ///
+    /// Unlike [`Self::validate_command_execution`], this does not decide
+    /// autonomy or medium-risk approval: interactive tool execution escalates
+    /// mutating commands to the approval gate instead of rejecting them here.
+    fn command_allowlist_allows(&self, command: &str) -> Result<(), String> {
+        if self.allowed_commands.is_empty() {
+            return Ok(());
+        }
+        let cmd_binary = command.split_whitespace().next().unwrap_or("");
+        if self
+            .allowed_commands
+            .iter()
+            .any(|allowed| cmd_binary == allowed.as_str())
+        {
+            Ok(())
+        } else {
+            Err(format!("command '{cmd_binary}' is not allowed"))
+        }
+    }
+
     /// Check if a command contains a forbidden path argument.
     ///
     /// Returns `Some(path)` if a forbidden path is found, `None` otherwise.
@@ -152,15 +191,14 @@ impl SecurityPolicy {
 
 impl Hook for SecurityPolicy {
     fn before_tool_call(&self, call: &mut ToolCall) -> HookResult {
-        // 1. Check autonomy level
-        if !self.can_act() {
-            return HookResult::Cancel("Autonomy level is read-only".into());
-        }
+        // 1. Rate limiting still applies before any interactive approval.
         if self.is_rate_limited() {
             return HookResult::Cancel("Action rate limit exceeded".into());
         }
 
         // 2. Shell execution entry points share the same command policy.
+        // Autonomy and approval are enforced by the tool-execution pipeline so
+        // mutating commands can reach the approval gate instead of failing here.
         if (call.name == "shell"
             || call.name == "exec"
             || call.name == "background_run"
@@ -170,8 +208,8 @@ impl Hook for SecurityPolicy {
             if let Some(forbidden) = self.forbidden_path_argument(cmd) {
                 return HookResult::Cancel(format!("Forbidden path in command: {forbidden}"));
             }
-            if !self.is_command_allowed(cmd) {
-                return HookResult::Cancel(format!("Command not allowed by policy: {cmd}"));
+            if let Err(reason) = self.command_allowlist_allows(cmd) {
+                return HookResult::Cancel(reason);
             }
         }
 

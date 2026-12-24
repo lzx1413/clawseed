@@ -270,7 +270,7 @@ data class PersonaInfo(
     val vision: String? = null,
     val avatar: String? = null,
     val color: String? = null,
-    /** Per-persona permission mode: readonly (default), supervised, or full. */
+    /** Per-persona permission mode: none, readonly (default), or full. */
     @SerialName("permission_mode") val permissionMode: String = "readonly",
 )
 
@@ -300,7 +300,7 @@ data class PersonaDetail(
     val avatar: String? = null,
     val color: String? = null,
     @SerialName("uses_provider_defaults") val usesProviderDefaults: Boolean = false,
-    /** Per-persona permission mode: readonly (default), supervised, or full. */
+    /** Per-persona permission mode: none, readonly (default), or full. */
     @SerialName("permission_mode") val permissionMode: String = "readonly",
 )
 

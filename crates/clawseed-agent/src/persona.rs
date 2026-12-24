@@ -631,17 +631,17 @@ mod tests {
             "reviewer".into(),
             AgentEntryConfig {
                 model: Some("review-model".into()),
-                permission_mode: Some(AutonomyLevel::Supervised),
+                permission_mode: Some(AutonomyLevel::None),
                 ..Default::default()
             },
         );
         assert_eq!(
             permission_mode(&config, Some("reviewer")),
-            AutonomyLevel::Supervised
+            AutonomyLevel::None
         );
         let resolved =
             resolve_persona(&config, Some("reviewer"), Arc::new(NoneMemory::new())).unwrap();
-        assert_eq!(resolved.config.autonomy.level, AutonomyLevel::Supervised);
+        assert_eq!(resolved.config.autonomy.level, AutonomyLevel::None);
 
         config.agents.insert(
             "legacy".into(),

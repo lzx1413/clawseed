@@ -312,7 +312,7 @@ Agent::from_config_with_registry(&config, Some(Arc::new(reg))).await?;
 
 ## 安全模型
 
-- **自主等级**：`ReadOnly`（只读）/ `Supervised`（需审批）/ `Full`（完全自主）
+- **自主等级**：`None`（无，全部需审批）/ `ReadOnly`（只读，写入需审批）/ `Full`（完全权限）
 - **SecurityPolicy**：作为 Hook 注入，实现 `Hook` trait 在工具执行前全局拦截（检查自主等级、速率限制、命令白名单、路径守卫），始终作为管线的第一个 Hook
 - **命令白名单**：`allowed_commands` 验证 shell 命令
 - **路径守卫**：阻止访问敏感路径（`/etc/passwd`、`/root/.ssh` 等）

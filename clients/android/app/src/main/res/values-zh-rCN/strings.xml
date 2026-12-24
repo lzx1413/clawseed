@@ -163,7 +163,7 @@
     <string name="chat_approval_title_web_fetch">允许抓取这个页面？</string>
     <string name="chat_approval_title_web_search">允许执行网络搜索？</string>
     <string name="chat_approval_title_tool">允许调用 %1$s？</string>
-    <string name="chat_approval_reason">受监督模式下，运行该工具前需要你的确认。</string>
+    <string name="chat_approval_reason">当前权限模式需要你的确认后才能运行该工具。</string>
     <string name="chat_approval_allow_once">允许本次</string>
     <string name="chat_approval_reject">拒绝</string>
     <string name="chat_approval_allow_session">本对话都允许</string>
@@ -694,8 +694,8 @@
     <string name="persona_isolated_memory">使用独立记忆</string>
     <string name="persona_permission_section">权限模式</string>
     <string name="persona_permission_mode_label">权限模式</string>
+    <string name="persona_permission_none">无</string>
     <string name="persona_permission_readonly">只读</string>
-    <string name="persona_permission_supervised">受监督</string>
     <string name="persona_permission_full">完全权限</string>
     <string name="persona_tools_section">工具权限</string>
     <string name="persona_tools_summary">已启用 %1$d / %2$d 个工具</string>

@@ -184,7 +184,7 @@ pub trait HookFactory: Send + Sync {
 ### security/ — 安全策略
 
 - `mod.rs` — `SecurityPolicy` 结构体
-  - 自主等级（ReadOnly / Supervised / Full）
+  - 自主等级（None / ReadOnly / Full）
   - 命令白名单
   - 中等风险命令列表（touch, rm, cp, mv, mkdir, chmod, chown, kill）
   - 路径限制（`/etc/passwd`, `/etc/shadow`, `/etc/ssh`, `/root/.ssh`）

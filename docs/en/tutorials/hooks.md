@@ -109,7 +109,7 @@ impl ApprovalHook {
 impl Hook for ApprovalHook {
     fn before_tool_call(&self, call: &mut ToolCall) -> HookResult {
         if self.dangerous_tools.contains(&call.name) {
-            // In Supervised mode, user approval is required
+            // In ReadOnly mode, write operations require user approval
             // This example simply cancels; a real implementation would have an approval flow
             HookResult::Cancel(format!(
                 "Tool '{}' requires approval. Please confirm to proceed.",

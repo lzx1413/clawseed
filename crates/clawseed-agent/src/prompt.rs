@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn safety_section_supervised_mode() {
+    fn safety_section_readonly_mode() {
         let section = SafetySection;
         let identity_config = IdentityConfig::default();
         let ctx = PromptContext {
@@ -526,7 +526,7 @@ mod tests {
             dispatcher_instructions: "",
             native_tools: false,
             identity_config: &identity_config,
-            autonomy_level: AutonomyLevel::Supervised,
+            autonomy_level: AutonomyLevel::ReadOnly,
             skill_index: &[],
             active_skills: &[],
             user_profile_items: &[],

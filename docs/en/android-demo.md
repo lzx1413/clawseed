@@ -35,8 +35,12 @@ and their release notes remain available in
   composer. The model updates it with the built-in `todo_write` tool; the app folds
   successful calls from the conversation timeline, keeps the list after a turn ends,
   and clears it when the next user turn starts.
-- **Tool approval**: each persona has a permission mode (`readonly` by default, plus `supervised` and `full access`) in Persona settings. In supervised mode, tools that require confirmation show an
-  approval card above the composer with the command/arguments and risk note, offering
+- **Tool approval**: each persona has a permission mode ordered from least to most
+  permissive — `none`, `readonly` (default), and `full access` — in Persona settings.
+  `none` requires approval for every tool call; `readonly` runs read-only tools and
+  read-only shell commands directly and asks before mutating or unknown calls (such as
+  bash writes); `full access` runs without prompts. Approval requests show a
+  card above the composer with the command/arguments and risk note, offering
   reject, allow once, or allow for the whole conversation. The last choice shows a
   dismissible auto-approving pill; approval requests and decisions travel over
   WebSocket and pending cards restore from the session snapshot after reconnect.

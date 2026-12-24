@@ -163,7 +163,7 @@
     <string name="chat_approval_title_web_fetch">Allow fetching this page?</string>
     <string name="chat_approval_title_web_search">Allow web search?</string>
     <string name="chat_approval_title_tool">Allow calling %1$s?</string>
-    <string name="chat_approval_reason">Supervised mode requires your approval before this tool runs.</string>
+    <string name="chat_approval_reason">Your permission mode requires approval before this tool runs.</string>
     <string name="chat_approval_allow_once">Allow once</string>
     <string name="chat_approval_reject">Reject</string>
     <string name="chat_approval_allow_session">Allow for this conversation</string>
@@ -694,8 +694,8 @@
     <string name="persona_isolated_memory">Use isolated memory</string>
     <string name="persona_permission_section">Permission mode</string>
     <string name="persona_permission_mode_label">Permission mode</string>
+    <string name="persona_permission_none">None</string>
     <string name="persona_permission_readonly">Read-only</string>
-    <string name="persona_permission_supervised">Supervised</string>
     <string name="persona_permission_full">Full access</string>
     <string name="persona_tools_section">Tool access</string>
     <string name="persona_tools_summary">%1$d of %2$d tools enabled</string>

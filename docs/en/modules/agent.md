@@ -190,7 +190,7 @@ pub trait HookFactory: Send + Sync {
 ### security/ — Security Policy
 
 - `mod.rs` — `SecurityPolicy` struct
-  - Autonomy levels (ReadOnly / Supervised / Full)
+  - Autonomy levels (None / ReadOnly / Full)
   - Command allowlists
   - Medium-risk command list (touch, rm, cp, mv, mkdir, chmod, chown, kill)
   - Path restrictions (`/etc/passwd`, `/etc/shadow`, `/etc/ssh`, `/root/.ssh`)

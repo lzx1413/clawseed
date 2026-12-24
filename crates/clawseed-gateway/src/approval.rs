@@ -83,34 +83,20 @@ pub enum ApprovalOutcome {
     Cancelled,
 }
 
-/// Read-only and UI-state tools that remain safe even in older configs whose
-/// saved `auto_approve` list predates newer built-ins. `always_ask` still wins.
-const SAFE_TOOLS: &[&str] = &[
-    "ask_user",
-    "calculator",
-    "content_search",
-    "file_read",
-    "glob_search",
-    "media_read",
-    "memory_recall",
-    "read_image",
-    "todo_write",
-    "web_fetch",
-    "web_search",
-    "web_search_tool",
-];
-
 /// Whether [tool_name] requires interactive approval under [autonomy].
 ///
-/// `always_ask` wins over both `auto_approve` and the session-wide auto-approve
-/// flag. `full` and `readonly` never prompt: readonly is enforced earlier by
-/// the synchronous security hook.
+/// `full` never prompts. `none` prompts for every tool call unless the user
+/// allowed the whole conversation. `readonly` runs read-only tools and
+/// read-only shell commands directly, and prompts for mutating or unknown
+/// calls (unless explicitly listed in `auto_approve`). `always_ask` wins over
+/// both `auto_approve` and the session-wide auto-approve flag.
 pub fn approval_required(
     autonomy: &AutonomyConfig,
     tool_name: &str,
+    arguments: &Value,
     session_auto_approve: bool,
 ) -> bool {
-    if autonomy.level != AutonomyLevel::Supervised {
+    if autonomy.level == AutonomyLevel::Full {
         return false;
     }
     let matches = |patterns: &[String]| {
@@ -121,16 +107,19 @@ pub fn approval_required(
     if matches(&autonomy.always_ask) {
         return true;
     }
-    if SAFE_TOOLS.contains(&tool_name) {
-        return false;
+    match autonomy.level {
+        AutonomyLevel::Full => false,
+        AutonomyLevel::None => !session_auto_approve,
+        AutonomyLevel::ReadOnly => {
+            if clawseed_agent::security::is_read_only_tool_call(tool_name, arguments) {
+                return false;
+            }
+            if session_auto_approve || matches(&autonomy.auto_approve) {
+                return false;
+            }
+            true
+        }
     }
-    if session_auto_approve {
-        return false;
-    }
-    if matches(&autonomy.auto_approve) {
-        return false;
-    }
-    true
 }
 
 /// Agent tool approval gate bound to one gateway WebSocket session.
@@ -186,6 +175,7 @@ impl ToolApprovalGate for GatewayApprovalGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn autonomy(level: AutonomyLevel) -> AutonomyConfig {
         AutonomyConfig {
@@ -197,59 +187,108 @@ mod tests {
     }
 
     #[test]
-    fn supervised_prompts_only_for_unlisted_tools() {
-        let config = autonomy(AutonomyLevel::Supervised);
-        assert!(!approval_required(&config, "file_read", false));
-        assert!(!approval_required(&config, "todo_write", false));
-        assert!(approval_required(&config, "file_write", false));
+    fn readonly_allows_read_tools_and_prompts_for_writes() {
+        let config = autonomy(AutonomyLevel::ReadOnly);
+        assert!(!approval_required(&config, "file_read", &json!({}), false));
+        assert!(!approval_required(&config, "todo_write", &json!({}), false));
+        assert!(approval_required(&config, "file_write", &json!({}), false));
+        assert!(approval_required(
+            &config,
+            "memory_store",
+            &json!({}),
+            false
+        ));
+    }
+
+    #[test]
+    fn readonly_classifies_shell_commands() {
+        let mut config = autonomy(AutonomyLevel::ReadOnly);
+        config.always_ask.clear();
+        assert!(!approval_required(
+            &config,
+            "shell",
+            &json!({"command": "ls -la"}),
+            false
+        ));
+        assert!(approval_required(
+            &config,
+            "shell",
+            &json!({"command": "touch out.txt"}),
+            false
+        ));
+        assert!(!approval_required(
+            &config,
+            "shell",
+            &json!({"command": "echo hi > out.txt"}),
+            true
+        ));
+    }
+
+    #[test]
+    fn none_prompts_for_every_tool() {
+        let mut config = autonomy(AutonomyLevel::None);
+        config.auto_approve = vec!["*".into()];
+        config.always_ask.clear();
+        assert!(approval_required(&config, "file_read", &json!({}), false));
+        assert!(approval_required(
+            &config,
+            "shell",
+            &json!({"command": "ls"}),
+            false
+        ));
+        assert!(!approval_required(&config, "file_read", &json!({}), true));
     }
 
     #[test]
     fn always_ask_beats_auto_approve_and_session_auto_approve() {
-        let config = autonomy(AutonomyLevel::Supervised);
-        assert!(approval_required(&config, "shell", false));
-        assert!(approval_required(&config, "shell", true));
-    }
-
-    #[test]
-    fn session_auto_approve_skips_other_tools() {
-        let config = autonomy(AutonomyLevel::Supervised);
-        assert!(approval_required(&config, "file_write", false));
-        assert!(!approval_required(&config, "file_write", true));
-    }
-
-    #[test]
-    fn full_and_readonly_do_not_prompt() {
-        assert!(!approval_required(
-            &autonomy(AutonomyLevel::Full),
+        let config = autonomy(AutonomyLevel::ReadOnly);
+        assert!(approval_required(
+            &config,
             "shell",
+            &json!({"command": "ls"}),
             false
         ));
-        assert!(!approval_required(
-            &autonomy(AutonomyLevel::ReadOnly),
+        assert!(approval_required(
+            &config,
             "shell",
-            false
+            &json!({"command": "ls"}),
+            true
         ));
     }
 
     #[test]
-    fn safe_ui_tools_stay_auto_approved_with_legacy_config() {
-        let mut config = autonomy(AutonomyLevel::Supervised);
-        config.auto_approve = vec!["file_read".into()];
-        assert!(!approval_required(&config, "todo_write", false));
-        assert!(!approval_required(&config, "ask_user", false));
-        config.always_ask = vec!["todo_write".into()];
-        assert!(approval_required(&config, "todo_write", true));
+    fn explicit_auto_approve_skips_readonly_prompt() {
+        let mut config = autonomy(AutonomyLevel::ReadOnly);
+        config.always_ask.clear();
+        config.auto_approve.push("shell".into());
+        assert!(!approval_required(
+            &config,
+            "shell",
+            &json!({"command": "touch out.txt"}),
+            false
+        ));
+    }
+
+    #[test]
+    fn full_never_prompts() {
+        let config = autonomy(AutonomyLevel::Full);
+        assert!(!approval_required(
+            &config,
+            "shell",
+            &json!({"command": "touch out.txt"}),
+            false
+        ));
     }
 
     #[test]
     fn wildcard_patterns_cover_all_tools() {
-        let mut config = autonomy(AutonomyLevel::Supervised);
+        let mut config = autonomy(AutonomyLevel::None);
         config.always_ask = vec!["*".into()];
-        assert!(approval_required(&config, "anything", true));
+        assert!(approval_required(&config, "anything", &json!({}), true));
 
-        let mut config = autonomy(AutonomyLevel::Supervised);
+        let mut config = autonomy(AutonomyLevel::ReadOnly);
+        config.always_ask.clear();
         config.auto_approve = vec!["*".into()];
-        assert!(!approval_required(&config, "anything", false));
+        assert!(!approval_required(&config, "file_write", &json!({}), false));
     }
 }

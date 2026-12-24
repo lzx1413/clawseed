@@ -181,7 +181,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
             vision: Some(clawseed_config::schema::VisionMode::Disabled),
             avatar: Some("译".to_string()),
             color: Some("#0F766E".to_string()),
-            permission_mode: Some(clawseed_config::schema::AutonomyLevel::Supervised),
+            permission_mode: Some(clawseed_config::schema::AutonomyLevel::None),
         }),
     )
     .await
@@ -232,7 +232,7 @@ async fn persona_api_round_trips_model_thinking_and_visuals() {
     assert_eq!(persona["vision"], "disabled");
     assert_eq!(persona["avatar"], "译");
     assert_eq!(persona["color"], "#0F766E");
-    assert_eq!(persona["permission_mode"], "supervised");
+    assert_eq!(persona["permission_mode"], "none");
 }
 
 #[tokio::test]

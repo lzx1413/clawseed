@@ -340,6 +340,8 @@ mod tests {
             config_path: tmp.path().join("config.toml"),
             ..Config::default()
         };
+        let mut config = config;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
         std::fs::create_dir_all(&config.workspace_dir).unwrap();
         config
     }
@@ -636,7 +638,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mut config = test_config(&tmp);
         config.autonomy.allowed_commands = vec!["echo".into()];
-        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
 
         let result = add_once_validated(&config, "1h", "curl https://example.com", false);
         assert!(result.is_err());
@@ -684,7 +686,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mut config = test_config(&tmp);
         config.autonomy.allowed_commands = vec!["echo".into()];
-        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
 
         // Simulate gateway API path: add_shell_job_with_approval(approved=false)
         let result = add_shell_job_with_approval(
@@ -712,7 +714,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mut config = test_config(&tmp);
         config.autonomy.allowed_commands = vec!["echo".into()];
-        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
 
         let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir);
         // Simulate scheduler validation path
@@ -758,7 +760,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mut config = test_config(&tmp);
         config.autonomy.allowed_commands = vec!["echo".into()];
-        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Supervised;
+        config.autonomy.level = clawseed_config::schema::AutonomyLevel::Full;
 
         // Without --agent, a natural language string would be blocked by shell
         // security policy. With --agent, it routes to agent job and skips

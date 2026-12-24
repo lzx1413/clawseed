@@ -138,7 +138,7 @@ model_context_windows = { "deepseek-v4-pro" = 1000000 }
 
 `max_tool_iterations` 支持按 persona 单独覆盖（`[agents.<name>]` 下的 `max_tool_iterations`）：未设置或 `null` 时继承全局值；`0` 会被配置校验拒绝。覆盖对新建立的连接生效，已建立的连接保持旧上限直到重连（与 persona 的 model/provider 覆盖语义一致）。
 
-每个分身还可保存 `permission_mode`（默认 `readonly`，也可为 `supervised` 或 `full`），作用于绑定该分身的新会话。Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_tools` 非空时替换全局白名单；**空列表**是 persona-only 准入之前写入的旧配置，继续继承全局白名单。显式的“不启用任何工具”在内部以 `__persona_no_tools__` 哨兵保存；persona API 不会暴露该哨兵，而是返回 `tools_configured`，让客户端区分“从未配置”和“显式关闭”。Android 客户端在选中的工具覆盖全部实时工具时保存为 `["*"]`，这样后续版本新增的工具继续自动启用；只选择部分工具时仍保存显式名单。Gateway 聊天会话按所绑定分身的 `permission_mode`（默认 `readonly`）决定自主等级：`supervised` 对不在 `auto_approve` 中的工具请求确认（`always_ask` 始终询问，“本对话都允许”后自动放行），`full` 和 `readonly` 不显示审批卡。全局 `[autonomy].level` 仅用于非分身运行时。`todo_write`、`ask_user`、`file_read` 等只读或界面状态类工具即使在旧配置名单里也会自动放行，除非被 `always_ask` 点名。
+每个分身还可保存 `permission_mode`（默认 `readonly`，也可为 `none` 或 `full`），作用于绑定该分身的新会话；旧的 `supervised` 值按 `readonly` 解析。权限模式按权限从小到大排列：`none`（无）要求每次工具调用都经过审批，`readonly`（只读）直接执行只读工具和只读 shell 命令、对写入或未知调用弹出审批，`full`（完全权限）全部直接放行。Persona 的工具准入与全局列表规则不同：`[agents.<name>].allowed_tools` 非空时替换全局白名单；**空列表**是 persona-only 准入之前写入的旧配置，继续继承全局白名单。显式的“不启用任何工具”在内部以 `__persona_no_tools__` 哨兵保存；persona API 不会暴露该哨兵，而是返回 `tools_configured`，让客户端区分“从未配置”和“显式关闭”。Android 客户端在选中的工具覆盖全部实时工具时保存为 `["*"]`，这样后续版本新增的工具继续自动启用；只选择部分工具时仍保存显式名单。Gateway 聊天会话按所绑定分身的 `permission_mode`（默认 `readonly`）决定自主等级。`always_ask` 对只读调用也会强制询问；显式 `auto_approve` 可在 `readonly` 下跳过确认（`none` 下不生效）；“本对话都允许”会跳过本会话后续确认。全局 `[autonomy].level` 仅用于非分身运行时。
 
 ### McpConfig — MCP 服务器配置
 
@@ -279,7 +279,7 @@ pub struct MemoryConfig {
 
 ```rust
 pub struct AutonomyConfig {
-    pub level: AutonomyLevel,      // ReadOnly / Supervised / Full
+    pub level: AutonomyLevel,      // None / ReadOnly / Full
     pub auto_approve: Vec<String>,
     pub always_ask: Vec<String>,
     pub allowed_commands: Vec<String>,
@@ -378,7 +378,7 @@ change_plan_ttl_minutes = 10
 undo_retention_hours = 24
 
 [autonomy]
-level = "supervised"
+level = "readonly"
 allowed_commands = ["ls", "cat", "grep", "find", "git"]
 max_actions_per_hour = 100
 

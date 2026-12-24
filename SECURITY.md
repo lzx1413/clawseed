@@ -50,7 +50,7 @@ The following are out of scope:
 
 ClawSeed includes built-in security mechanisms:
 
-- **Autonomy levels** (`ReadOnly` / `Supervised` / `Full`) control what the agent can do
+- **Autonomy levels** (`None` / `ReadOnly` / `Full`) control what the agent can do
 - **SecurityPolicy** intercepts all tool calls via the `Hook` trait before execution
 - **Command allowlists** validate shell commands against `allowed_commands`
 - **Path guards** block access to sensitive paths (`/etc/passwd`, `/etc/shadow`, `~/.ssh/`)

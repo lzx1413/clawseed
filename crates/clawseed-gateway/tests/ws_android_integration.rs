@@ -1583,13 +1583,33 @@ async fn register_device_info(
         Message,
     >,
 ) {
+    register_remote_tool(
+        tx,
+        "device_info",
+        "Get device information",
+        serde_json::json!({"type": "object", "properties": {}}),
+    )
+    .await;
+}
+
+async fn register_remote_tool(
+    tx: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    name: &str,
+    description: &str,
+    parameters: serde_json::Value,
+) {
     tx.send(Message::Text(
         serde_json::json!({
             "type": "register_tools",
             "tools": [{
-                "name": "device_info",
-                "description": "Get device information",
-                "parameters": {"type": "object", "properties": {}}
+                "name": name,
+                "description": description,
+                "parameters": parameters
             }]
         })
         .to_string()
@@ -1600,7 +1620,7 @@ async fn register_device_info(
 }
 
 #[tokio::test]
-async fn ws_supervised_approval_reject_skips_tool() {
+async fn ws_readonly_approval_reject_skips_tool() {
     let ctx = setup_test_env_with(
         vec![
             tool_response(vec![clawseed_api::provider::ToolCall {
@@ -1615,7 +1635,7 @@ async fn ws_supervised_approval_reject_skips_tool() {
                 .agents
                 .entry("default".into())
                 .or_default()
-                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
         },
     )
     .await;
@@ -1657,7 +1677,7 @@ async fn ws_supervised_approval_reject_skips_tool() {
 }
 
 #[tokio::test]
-async fn ws_supervised_approval_allow_once_runs_tool() {
+async fn ws_readonly_approval_allow_once_runs_tool() {
     let ctx = setup_test_env_with(
         vec![
             tool_response(vec![clawseed_api::provider::ToolCall {
@@ -1672,7 +1692,7 @@ async fn ws_supervised_approval_allow_once_runs_tool() {
                 .agents
                 .entry("default".into())
                 .or_default()
-                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
         },
     )
     .await;
@@ -1722,7 +1742,7 @@ async fn ws_supervised_approval_allow_once_runs_tool() {
 }
 
 #[tokio::test]
-async fn ws_supervised_approval_allow_session_skips_later_prompts() {
+async fn ws_readonly_approval_allow_session_skips_later_prompts() {
     let ctx = setup_test_env_with(
         vec![
             tool_response(vec![clawseed_api::provider::ToolCall {
@@ -1743,7 +1763,7 @@ async fn ws_supervised_approval_allow_session_skips_later_prompts() {
                 .agents
                 .entry("default".into())
                 .or_default()
-                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::Supervised);
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
         },
     )
     .await;
@@ -1810,7 +1830,7 @@ async fn ws_supervised_approval_allow_session_skips_later_prompts() {
 }
 
 #[tokio::test]
-async fn ws_readonly_persona_blocks_tools_without_approval_prompt() {
+async fn ws_readonly_persona_prompts_for_unknown_tool() {
     let ctx = setup_test_env_with(
         vec![
             tool_response(vec![clawseed_api::provider::ToolCall {
@@ -1840,6 +1860,153 @@ async fn ws_readonly_persona_blocks_tools_without_approval_prompt() {
     ))
     .await
     .unwrap();
+    let request = expect_msg_type(&mut rx, "approval_request").await;
+    assert_eq!(request["tool_name"], "device_info");
+    let request_id = request["request_id"].as_str().unwrap().to_string();
+    let turn_id = request["turn_id"].as_str().unwrap().to_string();
+    let tool_call_id = request["tool_call_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "approval_response",
+            "request_id": request_id,
+            "turn_id": turn_id,
+            "tool_call_id": tool_call_id,
+            "decision": "reject",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let decided = expect_msg_type(&mut rx, "approval_decided").await;
+    assert_eq!(decided["decision"], "reject");
     let done = expect_msg_type(&mut rx, "done").await;
     assert_eq!(done["full_response"], "Blocked by readonly.");
+}
+
+#[tokio::test]
+async fn ws_readonly_persona_runs_readonly_shell_without_approval() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_shell_readonly".into(),
+                name: "shell".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+            }]),
+            text_response("Listed."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_remote_tool(
+        &mut tx,
+        "shell",
+        "Run a shell command",
+        serde_json::json!({
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"]
+        }),
+    )
+    .await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "List files"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let tool_req = expect_msg_type(&mut rx, "tool_call_request").await;
+    assert_eq!(tool_req["name"], "shell");
+    let call_id = tool_req["id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "tool_result", "id": call_id, "output": "README.md", "success": true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Listed.");
+}
+
+#[tokio::test]
+async fn ws_readonly_persona_prompts_for_shell_write() {
+    let ctx = setup_test_env_with(
+        vec![
+            tool_response(vec![clawseed_api::provider::ToolCall {
+                id: "call_shell_write".into(),
+                name: "shell".into(),
+                arguments: r#"{"command":"touch out.txt"}"#.into(),
+            }]),
+            text_response("Written."),
+        ],
+        |config| {
+            config
+                .agents
+                .entry("default".into())
+                .or_default()
+                .permission_mode = Some(clawseed_config::schema::AutonomyLevel::ReadOnly);
+        },
+    )
+    .await;
+    let (mut tx, mut rx) = ws_connect_with_handshake(ctx.ws_addr).await;
+    register_remote_tool(
+        &mut tx,
+        "shell",
+        "Run a shell command",
+        serde_json::json!({
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"]
+        }),
+    )
+    .await;
+    let _ = expect_msg_type(&mut rx, "tools_registered").await;
+
+    tx.send(Message::Text(
+        serde_json::json!({"type": "message", "content": "Create out.txt"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let request = expect_msg_type(&mut rx, "approval_request").await;
+    assert_eq!(request["tool_name"], "shell");
+    assert_eq!(request["arguments"]["command"], "touch out.txt");
+    let request_id = request["request_id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "approval_response",
+            "request_id": request_id,
+            "decision": "allow_once",
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let decided = expect_msg_type(&mut rx, "approval_decided").await;
+    assert_eq!(decided["decision"], "allow_once");
+    let tool_req = expect_msg_type(&mut rx, "tool_call_request").await;
+    assert_eq!(tool_req["name"], "shell");
+    let call_id = tool_req["id"].as_str().unwrap().to_string();
+    tx.send(Message::Text(
+        serde_json::json!({"type": "tool_result", "id": call_id, "output": "", "success": true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let done = expect_msg_type(&mut rx, "done").await;
+    assert_eq!(done["full_response"], "Written.");
 }
