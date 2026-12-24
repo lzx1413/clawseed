@@ -24,11 +24,7 @@ impl Tool for CalculatorTool {
     }
 
     fn description(&self) -> &str {
-        "Perform arithmetic and statistical calculations. Supports 25 functions: \
-         add, subtract, divide, multiply, pow, sqrt, abs, modulo, round, \
-         log, ln, exp, factorial, sum, average, median, mode, min, max, \
-         range, variance, stdev, percentile, count, percentage_change, clamp. \
-         Use this tool whenever you need to compute a numeric result instead of guessing."
+        "Compute arithmetic or statistical results instead of estimating them."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -37,12 +33,7 @@ impl Tool for CalculatorTool {
             "properties": {
                 "function": {
                     "type": "string",
-                    "description": "Calculation to perform. \
-                        Arithmetic: add(values), subtract(values), divide(values), multiply(values), pow(a,b), sqrt(x), abs(x), modulo(a,b), round(x,decimals). \
-                        Logarithmic/exponential: log(x,base?), ln(x), exp(x), factorial(x). \
-                        Aggregation: sum(values), average(values), count(values), min(values), max(values), range(values). \
-                        Statistics: median(values), mode(values), variance(values), stdev(values), percentile(values,p). \
-                        Utility: percentage_change(a,b), clamp(x,min_val,max_val).",
+                    "description": "Operation. Args: values for list/stats; a,b for pow/modulo/percentage_change; x for sqrt/abs/log/ln/exp/factorial; base for log; decimals for round; p for percentile; min_val,max_val for clamp.",
                     "enum": [
                         "add", "subtract", "divide", "multiply", "pow", "sqrt",
                         "abs", "modulo", "round", "log", "ln", "exp", "factorial",
@@ -51,43 +42,15 @@ impl Tool for CalculatorTool {
                         "percentage_change", "clamp"
                     ]
                 },
-                "values": {
-                    "type": "array",
-                    "items": { "type": "number" },
-                    "description": "Array of numeric values. Required for: add, subtract, divide, multiply, sum, average, median, mode, min, max, range, variance, stdev, percentile, count."
-                },
-                "a": {
-                    "type": "number",
-                    "description": "First operand. Required for: pow, modulo, percentage_change."
-                },
-                "b": {
-                    "type": "number",
-                    "description": "Second operand. Required for: pow, modulo, percentage_change."
-                },
-                "x": {
-                    "type": "number",
-                    "description": "Input number. Required for: sqrt, abs, exp, ln, log, factorial."
-                },
-                "base": {
-                    "type": "number",
-                    "description": "Logarithm base (default: 10). Optional for: log."
-                },
-                "decimals": {
-                    "type": "integer",
-                    "description": "Number of decimal places for rounding. Required for: round."
-                },
-                "p": {
-                    "type": "integer",
-                    "description": "Percentile rank (0-100). Required for: percentile."
-                },
-                "min_val": {
-                    "type": "number",
-                    "description": "Minimum bound. Required for: clamp."
-                },
-                "max_val": {
-                    "type": "number",
-                    "description": "Maximum bound. Required for: clamp."
-                }
+                "values": { "type": "array", "items": { "type": "number" }, "description": "Numeric values" },
+                "a": { "type": "number", "description": "First operand" },
+                "b": { "type": "number", "description": "Second operand" },
+                "x": { "type": "number", "description": "Single input value" },
+                "base": { "type": "number", "description": "Log base (default 10)" },
+                "decimals": { "type": "integer", "description": "Round decimal places" },
+                "p": { "type": "integer", "description": "Percentile (0-100)" },
+                "min_val": { "type": "number", "description": "Clamp lower bound" },
+                "max_val": { "type": "number", "description": "Clamp upper bound" }
             },
             "required": ["function"]
         })

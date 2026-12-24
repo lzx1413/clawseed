@@ -145,7 +145,7 @@ impl ToolContext for AgentToolContext {
 
 `media_admitter()` 返回本会话绑定的 `MediaAdmitter`，供 `media_read`、`read_image` 与插件宿主准入字节、快照 workspace 文件、分页读取文档。Gateway 或 ACP 运行时在回合开始前通过 `Agent::set_media_admitter()` 注入，工具执行时经 `with_media_admitter()` 绑定到上下文；未启用媒体持久化的运行时保持 `None`，相关工具返回明确错误而不是去碰服务端本地路径。`image_attachments()` 仍是视觉内部载体。详见[媒体（media v2）](media.md)。
 
-`new()` 保持五参签名不变；锚点与路径策略通过 `with_home_dir()` / `with_path_policy()` 注入。`home_dir()` 未设置时回落 `workspace_dir()`，供 `skill_create` / `plugin_create` 写入内部锚点；`allowed_roots` / `writable_roots` / `bind_mounts` 来自 `clawseed_config::workspace::filesystem_policy()`。
+`new()` 保持五参签名不变；锚点与路径策略通过 `with_home_dir()` / `with_path_policy()` 注入。`home_dir()` 未设置时回落 `workspace_dir()`，供 `skill_create` / `plugin` 的 `create` 动作 写入内部锚点；`allowed_roots` / `writable_roots` / `bind_mounts` 来自 `clawseed_config::workspace::filesystem_policy()`。
 
 ### hooks.rs — Hook 运行器
 

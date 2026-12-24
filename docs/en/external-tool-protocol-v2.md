@@ -450,14 +450,14 @@ string. `profile` items require `id` and `key`; actions require `id`, `label`, `
 and `destructive`. Block and item limits are listed in
 [Media (media v2)](modules/media.md).
 
-The plugin process is resident, but the gateway hot-reloads it: `plugin_create`
+The plugin process is resident, but the gateway hot-reloads it: `plugin` action `create`
 reloads automatically on success and admits the new plugin's tools to the calling
 persona; after manual entrypoint edits, `POST /api/plugins/reload` re-discovers and
 reloads. A reload stops the resident session and starts the new code; live
 conversations refresh plugin tools at their next turn boundary, with no gateway/app
 restart. The endpoint optionally takes `{"admit_to": ["persona"]}` to admit loaded
 plugin tools to named personas (unknown personas return 400); omitted, it only
-reloads. `plugin_validate` re-reads the files but does not reload the running
+reloads. `plugin` action `validate` re-reads the files but does not reload the running
 process, so a passing validation does not prove the new code is live. Loading
 respects `[plugins].allowed`/`denied` and `max_loaded`; persona tool admission is
 still required (an empty allowlist is an explicit opt-in that admission replaces

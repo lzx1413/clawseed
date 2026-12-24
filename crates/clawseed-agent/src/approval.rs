@@ -92,7 +92,13 @@ impl ApprovalManager {
         if self.autonomy_level == AutonomyLevel::Full {
             return false;
         }
-        if self.always_ask.contains("*") || self.always_ask.contains(tool_name) {
+        let legacy_name = crate::tool_compat::legacy_name_for_call(tool_name, arguments);
+        let matches_pattern = |patterns: &HashSet<String>| {
+            patterns.contains("*")
+                || patterns.contains(tool_name)
+                || legacy_name.is_some_and(|legacy| patterns.contains(legacy))
+        };
+        if matches_pattern(&self.always_ask) {
             return true;
         }
         {
@@ -108,7 +114,7 @@ impl ApprovalManager {
                 if crate::security::is_read_only_tool_call(tool_name, arguments) {
                     return false;
                 }
-                if self.auto_approve.contains("*") || self.auto_approve.contains(tool_name) {
+                if matches_pattern(&self.auto_approve) {
                     return false;
                 }
                 true
@@ -246,6 +252,15 @@ mod tests {
         let mgr = ApprovalManager::new(auto, vec![], level);
         assert!(!mgr.needs_approval("shell", &json!({"command": "ls"})));
         assert!(mgr.needs_approval("shell", &json!({"command": "touch x"})));
+    }
+
+    #[test]
+    fn legacy_allowlist_matches_only_the_merged_action() {
+        let (_, _, level) = readonly_config();
+        let mgr = ApprovalManager::new(vec!["memory_store".into()], vec![], level);
+        assert!(!mgr.needs_approval("memory", &json!({"action": "store"})));
+        assert!(mgr.needs_approval("memory", &json!({"action": "update"})));
+        assert!(mgr.needs_approval("memory", &json!({})));
     }
 
     #[test]

@@ -137,7 +137,7 @@ pub trait Memory: Send + Sync {
 
 **相关性与排序**：`MemoryEntry.score` 和 `min_relevance_score` 使用 0–1 范围的查询相关性，与 BM25、RRF、加权融合的排序分数分离。关键词相关性按 key、content 和模型提供的 keywords 覆盖的查询词比例计算；拉丁词要求完整词匹配，中文词允许子串匹配。混合搜索取关键词覆盖率、向量余弦相似度和实体匹配信号（`entities.rs`：拉丁大写专名/缩写、jieba 标注的中文专名以及显式中文姓名介绍）中的较大值。融合后先归一化，再叠加有上限的排序权重：实体匹配（`entity_boost_weight`）、查询时间表达与日期匹配（`temporal_boost_weight`，由 `temporal.rs` 对照 `event_date` 或正文/时间戳日期）、时效（`recency_boost_weight`）。默认权重 0.15 / 0.15 / 0.05，设为 0 即关闭。这些是启发式相关性指标，并非概率。先过滤相关性，再截取最终结果数。
 
-**候选阶段**：拉丁词走 FTS5 索引。FTS5 的 unicode61 分词把中文整段当成一个 token，所以中文词改用 `LIKE '%词%'` 在 key、content 和 keywords 上扫描。两个阶段共用同一套词法过滤。keywords 由 `store_with_keywords()` 写入（`memory_store`、`memory_update` 工具和空闲摘要）；不带 keywords 的写入会保留该键已有的 keywords。
+**候选阶段**：拉丁词走 FTS5 索引。FTS5 的 unicode61 分词把中文整段当成一个 token，所以中文词改用 `LIKE '%词%'` 在 key、content 和 keywords 上扫描。两个阶段共用同一套词法过滤。keywords 由 `store_with_keywords()` 写入（`memory` 工具的 `store`/`update` 动作和空闲摘要）；不带 keywords 的写入会保留该键已有的 keywords。
 
 **兜底机制**：Hybrid/Bm25 返回空结果时，可对完整查询做字面量 LIKE 搜索（content/key/keywords 列），转义 `%`、`_` 和反斜杠。兜底结果仍经过同一关键词相关性过滤，不再统一赋予满分。Embedding 模式不会回退到关键词搜索。带相关性阈值的空查询返回空结果；显式、不带阈值的浏览仍可列出最近记忆。
 

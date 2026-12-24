@@ -141,11 +141,10 @@ Skill 通过 manifest.toml 中的 `permissions` 字段声明所需工具。激�
 | `web_search` | `web_search` |
 | `web_fetch` | `web_fetch` |
 | `http_request` | `http_request` |
-| `memory` | `memory_store`, `memory_update`, `memory_recall`, `memory_export`, `memory_forget`, `memory_purge` |
+| `memory` | `memory`, `memory_recall` |
 | `knowledge` | `knowledge` |
 | `calculator` | `calculator` |
 | `git` | `git` |
-| `cron` | `cron_add`, `cron_list`, `cron_remove`, `cron_run`, `cron_runs`, `cron_update` |
 | `backup` | `backup` |
 | `glob_search` | `glob_search` |
 | `content_search` | `content_search` |

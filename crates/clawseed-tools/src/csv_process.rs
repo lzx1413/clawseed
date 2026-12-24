@@ -47,12 +47,12 @@ impl Tool for CsvProcessTool {
             "type": "object",
             "properties": {
                 "operation": { "type": "string", "enum": ["inspect", "read", "query", "write", "append"] },
-                "path": { "type": "string", "description": "CSV path relative to the workspace, or absolute within allowed roots" },
-                "delimiter": { "type": "string", "description": "One-character delimiter; defaults to comma" },
-                "has_header": { "type": "boolean", "description": "Whether the first row contains column names; defaults to true" },
-                "offset": { "type": "integer", "minimum": 0, "description": "Rows to skip for read/query" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum rows returned for read/query" },
-                "columns": { "type": "array", "items": { "type": "string" }, "description": "Columns to return for read/query; defaults to all" },
+                "path": { "type": "string", "description": "CSV path in workspace or allowed root" },
+                "delimiter": { "type": "string", "description": "Delimiter (default ',')" },
+                "has_header": { "type": "boolean", "description": "First row is header (default true)" },
+                "offset": { "type": "integer", "minimum": 0, "description": "Rows to skip" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Max rows" },
+                "columns": { "type": "array", "items": { "type": "string" }, "description": "Columns to return" },
                 "filters": { "type": "array", "items": {
                     "type": "object",
                     "properties": {
@@ -63,23 +63,17 @@ impl Tool for CsvProcessTool {
                     "required": ["column", "op", "value"],
                     "additionalProperties": false
                 }, "description": "All filters must match" },
-                "sort_by": { "type": "string", "description": "Column used to sort query results" },
+                "sort_by": { "type": "string", "description": "Sort column" },
                 "sort_order": { "type": "string", "enum": ["asc", "desc"], "default": "asc" },
-                "sample_size": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Rows returned by inspect; defaults to 5" },
+                "sample_size": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Inspect rows (default 5)" },
                 "headers": { "type": "array", "items": { "type": "string" }, "description": "Column names for write" },
                 "rows": {
                     "type": "array",
-                    "description": "Rows for write or append; each item may be an array or an object keyed by headers",
+                    "description": "Rows (arrays or objects keyed by headers)",
                     "items": {
                         "oneOf": [
-                            {
-                                "type": "array",
-                                "items": { "type": ["string", "number", "boolean", "null"] }
-                            },
-                            {
-                                "type": "object",
-                                "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
-                            }
+                            { "type": "array", "items": { "type": ["string", "number", "boolean", "null"] } },
+                            { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } }
                         ]
                     }
                 }

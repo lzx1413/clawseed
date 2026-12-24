@@ -99,10 +99,13 @@ pub fn approval_required(
     if autonomy.level == AutonomyLevel::Full {
         return false;
     }
+    let legacy_name = clawseed_agent::tool_compat::legacy_name_for_call(tool_name, arguments);
     let matches = |patterns: &[String]| {
-        patterns
-            .iter()
-            .any(|pattern| pattern == "*" || pattern == tool_name)
+        patterns.iter().any(|pattern| {
+            pattern == "*"
+                || pattern == tool_name
+                || legacy_name.is_some_and(|legacy| pattern == legacy)
+        })
     };
     if matches(&autonomy.always_ask) {
         return true;

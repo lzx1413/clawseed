@@ -30,42 +30,19 @@ impl Tool for SkillCreateTool {
     }
 
     fn description(&self) -> &str {
-        "Create a new skill. Writes manifest.toml and SKILL.md to the workspace \
-         skills directory, then the skill becomes available for activation. \
-         Use when the user asks to create a skill, or when you identify a reusable \
-         pattern worth saving as a skill."
+        "Create a skill by writing manifest.toml and SKILL.md to the workspace."
     }
 
     fn parameters_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Skill name (lowercase, hyphens allowed, no spaces or slashes)"
-                },
-                "description": {
-                    "type": "string",
-                    "description": "One-line description of what the skill does"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Full SKILL.md content — the instructions the agent follows when this skill is active"
-                },
-                "triggers": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Phrases that should trigger this skill activation"
-                },
-                "permissions": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Tools this skill needs (e.g. calculator, file_read, web_search)"
-                },
-                "activate": {
-                    "type": "boolean",
-                    "description": "Whether to activate the skill immediately after creation. Defaults to true."
-                }
+                "name": { "type": "string", "description": "Skill name (lowercase, hyphens allowed)" },
+                "description": { "type": "string", "description": "One-line summary" },
+                "content": { "type": "string", "description": "SKILL.md instructions" },
+                "triggers": { "type": "array", "items": { "type": "string" }, "description": "Activation phrases" },
+                "permissions": { "type": "array", "items": { "type": "string" }, "description": "Required permission names" },
+                "activate": { "type": "boolean", "description": "Activate after creation (default true)" }
             },
             "required": ["name", "description", "content"]
         })

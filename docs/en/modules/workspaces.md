@@ -247,7 +247,7 @@ Android shared storage requires `MANAGE_EXTERNAL_STORAGE`, an explicit user gran
 - `set_tool_workspace_dir()` sets the session cwd; `effective_tool_workspace()` returns the effective directory (falling back to the anchor when unset).
 - The tool execution context is built with the effective directory and injects `home_dir()` (anchor), `allowed_roots()`, `writable_roots()` and `bind_mounts()`.
 - Read paths for skills, knowledge, SOUL.md, identity and memory are **unchanged** and still use the anchor.
-- `skill_create` / `plugin_create` (including `PluginListTool`) explicitly use `ctx.home_dir()` so skills and plugins are never written into a session directory; plugin tools keep the anchor as their workspace.
+- `skill_create` / `plugin` action `create` (including `list`) explicitly use `ctx.home_dir()` so skills and plugins are never written into a session directory; plugin tools keep the anchor as their workspace.
 - The `WorkspaceSection` system prompt section shows the session cwd (the anchor when unbound).
 
 ## Compatibility and migration

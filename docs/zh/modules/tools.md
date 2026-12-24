@@ -2,7 +2,7 @@
 
 ## 概述
 
-`clawseed-tools` 包含 25+ 内置工具的具体实现。工具接口基于 `clawseed-api` 的 trait，但本 crate 还依赖 `clawseed-config` 与 `clawseed-memory`（[Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)）；例如 `KnowledgeTool` 在注册时直接注入 `SqliteKnowledgeStore`（[registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)）。需要运行时依赖（Memory 等）的工具通过构造函数注入获取。
+`clawseed-tools` 提供 20 个默认内置工具，以及通过 `[tools] extras = true` 开启的长尾工具。工具接口基于 `clawseed-api` 的 trait，但本 crate 还依赖 `clawseed-config` 与 `clawseed-memory`（[Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)）；例如 `KnowledgeTool` 在注册时直接注入 `SqliteKnowledgeStore`（[registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)）。需要运行时依赖（Memory 等）的工具通过构造函数注入获取。
 
 ClawSeed 的动态工具也采用 CETP 语义：Linux Runtime 中的 Python/Node.js 插件使用 stdio 传输，Android 外部应用使用 ContentProvider 传输，远程客户端使用 WebSocket 传输。传输不同，但都转换为统一的 `Tool`/`ToolSpec`，由同一套注册、Hook、审批和安全策略处理。
 
@@ -12,7 +12,7 @@ Linux Runtime 插件目录包含 manifest，声明入口、协议版本、运行
 
 `permissions.workspace` 有四种取值：`none` 不映射；`read` 把整棵 workspace 复制为临时快照并以 `/workspace` 提供，写入落在副本上并在进程结束后丢弃；`write` 直接挂载真实 workspace；`fetch` 不挂载 `/workspace` 也不做快照，由宿主在启动插件前，把 `permissions.workspace_paths` 白名单内、且被工具 JSON Schema 中 `x-clawseed-workspace-path: true` 标注的参数所请求的单个文件，复制进 `/plugin/.clawseed-input/<call_id>/workspace/`，并通过 `params.context.workspace_files` 告知插件。`fetch` 只复制常规文件，拒绝目录与任何符号链接分量，默认每次调用 64 MiB、20 个文件，单文件上限 32 MiB；越权或超配额在进程启动前失败，错误码为 `WORKSPACE_FETCH_DENIED`、`WORKSPACE_FETCH_NOT_FOUND`、`WORKSPACE_FETCH_NOT_FILE`、`WORKSPACE_FETCH_TOO_LARGE` 或 `WORKSPACE_FETCH_QUOTA`。
 
-`params.context.workspace_files` 始终存在，每项包含 `path`、`guest_path`、`name`、`size_bytes`、`sha256`，可带 `excerpt`（最多 2000 个 UTF-8 字符）。`plugin_validate` 使用与实际执行一致的 Linux runtime（tawcroot 优先，失败回退 PRoot），runtime 未就绪时直接报错，不回退宿主；guest 解释器为 `/opt/python/bin/python3` 和 `/opt/node/bin/node`，不是宿主的 `python3`/`node`。CETP stdio 使用 JSONL：`negotiate` 返回 `selected_version` 和 `session_token`，`list_tools` 返回 `parameters`（不是 `inputSchema`），`execute_tool` 使用 `params.tool_name` 和 `params.args`，日志只写 stderr。`plugin_create` 成功后自动重载；手工编辑入口文件后调用 `POST /api/plugins/reload`。详见 [Gateway 模块](gateway.md) 与 [CETP v2](../external-tool-protocol-v2.md)。
+`params.context.workspace_files` 始终存在，每项包含 `path`、`guest_path`、`name`、`size_bytes`、`sha256`，可带 `excerpt`（最多 2000 个 UTF-8 字符）。`plugin` 的 `validate` 动作使用与实际执行一致的 Linux runtime（tawcroot 优先，失败回退 PRoot），runtime 未就绪时直接报错，不回退宿主；guest 解释器为 `/opt/python/bin/python3` 和 `/opt/node/bin/node`，不是宿主的 `python3`/`node`。CETP stdio 使用 JSONL：`negotiate` 返回 `selected_version` 和 `session_token`，`list_tools` 返回 `parameters`（不是 `inputSchema`），`execute_tool` 使用 `params.tool_name` 和 `params.args`，日志只写 stderr。`plugin` 的 `create` 动作成功后自动重载；手工编辑入口文件后调用 `POST /api/plugins/reload`。详见 [Gateway 模块](gateway.md) 与 [CETP v2](../external-tool-protocol-v2.md)。
 
 Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工具；这些工具由 SDK 发现后包装为 RemoteTool，和内置工具使用同一个 Agent 调度路径。CETP v1/v2 的 Android 传输规范见[外部工具协议](../external-tool-protocol.md)。
 
@@ -23,6 +23,9 @@ Android 外部应用可以通过 CETP v1/v2 的 ContentProvider 绑定提供工�
 `[mcp]` 配置的外部 MCP server 由 `clawseed-agent` 通过 `stdio` 或 `streamable-http` 连接。发现的工具以 `mcp__<server>__<tool>` 注册并标记 `ToolSource::Mcp { server }`，与内置工具一样经过 Hook、审批与安全策略。图片内容会准入会话媒体而不是以 base64 嵌入；文本输出上限 256 KiB。声明 `resources` 或 `prompts` 的 server 还会获得按能力注册的 `list_resources` / `read_resource` / `list_resource_templates` 和 `list_prompts` / `get_prompt` 工具。`deferred_loading` 会用 `tool_search` 替代直接暴露 MCP 工具，按需激活匹配工具。Android 上 stdio server 在 Linux 运行时内启动，桌面/CLI 使用宿主进程。详见[MCP 状态](../architecture.md#mcp-status)。
 
 ## 工具清单
+
+默认工具集合保持精简以控制 provider prompt 前缀体积。标注为 **可选** 的工具（`csv_process`、`eval_javascript`、`backup`、`knowledge`、`skill_create`、`plugin`）仅在 `[tools] extras = true` 时注册；网络工具仍由各自 `enabled` 开关控制。旧的逐动作名称（`memory_store`、`plugin_create` 等）继续作为兼容别名接受。
+
 
 ### 文件操作
 
@@ -51,23 +54,14 @@ HTML 提取会移除脚本、样式、导航、页脚、侧栏、表单和隐藏
 
 | 工具 | 名称 | 描述 |
 |------|------|------|
-| `MemoryStoreTool` | `memory_store` | 存储记忆 |
-| `MemoryUpdateTool` | `memory_update` | 更新已有记忆并保留元数据 |
+| `MemoryTool` | `memory` | 通过 `action` 管理记忆：`store`、`update`、`forget`、`purge`、`export` |
 | `MemoryRecallTool` | `memory_recall` | 检索相关记忆 |
-| `MemoryForgetTool` | `memory_forget` | 删除指定记忆 |
-| `MemoryPurgeTool` | `memory_purge` | 清除过期记忆 |
-| `MemoryExportTool` | `memory_export` | 导出所有记忆 |
+
+`memory` 在工具调用解析、分身/工具过滤和审批白名单中继续兼容旧名称（`memory_store`、`memory_update`、`memory_forget`、`memory_purge`、`memory_export`）。
 
 ### 自动化
 
-| 工具 | 名称 | 描述 |
-|------|------|------|
-| `CronAddTool` | `cron_add` | 创建定时任务 |
-| `CronUpdateTool` | `cron_update` | 更新定时任务 |
-| `CronRemoveTool` | `cron_remove` | 删除定时任务 |
-| `CronListTool` | `cron_list` | 列出所有任务 |
-| `CronRunTool` | `cron_run` | 手动执行任务 |
-| `CronRunsTool` | `cron_runs` | 查看运行历史 |
+定时任务由 gateway API / CLI 的 cron 引擎管理，不再作为对话工具暴露。原先的 `cron_*` 工具桩未接入真实调度器，已移除。
 
 ### 开发
 
@@ -77,9 +71,7 @@ HTML 提取会移除脚本、样式、导航、页脚、侧栏、表单和隐藏
 | `BackgroundRunTool` | `background_run` | 选择 host/Linux 后端启动命令，立即返回作业 ID |
 | `LinuxExecTool` | `linux_exec` | `shell` 的 Linux 兼容入口，新调用使用 `shell` + `backend=linux` |
 | `RuntimeStatusTool` | `runtime_status` | 检查 Linux 运行时是否就绪，及其活动 manifest 列出的内置工具与版本（如 Python、Node.js、Git） |
-| `PluginCreateTool` | `plugin_create` | 生成 Python 或 Node.js CETP 插件脚手架，热重载并准入当前分身 |
-| `PluginListTool` | `plugin_list` | 列出插件 manifest、校验状态和加载策略 |
-| `PluginValidateTool` | `plugin_validate` | 校验插件 manifest、入口和 CETP 握手 |
+| `PluginTool` | `plugin` | 通过 `action` 操作插件：`list` 列出 manifest，`create` 生成脚手架并热重载，`validate` 校验 manifest/入口/CETP 握手 |
 | `BackgroundStatusTool` | `background_status` | 查询作业状态、退出码和有界 stdout/stderr |
 | `BackgroundCancelTool` | `background_cancel` | 取消排队或运行中的命令并等待其停止 |
 | `GitOperationsTool` | `git_operations` | Git 操作 |
@@ -225,7 +217,7 @@ let path = resolve_tool_path(
 
 ### 锚点与外部挂载
 
-- `skill_create` / `plugin_create`（含 `PluginListTool`）显式使用 `ctx.home_dir()`，保证技能与插件写入内部锚点而不是会话目录；插件工具的 workspace 固定为锚点。
+- `skill_create` / `plugin` 的 `create` 动作（含 `list`）显式使用 `ctx.home_dir()`，保证技能与插件写入内部锚点而不是会话目录；插件工具的 workspace 固定为锚点。
 - `linux_exec`、`command`、`background` 与插件客户端从 `ctx.bind_mounts()` 取额外 `-b host:guest` 挂载（主路径与 PRoot fallback 均适用），跳过不存在的 host 与保留 guest（`/workspace`、`/tmp`、`/plugin`、`/dev`、`/proc`、`/system`、`/apex`）。
 - **shell / `linux_exec` 不是沙箱**：cwd 与挂载只描述暴露范围，真正的写入约束只在文件工具层。
 

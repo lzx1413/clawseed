@@ -2177,13 +2177,10 @@ fn map_turn_event(
 fn tool_kind(name: &str) -> &'static str {
     match name {
         "file_read" | "memory_recall" | "media_read" | "pdf_read" => "read",
-        "file_write" | "file_edit" | "skill_create" | "plugin_create" | "model_routing_config" => {
-            "edit"
-        }
+        "file_write" | "file_edit" | "skill_create" | "plugin" | "model_routing_config" => "edit",
         "shell" | "linux_exec" | "background_run" => "execute",
         "glob_search" | "content_search" => "search",
         "web_fetch" | "web_search_tool" | "http_request" => "fetch",
-        _ if name.starts_with("cron_") => "execute",
         _ if name.starts_with("user_profile_") => "edit",
         _ => "other",
     }

@@ -178,6 +178,7 @@ impl Agent {
         // Hook: before_tool_call
         let mut tool_name = call.name.clone();
         let mut tool_args = call.arguments.clone();
+        crate::tool_compat::normalize_tool_call(&mut tool_name, &mut tool_args);
         if let Some(ref hooks) = self.hook_runner {
             match hooks
                 .run_before_tool_call(tool_name.clone(), tool_args.clone())
@@ -342,6 +343,7 @@ impl Agent {
         for call in calls {
             let mut tool_name = call.name.clone();
             let mut tool_args = call.arguments.clone();
+            crate::tool_compat::normalize_tool_call(&mut tool_name, &mut tool_args);
 
             if let Some(error) = &call.argument_error {
                 resolved.push(ResolvedToolCall {

@@ -278,6 +278,10 @@ pub struct Config {
     #[serde(default)]
     pub plugins: PluginsConfig,
 
+    /// Built-in tool exposure configuration.
+    #[serde(default)]
+    pub tools: ToolsConfig,
+
     /// Filesystem access policy for tool execution (external storage roots).
     #[serde(default)]
     pub filesystem: FilesystemConfig,
@@ -1068,6 +1072,7 @@ impl Default for Config {
             identity: IdentityConfig::default(),
             skills: SkillsConfig::default(),
             plugins: PluginsConfig::default(),
+            tools: ToolsConfig::default(),
             filesystem: FilesystemConfig::default(),
             media: MediaConfig::default(),
         }
@@ -1146,6 +1151,11 @@ max_loaded = 16
 
 [secrets]
 encrypt = true
+
+[tools]
+# Optional long-tail built-in tools: csv_process, eval_javascript, backup,
+# knowledge, skill_create, plugin.
+extras = false
 "#.to_string()
     }
 
@@ -2640,6 +2650,17 @@ impl AgentEntryConfig {
             || self.system_prompt.is_some()
             || self.permission_mode.is_some()
     }
+}
+
+/// Built-in tool exposure configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolsConfig {
+    /// Expose optional long-tail built-in tools (`csv_process`,
+    /// `eval_javascript`, `backup`, `knowledge`, `skill_create`, `plugin`).
+    /// Disabled by default so the provider-visible tool prefix stays small;
+    /// enable per deployment, then narrow per persona with `allowed_tools`.
+    #[serde(default)]
+    pub extras: bool,
 }
 
 /// Skill system configuration.

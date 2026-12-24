@@ -555,7 +555,7 @@ impl Tool for GitOperationsTool {
     }
 
     fn description(&self) -> &str {
-        "Perform structured Git operations (status, diff, log, branch, commit, add, checkout, stash). Provides parsed JSON output for structured repository management."
+        "Run structured git operations: status, diff, log, branch, commit, add, checkout, stash."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -565,45 +565,17 @@ impl Tool for GitOperationsTool {
                 "operation": {
                     "type": "string",
                     "enum": ["status", "diff", "log", "branch", "commit", "add", "checkout", "stash"],
-                    "description": "Git operation to perform"
+                    "description": "Git operation"
                 },
-                "message": {
-                    "type": "string",
-                    "description": "Commit message (for 'commit' operation)"
-                },
-                "paths": {
-                    "type": "string",
-                    "description": "File paths to stage (for 'add' operation)"
-                },
-                "branch": {
-                    "type": "string",
-                    "description": "Branch name (for 'checkout' operation)"
-                },
-                "files": {
-                    "type": "string",
-                    "description": "File or path to diff (for 'diff' operation, default: '.')"
-                },
-                "cached": {
-                    "type": "boolean",
-                    "description": "Show staged changes (for 'diff' operation)"
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "Number of log entries (for 'log' operation, default: 10)"
-                },
-                "action": {
-                    "type": "string",
-                    "enum": ["push", "pop", "list", "drop"],
-                    "description": "Stash action (for 'stash' operation)"
-                },
-                "index": {
-                    "type": "integer",
-                    "description": "Stash index (for 'stash' with 'drop' action)"
-                },
-                "path": {
-                    "type": "string",
-                    "description": "Optional subdirectory path within the workspace to run git operations in. Defaults to workspace root."
-                }
+                "message": { "type": "string", "description": "Commit message" },
+                "paths": { "type": "string", "description": "Paths to stage (add)" },
+                "branch": { "type": "string", "description": "Target branch (checkout)" },
+                "files": { "type": "string", "description": "Path to diff (default '.')" },
+                "cached": { "type": "boolean", "description": "Show staged diff" },
+                "limit": { "type": "integer", "description": "Log entries (default 10)" },
+                "action": { "type": "string", "enum": ["push", "pop", "list", "drop"], "description": "Stash action" },
+                "index": { "type": "integer", "description": "Stash index (drop)" },
+                "path": { "type": "string", "description": "Repo subdirectory (default workspace root)" }
             },
             "required": ["operation"]
         })

@@ -18,15 +18,11 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "background_status",
     "calculator",
     "content_search",
-    "cron_list",
-    "cron_runs",
     "file_read",
     "glob_search",
     "media_read",
     "memory_recall",
     "pdf_read",
-    "plugin_list",
-    "plugin_validate",
     "read_image",
     "runtime_status",
     "todo_write",
@@ -66,6 +62,10 @@ pub fn is_read_only_tool_call(name: &str, arguments: &Value) -> bool {
         "knowledge" => matches!(
             arguments.get("action").and_then(Value::as_str),
             Some("search" | "graph_stats")
+        ),
+        "plugin" => matches!(
+            arguments.get("action").and_then(Value::as_str),
+            Some("list" | "validate")
         ),
         "canvas" => matches!(
             arguments.get("action").and_then(Value::as_str),
@@ -380,6 +380,27 @@ mod tests {
                 "expected approval required: {command}"
             );
         }
+    }
+
+    #[test]
+    fn consolidated_tool_actions_are_classified() {
+        assert!(is_read_only_tool_call("plugin", &json!({"action": "list"})));
+        assert!(is_read_only_tool_call(
+            "plugin",
+            &json!({"action": "validate"})
+        ));
+        assert!(!is_read_only_tool_call(
+            "plugin",
+            &json!({"action": "create"})
+        ));
+        assert!(!is_read_only_tool_call(
+            "memory",
+            &json!({"action": "store"})
+        ));
+        assert!(!is_read_only_tool_call(
+            "memory",
+            &json!({"action": "export"})
+        ));
     }
 
     #[test]

@@ -287,37 +287,11 @@ pub struct Agent {
 
 fn replace_memory_tools(registry: &DefaultToolRegistry, memory: Arc<dyn Memory>) {
     registry.register_or_replace(
-        Box::new(clawseed_tools::memory_export::MemoryExportTool::new(
-            memory.clone(),
-        )),
+        Box::new(clawseed_tools::memory_tool::MemoryTool::new(memory.clone())),
         ToolSource::BuiltIn,
     );
     registry.register_or_replace(
-        Box::new(clawseed_tools::memory_forget::MemoryForgetTool::new(
-            memory.clone(),
-        )),
-        ToolSource::BuiltIn,
-    );
-    registry.register_or_replace(
-        Box::new(clawseed_tools::memory_purge::MemoryPurgeTool::new(
-            memory.clone(),
-        )),
-        ToolSource::BuiltIn,
-    );
-    registry.register_or_replace(
-        Box::new(clawseed_tools::memory_recall::MemoryRecallTool::new(
-            memory.clone(),
-        )),
-        ToolSource::BuiltIn,
-    );
-    registry.register_or_replace(
-        Box::new(clawseed_tools::memory_store::MemoryStoreTool::new(
-            memory.clone(),
-        )),
-        ToolSource::BuiltIn,
-    );
-    registry.register_or_replace(
-        Box::new(clawseed_tools::memory_update::MemoryUpdateTool::new(memory)),
+        Box::new(clawseed_tools::memory_recall::MemoryRecallTool::new(memory)),
         ToolSource::BuiltIn,
     );
 }

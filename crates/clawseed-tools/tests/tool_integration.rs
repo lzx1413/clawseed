@@ -52,6 +52,7 @@ fn test_config() -> Config {
     config.web_fetch.enabled = true;
     config.web_fetch.allowed_domains = vec!["*".to_string()];
     config.web_search.enabled = true;
+    config.tools.extras = true;
     config
 }
 
@@ -86,10 +87,9 @@ fn all_tools(workspace: PathBuf) -> Vec<Box<dyn Tool>> {
 async fn registry_all_tools_instantiated() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    // 29 tools total when all network tools enabled
     assert!(
-        tools.len() >= 25,
-        "expected at least 25 tools, got {}",
+        tools.len() >= 20,
+        "expected at least 20 tools, got {}",
         tools.len()
     );
 
@@ -103,12 +103,6 @@ async fn registry_all_tools_instantiated() {
         "calculator",
         "content_search",
         "csv_process",
-        "cron_add",
-        "cron_list",
-        "cron_remove",
-        "cron_run",
-        "cron_runs",
-        "cron_update",
         "eval_javascript",
         "file_edit",
         "file_read",
@@ -117,12 +111,9 @@ async fn registry_all_tools_instantiated() {
         "glob_search",
         "http_request",
         "knowledge",
-        "memory_export",
-        "memory_forget",
-        "memory_purge",
+        "memory",
         "memory_recall",
-        "memory_store",
-        "memory_update",
+        "plugin",
         "shell",
         "todo_write",
         "web_fetch",
@@ -146,7 +137,24 @@ async fn registry_all_tools_instantiated() {
     }
     // Stub tools are intentionally NOT registered so the model never sees
     // capabilities it cannot use (see registry.rs).
-    for absent in ["llm_task", "model_routing_config"] {
+    for absent in [
+        "llm_task",
+        "model_routing_config",
+        "cron_add",
+        "cron_list",
+        "cron_remove",
+        "cron_run",
+        "cron_runs",
+        "cron_update",
+        "memory_store",
+        "memory_update",
+        "memory_forget",
+        "memory_purge",
+        "memory_export",
+        "plugin_create",
+        "plugin_list",
+        "plugin_validate",
+    ] {
         assert!(
             !names.contains(&absent),
             "stub tool should not be registered: {absent}"
@@ -173,6 +181,46 @@ async fn registry_network_tools_disabled_by_default() {
     assert!(
         !names.contains(&"web_search_tool"),
         "web_search_tool should be disabled by default"
+    );
+    for extra in [
+        "csv_process",
+        "eval_javascript",
+        "backup",
+        "knowledge",
+        "skill_create",
+        "plugin",
+    ] {
+        assert!(
+            !names.contains(&extra),
+            "{extra} should be opt-in via [tools] extras"
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_tool_specs_stay_within_budget() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let config = Config::default();
+    let none_memory = std::sync::Arc::new(clawseed_memory::none::NoneMemory::new())
+        as std::sync::Arc<dyn clawseed_api::memory_traits::Memory>;
+    let tools = clawseed_tools::registry::all_tools(dir.path().to_path_buf(), &config, none_memory);
+    let mut bytes = 0usize;
+    for tool in &tools {
+        let spec = serde_json::json!({
+            "name": tool.name(),
+            "description": tool.description(),
+            "parameters": tool.parameters_schema(),
+        });
+        bytes += spec.to_string().len();
+    }
+    assert!(
+        tools.len() <= 26,
+        "default built-in tool count grew to {} (budget 26)",
+        tools.len()
+    );
+    assert!(
+        bytes <= 16_000,
+        "default built-in tool specs grew to {bytes} bytes (budget 16000)"
     );
 }
 
@@ -765,95 +813,6 @@ async fn shell_runs_in_workspace() {
     );
 }
 
-// ── 7. Cron tools (all stubs — just verify they execute) ─────────────────────
-
-#[tokio::test]
-async fn cron_add_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_add").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"schedule": "0 * * * *", "prompt": "test prompt"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    assert!(result.success, "cron_add failed: {:?}", result.error);
-}
-
-#[tokio::test]
-async fn cron_list_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_list").unwrap();
-    let result = t
-        .execute(serde_json::json!({}), &ctx(dir.path().to_path_buf()))
-        .await
-        .unwrap();
-    assert!(result.success, "cron_list failed: {:?}", result.error);
-}
-
-#[tokio::test]
-async fn cron_remove_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_remove").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"id": "job-1"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    assert!(result.success, "cron_remove failed: {:?}", result.error);
-}
-
-#[tokio::test]
-async fn cron_run_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_run").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"id": "job-1"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    assert!(result.success, "cron_run failed: {:?}", result.error);
-}
-
-#[tokio::test]
-async fn cron_runs_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_runs").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"id": "job-1"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    assert!(result.success, "cron_runs failed: {:?}", result.error);
-}
-
-#[tokio::test]
-async fn cron_update_execute() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "cron_update").unwrap();
-    let result = t
-        .execute(
-            serde_json::json!({"id": "job-1", "schedule": "0 0 * * *"}),
-            &ctx(dir.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
-    assert!(result.success, "cron_update failed: {:?}", result.error);
-}
-
 // ── 8. Memory tools (use NoneMemory — should succeed without error) ──────────
 
 #[tokio::test]
@@ -863,10 +822,10 @@ async fn memory_store_and_recall() {
     let c = ctx(dir.path().to_path_buf());
 
     // store
-    let ms = tools.iter().find(|t| t.name() == "memory_store").unwrap();
+    let ms = tools.iter().find(|t| t.name() == "memory").unwrap();
     let result = ms
         .execute(
-            serde_json::json!({"key": "test_key", "content": "test value", "category": "core"}),
+            serde_json::json!({"action": "store", "key": "test_key", "content": "test value", "category": "core"}),
             &c,
         )
         .await
@@ -887,10 +846,10 @@ async fn memory_store_and_recall() {
 async fn memory_forget_execute() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "memory_forget").unwrap();
+    let t = tools.iter().find(|t| t.name() == "memory").unwrap();
     let result = t
         .execute(
-            serde_json::json!({"key": "nonexistent"}),
+            serde_json::json!({"action": "forget", "key": "nonexistent"}),
             &ctx(dir.path().to_path_buf()),
         )
         .await
@@ -902,9 +861,12 @@ async fn memory_forget_execute() {
 async fn memory_export_execute() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "memory_export").unwrap();
+    let t = tools.iter().find(|t| t.name() == "memory").unwrap();
     let result = t
-        .execute(serde_json::json!({}), &ctx(dir.path().to_path_buf()))
+        .execute(
+            serde_json::json!({"action": "export"}),
+            &ctx(dir.path().to_path_buf()),
+        )
         .await
         .unwrap();
     assert!(result.success, "memory_export failed: {:?}", result.error);
@@ -914,22 +876,25 @@ async fn memory_export_execute() {
 async fn memory_purge_requires_namespace_or_session() {
     let dir = tempfile::TempDir::new().unwrap();
     let tools = all_tools(dir.path().to_path_buf());
-    let t = tools.iter().find(|t| t.name() == "memory_purge").unwrap();
+    let t = tools.iter().find(|t| t.name() == "memory").unwrap();
 
     // Without namespace or session_id, should return ToolResult error
     let result = t
-        .execute(serde_json::json!({}), &ctx(dir.path().to_path_buf()))
+        .execute(
+            serde_json::json!({"action": "purge"}),
+            &ctx(dir.path().to_path_buf()),
+        )
         .await;
     // memory_purge bails with anyhow when missing params
     assert!(
         result.is_err(),
-        "memory_purge without namespace/session should error"
+        "memory purge without namespace/session should error"
     );
 
     // With namespace, should return result (NoneMemory doesn't support purge but returns gracefully)
     let result = t
         .execute(
-            serde_json::json!({"namespace": "test"}),
+            serde_json::json!({"action": "purge", "namespace": "test"}),
             &ctx(dir.path().to_path_buf()),
         )
         .await
@@ -1564,11 +1529,16 @@ async fn windows_registry_gates_unavailable_plugin_tools() {
         .iter()
         .map(|t| t.name().to_string())
         .collect();
-    assert!(names.contains(&"plugin_create".to_string()));
-    assert!(names.contains(&"plugin_list".to_string()));
+    assert!(names.contains(&"plugin".to_string()));
+    let plugin = all_tools(dir.path().to_path_buf())
+        .into_iter()
+        .find(|t| t.name() == "plugin")
+        .unwrap();
+    let schema = plugin.parameters_schema();
+    let actions = schema["properties"]["action"]["enum"].as_array().unwrap();
     assert!(
-        !names.contains(&"plugin_validate".to_string()),
-        "plugin_validate requires a plugin runtime and must not be registered on Windows"
+        !actions.iter().any(|action| action == "validate"),
+        "plugin validate requires a plugin runtime and must be unavailable on Windows"
     );
 }
 

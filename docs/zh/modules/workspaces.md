@@ -247,7 +247,7 @@ Android 共享存储需要 `MANAGE_EXTERNAL_STORAGE`，属于用户显式授权�
 - `set_tool_workspace_dir()` 设置会话 cwd，`effective_tool_workspace()` 返回生效目录（未设置时回落锚点）。
 - 工具执行上下文用生效目录构造，并注入 `home_dir()`（锚点）、`allowed_roots()`、`writable_roots()`、`bind_mounts()`。
 - skills、knowledge、SOUL.md、identity、记忆读取路径**不变**，仍走锚点。
-- `skill_create` / `plugin_create`（含 `PluginListTool`）显式使用 `ctx.home_dir()`，避免把技能/插件写进会话目录；插件工具的 workspace 固定为锚点。
+- `skill_create` / `plugin` 的 `create` 动作（含 `list`）显式使用 `ctx.home_dir()`，避免把技能/插件写进会话目录；插件工具的 workspace 固定为锚点。
 - 系统提示的 `WorkspaceSection` 显示会话 cwd（未绑定时显示锚点）。
 
 ## 兼容与迁移

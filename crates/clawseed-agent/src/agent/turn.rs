@@ -462,8 +462,11 @@ impl Agent {
         results: &[ToolExecutionResult],
     ) {
         for (call, result) in calls.iter().zip(results) {
+            let is_store = call.name == "memory_store"
+                || (call.name == "memory"
+                    && call.arguments.get("action").and_then(|v| v.as_str()) == Some("store"));
             if result.success
-                && call.name == "memory_store"
+                && is_store
                 && let Some(content) = call.arguments.get("content").and_then(|s| s.as_str())
             {
                 self.explicitly_stored.push(content.to_owned());

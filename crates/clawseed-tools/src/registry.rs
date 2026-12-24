@@ -112,12 +112,6 @@ use crate::background::{
 use crate::backup_tool::BackupTool;
 use crate::calculator::CalculatorTool;
 use crate::content_search::ContentSearchTool;
-use crate::cron_add::CronAddTool;
-use crate::cron_list::CronListTool;
-use crate::cron_remove::CronRemoveTool;
-use crate::cron_run::CronRunTool;
-use crate::cron_runs::CronRunsTool;
-use crate::cron_update::CronUpdateTool;
 use crate::csv_process::CsvProcessTool;
 use crate::file_edit::FileEditTool;
 use crate::file_read::FileReadTool;
@@ -128,15 +122,11 @@ use crate::http_request::HttpRequestTool;
 use crate::javascript::JavaScriptTool;
 use crate::knowledge_tool::KnowledgeTool;
 use crate::media_read::MediaReadTool;
-use crate::memory_export::MemoryExportTool;
-use crate::memory_forget::MemoryForgetTool;
-use crate::memory_purge::MemoryPurgeTool;
 use crate::memory_recall::MemoryRecallTool;
-use crate::memory_store::MemoryStoreTool;
-use crate::memory_update::MemoryUpdateTool;
+use crate::memory_tool::MemoryTool;
 #[cfg(feature = "rag-pdf")]
 use crate::pdf_read::PdfReadTool;
-use crate::plugin_create::{PluginCreateTool, PluginListTool, PluginValidateTool};
+use crate::plugin_tool::PluginTool;
 use crate::read_image::ReadImageTool;
 use crate::shell::ShellTool;
 use crate::skill_create::SkillCreateTool;
@@ -210,12 +200,10 @@ pub fn all_tools_with_runtime(
         Box::new(BackgroundCancelTool::new(background_manager.clone())),
         Box::new(BackgroundStatusTool::new(background_manager.clone())),
         Box::new(CalculatorTool::new()),
-        Box::new(CsvProcessTool::new()),
         Box::new(FileEditTool::new()),
         Box::new(FileReadTool::new()),
         Box::new(FileWriteTool::new()),
         Box::new(GlobSearchTool::new()),
-        Box::new(JavaScriptTool::new()),
         Box::new(TodoWriteTool::new()),
     ];
     if command_runtime.has_backend("host") {
@@ -225,17 +213,15 @@ pub fn all_tools_with_runtime(
         tools.push(Box::new(ContentSearchTool::new()));
     }
 
-    tools.push(Box::new(BackupTool::new(
-        workspace_dir.clone(),
-        Vec::new(),
-        10,
-    )));
-    tools.push(Box::new(CronAddTool::new()));
-    tools.push(Box::new(CronListTool::new()));
-    tools.push(Box::new(CronRemoveTool::new()));
-    tools.push(Box::new(CronRunTool::new()));
-    tools.push(Box::new(CronRunsTool::new()));
-    tools.push(Box::new(CronUpdateTool::new()));
+    if config.tools.extras {
+        tools.push(Box::new(CsvProcessTool::new()));
+        tools.push(Box::new(JavaScriptTool::new()));
+        tools.push(Box::new(BackupTool::new(
+            workspace_dir.clone(),
+            Vec::new(),
+            10,
+        )));
+    }
     if GitOperationsTool::is_available() {
         tools.push(Box::new(GitOperationsTool::new(workspace_dir.clone())));
     }
@@ -254,19 +240,17 @@ pub fn all_tools_with_runtime(
         )));
     }
 
-    tools.push(Box::new(KnowledgeTool::new(Arc::new(
-        clawseed_memory::knowledge::SqliteKnowledgeStore::new(&workspace_dir),
-    ))));
+    if config.tools.extras {
+        tools.push(Box::new(KnowledgeTool::new(Arc::new(
+            clawseed_memory::knowledge::SqliteKnowledgeStore::new(&workspace_dir),
+        ))));
+    }
     // NOTE: LlmTaskTool and ModelRoutingConfigTool are intentionally NOT
     // registered: their execute() paths are stubs that always fail. Register
     // them here once real implementations land, so the model never sees
     // capabilities it cannot use.
-    tools.push(Box::new(MemoryExportTool::new(memory.clone())));
-    tools.push(Box::new(MemoryForgetTool::new(memory.clone())));
-    tools.push(Box::new(MemoryPurgeTool::new(memory.clone())));
     tools.push(Box::new(MemoryRecallTool::new(memory.clone())));
-    tools.push(Box::new(MemoryStoreTool::new(memory.clone())));
-    tools.push(Box::new(MemoryUpdateTool::new(memory)));
+    tools.push(Box::new(MemoryTool::new(memory)));
     tools.push(Box::new(MediaReadTool::new()));
     #[cfg(feature = "rag-pdf")]
     tools.push(Box::new(PdfReadTool::new()));
@@ -275,19 +259,19 @@ pub fn all_tools_with_runtime(
         tools.push(Box::new(ShellTool::with_runtime(command_runtime.clone())));
     }
     tools.extend(crate::platform::supplemental_tools());
-    tools.push(Box::new(PluginCreateTool::new()));
-    tools.push(Box::new(PluginListTool::new(
-        workspace_dir.clone(),
-        config.plugins.clone(),
-    )));
-    if crate::platform::plugin_runtime_available() {
-        tools.push(Box::new(PluginValidateTool::new()));
+    if config.tools.extras {
+        tools.push(Box::new(PluginTool::new(
+            workspace_dir.clone(),
+            config.plugins.clone(),
+        )));
     }
 
     // Skill tool: only include when skill system is enabled
     if config.skills.enabled {
         tools.push(Box::new(SkillTool::new()));
-        tools.push(Box::new(SkillCreateTool::new()));
+        if config.tools.extras {
+            tools.push(Box::new(SkillCreateTool::new()));
+        }
     }
 
     // web_fetch: only include when enabled

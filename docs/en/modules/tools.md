@@ -2,7 +2,7 @@
 
 ## Overview
 
-`clawseed-tools` contains 25+ built-in tool implementations. Tool interfaces are based on `clawseed-api` traits, but the crate also depends on `clawseed-config` and `clawseed-memory` ([Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)); for example, `KnowledgeTool` is registered with a directly injected `SqliteKnowledgeStore` ([registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)). Tools that need runtime dependencies (Memory, etc.) receive them via constructor injection.
+`clawseed-tools` contains 20 default built-in tools plus optional long-tail tools enabled through `[tools] extras = true`. Tool interfaces are based on `clawseed-api` traits, but the crate also depends on `clawseed-config` and `clawseed-memory` ([Cargo.toml](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/Cargo.toml)); for example, `KnowledgeTool` is registered with a directly injected `SqliteKnowledgeStore` ([registry.rs](https://github.com/lzx1413/clawseed/blob/main/crates/clawseed-tools/src/registry.rs)). Tools that need runtime dependencies (Memory, etc.) receive them via constructor injection.
 
 ClawSeed's dynamic tools use CETP semantics as well: Python/Node.js plugins in the Linux runtime use stdio, Android external apps use ContentProvider, and remote clients use WebSocket. The transport differs, but each capability is normalized to the same `Tool`/`ToolSpec` model and passes through the same registry, hooks, approvals, and security policy.
 
@@ -12,7 +12,7 @@ Linux-runtime plugin directories contain a manifest declaring the entrypoint, pr
 
 `permissions.workspace` has four values: `none` mounts nothing; `read` copies the whole workspace into a temporary snapshot exposed at `/workspace`, so writes land in the copy and are discarded when the process ends; `write` mounts the real workspace; `fetch` mounts no `/workspace` and takes no snapshot — before starting the plugin, the host copies the individual files that are both inside the `permissions.workspace_paths` allowlist and requested by parameters annotated `x-clawseed-workspace-path: true` in the tool's JSON Schema into `/plugin/.clawseed-input/<call_id>/workspace/`, and lists them in `params.context.workspace_files`. `fetch` copies regular files only, refusing directories and any symlink component; the defaults are 64 MiB and 20 files per call, with a 32 MiB per-file cap. Denied or over-quota requests fail before the process starts with `WORKSPACE_FETCH_DENIED`, `WORKSPACE_FETCH_NOT_FOUND`, `WORKSPACE_FETCH_NOT_FILE`, `WORKSPACE_FETCH_TOO_LARGE`, or `WORKSPACE_FETCH_QUOTA`.
 
-`params.context.workspace_files` is always present and lists `path`, `guest_path`, `name`, `size_bytes`, `sha256`, and optional `excerpt` (up to 2000 UTF-8 characters). `plugin_validate` uses the same active Linux runtime as execution (`tawcroot` first, `PRoot` fallback) and returns a runtime error without falling back to host execution; guest interpreters are `/opt/python/bin/python3` and `/opt/node/bin/node`, not host `python3`/`node`. CETP stdio is JSONL: `negotiate` returns `selected_version` and `session_token`, `list_tools` returns `parameters` (not `inputSchema`), `execute_tool` uses `params.tool_name` and `params.args`, and logs go to stderr only. `plugin_create` reloads plugins automatically; after manual edits call `POST /api/plugins/reload`. See [Gateway](gateway.md) and [CETP v2](../external-tool-protocol-v2.md).
+`params.context.workspace_files` is always present and lists `path`, `guest_path`, `name`, `size_bytes`, `sha256`, and optional `excerpt` (up to 2000 UTF-8 characters). `plugin` action `validate` uses the same active Linux runtime as execution (`tawcroot` first, `PRoot` fallback) and returns a runtime error without falling back to host execution; guest interpreters are `/opt/python/bin/python3` and `/opt/node/bin/node`, not host `python3`/`node`. CETP stdio is JSONL: `negotiate` returns `selected_version` and `session_token`, `list_tools` returns `parameters` (not `inputSchema`), `execute_tool` uses `params.tool_name` and `params.args`, and logs go to stderr only. `plugin` action `create` reloads plugins automatically; after manual edits call `POST /api/plugins/reload`. See [Gateway](gateway.md) and [CETP v2](../external-tool-protocol-v2.md).
 
 Android external apps can expose tools through the CETP v1/v2 ContentProvider binding. The SDK discovers these providers and wraps their capabilities as `RemoteTool`, using the same Agent dispatch path as built-in tools. See the [External Tool Protocol](../external-tool-protocol.md).
 
@@ -23,6 +23,9 @@ Startup failures, timeouts, and exits are recorded as extension failures and can
 External MCP servers configured under `[mcp]` are connected by `clawseed-agent` over `stdio` or `streamable-http`. Discovered tools are registered as `mcp__<server>__<tool>` with `ToolSource::Mcp { server }` and execute through the same hooks, approvals, and security policy as built-in tools. Image content is admitted into session media instead of being embedded as base64; text output is capped at 256 KiB. Servers advertising `resources` or `prompts` also get capability-gated `list_resources` / `read_resource` / `list_resource_templates` and `list_prompts` / `get_prompt` tools. `deferred_loading` replaces direct MCP tool exposure with `tool_search`, which activates matching tools on demand. On Android, stdio servers launch inside the Linux runtime; the desktop/CLI uses the host process. See [MCP Status](../architecture.md#mcp-status).
 
 ## Tool List
+
+Default tool exposure is bounded to keep the provider prompt prefix small. Tools marked **opt-in** below (`csv_process`, `eval_javascript`, `backup`, `knowledge`, `skill_create`, `plugin`) are only registered when `[tools] extras = true`; network tools still follow their existing `enabled` flags. Legacy per-action names (`memory_store`, `plugin_create`, ...) remain accepted as compatibility aliases.
+
 
 ### File Operations
 
@@ -51,23 +54,14 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 
 | Tool | Name | Description |
 |------|------|-------------|
-| `MemoryStoreTool` | `memory_store` | Store memories |
-| `MemoryUpdateTool` | `memory_update` | Update an existing memory while preserving metadata |
+| `MemoryTool` | `memory` | Manage memories via `action`: `store`, `update`, `forget`, `purge`, `export` |
 | `MemoryRecallTool` | `memory_recall` | Retrieve relevant memories |
-| `MemoryForgetTool` | `memory_forget` | Delete specific memories |
-| `MemoryPurgeTool` | `memory_purge` | Clear expired memories |
-| `MemoryExportTool` | `memory_export` | Export all memories |
+
+`memory` keeps the legacy per-action names (`memory_store`, `memory_update`, `memory_forget`, `memory_purge`, `memory_export`) as compatibility aliases in tool-call parsing, persona/tool filters, and approval allowlists.
 
 ### Automation
 
-| Tool | Name | Description |
-|------|------|-------------|
-| `CronAddTool` | `cron_add` | Create scheduled jobs |
-| `CronUpdateTool` | `cron_update` | Update scheduled jobs |
-| `CronRemoveTool` | `cron_remove` | Delete scheduled jobs |
-| `CronListTool` | `cron_list` | List all jobs |
-| `CronRunTool` | `cron_run` | Manually execute a job |
-| `CronRunsTool` | `cron_runs` | View run history |
+Cron jobs are managed through the gateway API/CLI cron engine, not chat tools. The former `cron_*` chat tool stubs were removed because they were not wired to the real scheduler.
 
 ### Development
 
@@ -77,9 +71,7 @@ HTML extraction removes scripts, styles, navigation, footers, sidebars, forms, a
 | `BackgroundRunTool` | `background_run` | Start a host/Linux command and immediately return a job ID |
 | `LinuxExecTool` | `linux_exec` | Compatibility alias for `shell` with `backend=linux` |
 | `RuntimeStatusTool` | `runtime_status` | Check Linux runtime readiness and the bundled tools and versions listed by its active manifest (e.g. Python, Node.js, Git) |
-| `PluginCreateTool` | `plugin_create` | Scaffold Python or Node.js CETP plugins, hot-reload and admit to the calling persona |
-| `PluginListTool` | `plugin_list` | List plugin manifests, validation status, and load policy |
-| `PluginValidateTool` | `plugin_validate` | Validate plugin manifests, entrypoints, and the CETP handshake |
+| `PluginTool` | `plugin` | Plugin actions via `action`: `list` manifests, `create` scaffolds and hot-reloads, `validate` checks manifest/entrypoint/CETP handshake |
 | `BackgroundStatusTool` | `background_status` | Read job state, exit code, and bounded stdout/stderr |
 | `BackgroundCancelTool` | `background_cancel` | Cancel a queued or running command and wait for it to stop |
 | `GitOperationsTool` | `git_operations` | Git operations |
@@ -233,7 +225,7 @@ let path = resolve_tool_path(
 
 ### Anchor and External Mounts
 
-- `skill_create` / `plugin_create` (including `PluginListTool`) explicitly use `ctx.home_dir()` so skills and plugins are written to the internal anchor, never a session directory; plugin tools keep the anchor as their workspace.
+- `skill_create` / `plugin` action `create` (including `list`) explicitly use `ctx.home_dir()` so skills and plugins are written to the internal anchor, never a session directory; plugin tools keep the anchor as their workspace.
 - `linux_exec`, `command`, `background` and the plugin client take extra `-b host:guest` mounts from `ctx.bind_mounts()` (both the main path and the PRoot fallback), skipping non-existent hosts and the reserved guests (`/workspace`, `/tmp`, `/plugin`, `/dev`, `/proc`, `/system`, `/apex`).
 - **shell / `linux_exec` is not a sandbox**: cwd and mounts only describe exposure; real write constraints live in the file-tool layer.
 

@@ -45,61 +45,22 @@ impl Tool for ContentSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search file contents by regex pattern within the workspace. \
-         Uses the available ripgrep (rg) or grep executable. \
-         Output modes: 'content' (matching lines with context), \
-         'files_with_matches' (file paths only), 'count' (match counts per file). \
-         Example: pattern='fn main', include='*.rs', output_mode='content'."
+        "Search workspace file contents by regex using rg/grep."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "pattern": {
-                    "type": "string",
-                    "description": "Regular expression pattern to search for"
-                },
-                "path": {
-                    "type": "string",
-                    "description": "Directory to search in, relative to workspace root or absolute within allowed roots. Defaults to '.'",
-                    "default": "."
-                },
-                "output_mode": {
-                    "type": "string",
-                    "description": "Output format: 'content' (matching lines), 'files_with_matches' (paths only), 'count' (match counts)",
-                    "enum": ["content", "files_with_matches", "count"],
-                    "default": "content"
-                },
-                "include": {
-                    "type": "string",
-                    "description": "File glob filter, e.g. '*.rs', '*.{ts,tsx}'"
-                },
-                "case_sensitive": {
-                    "type": "boolean",
-                    "description": "Case-sensitive matching. Defaults to true",
-                    "default": true
-                },
-                "context_before": {
-                    "type": "integer",
-                    "description": "Lines of context before each match (content mode only)",
-                    "default": 0
-                },
-                "context_after": {
-                    "type": "integer",
-                    "description": "Lines of context after each match (content mode only)",
-                    "default": 0
-                },
-                "multiline": {
-                    "type": "boolean",
-                    "description": "Enable multiline matching (ripgrep only, errors on grep fallback)",
-                    "default": false
-                },
-                "max_results": {
-                    "type": "integer",
-                    "description": "Maximum number of results to return. Defaults to 1000",
-                    "default": 1000
-                }
+                "pattern": { "type": "string", "description": "Regex pattern" },
+                "path": { "type": "string", "description": "Directory (default '.')", "default": "." },
+                "output_mode": { "type": "string", "description": "Output format", "enum": ["content", "files_with_matches", "count"], "default": "content" },
+                "include": { "type": "string", "description": "Glob filter, e.g. '*.rs'" },
+                "case_sensitive": { "type": "boolean", "description": "Case sensitive (default true)", "default": true },
+                "context_before": { "type": "integer", "description": "Context lines before (content mode)", "default": 0 },
+                "context_after": { "type": "integer", "description": "Context lines after (content mode)", "default": 0 },
+                "multiline": { "type": "boolean", "description": "Multiline match (ripgrep only)", "default": false },
+                "max_results": { "type": "integer", "description": "Max results (default 1000)", "default": 1000 }
             },
             "required": ["pattern"]
         })

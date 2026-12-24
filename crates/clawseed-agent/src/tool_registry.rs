@@ -48,8 +48,18 @@ impl DefaultToolRegistry {
         Self {
             tools: DashMap::new(),
             cached_specs: RwLock::new(None),
-            allowed_patterns: std::sync::RwLock::new(allowed_tools),
-            denied_patterns: std::sync::RwLock::new(denied_tools),
+            allowed_patterns: std::sync::RwLock::new(
+                allowed_tools
+                    .into_iter()
+                    .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
+                    .collect(),
+            ),
+            denied_patterns: std::sync::RwLock::new(
+                denied_tools
+                    .into_iter()
+                    .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
+                    .collect(),
+            ),
             mcp_tool_filters: std::sync::RwLock::new(mcp_tool_filters),
             deferred_mcp: parking_lot::RwLock::new(None),
         }
@@ -58,8 +68,14 @@ impl DefaultToolRegistry {
     /// Update filter patterns at runtime (e.g. on config change).
     /// Invalidates cached specs so the next query reflects the new filters.
     pub fn update_filters(&self, allowed_tools: Vec<String>, denied_tools: Vec<String>) {
-        *self.allowed_patterns.write().unwrap() = allowed_tools;
-        *self.denied_patterns.write().unwrap() = denied_tools;
+        *self.allowed_patterns.write().unwrap() = allowed_tools
+            .into_iter()
+            .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
+            .collect();
+        *self.denied_patterns.write().unwrap() = denied_tools
+            .into_iter()
+            .map(|p| crate::tool_compat::canonicalize_filter_pattern(&p))
+            .collect();
         *self.cached_specs.write() = None;
     }
 
@@ -389,6 +405,25 @@ mod tests {
                 presentation: None,
             })
         }
+    }
+
+    #[test]
+    fn legacy_filter_patterns_match_consolidated_tools() {
+        let reg = DefaultToolRegistry::with_filters(
+            vec!["memory_store".into()],
+            vec![],
+            std::collections::HashMap::new(),
+        );
+        reg.register(Box::new(MockTool::new("memory")), ToolSource::BuiltIn);
+        assert!(reg.get_tool("memory").is_some());
+
+        let denied = DefaultToolRegistry::with_filters(
+            vec![],
+            vec!["plugin_create".into()],
+            std::collections::HashMap::new(),
+        );
+        denied.register(Box::new(MockTool::new("plugin")), ToolSource::BuiltIn);
+        assert!(denied.get_tool("plugin").is_none());
     }
 
     #[test]

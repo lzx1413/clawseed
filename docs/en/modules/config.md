@@ -56,11 +56,14 @@ pub struct Config {
     pub web_search: WebSearchConfig,
     pub agents: HashMap<String, AgentEntryConfig>,
     pub identity: IdentityConfig,
+    pub tools: ToolsConfig,
     pub filesystem: FilesystemConfig,
     pub locale: Option<String>,
     // ...
 }
 ```
+
+`tools.extras` (default `false`) enables optional long-tail built-in tools: `csv_process`, `eval_javascript`, `backup`, `knowledge`, `skill_create`, and `plugin`. Keep it off to minimize the provider-visible tool prefix.
 
 ### ProvidersConfig — Provider Configuration
 

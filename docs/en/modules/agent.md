@@ -151,7 +151,7 @@ impl ToolContext for AgentToolContext {
 
 `media_admitter()` returns the session-bound `MediaAdmitter` used by `media_read`, `read_image` and the plugin host to admit bytes, snapshot workspace files and paginate documents. The gateway or ACP runtime injects it via `Agent::set_media_admitter()` before a turn, and tool execution binds it to the context with `with_media_admitter()`. Runtimes without media persistence leave it `None`, and those tools return a clear error instead of touching server-local paths. `image_attachments()` remains the internal vision carrier. See [Media (media v2)](media.md).
 
-`new()` keeps its five-argument signature; the anchor and path policy are injected through `with_home_dir()` / `with_path_policy()`. `home_dir()` falls back to `workspace_dir()` when unset and is what `skill_create` / `plugin_create` write to. `allowed_roots` / `writable_roots` / `bind_mounts` come from `clawseed_config::workspace::filesystem_policy()`.
+`new()` keeps its five-argument signature; the anchor and path policy are injected through `with_home_dir()` / `with_path_policy()`. `home_dir()` falls back to `workspace_dir()` when unset and is what `skill_create` / `plugin` action `create` write to. `allowed_roots` / `writable_roots` / `bind_mounts` come from `clawseed_config::workspace::filesystem_policy()`.
 
 ### hooks.rs — Hook Runner
 
