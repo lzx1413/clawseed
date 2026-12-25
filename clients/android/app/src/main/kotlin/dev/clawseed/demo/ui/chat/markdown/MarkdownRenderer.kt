@@ -52,6 +52,9 @@ import dev.clawseed.demo.ui.theme.ClawSeedShapes
 /** Assistant replies render closed ```html / ```svg fences as sandboxed previews. */
 internal val LocalRenderWebDocumentBlocks = staticCompositionLocalOf { false }
 
+/** While a reply streams, closed fences stay as source instead of creating WebViews. */
+internal val LocalMarkdownStreaming = staticCompositionLocalOf { false }
+
 internal const val MarkdownBlockGapEm = 1.15f
 internal const val MarkdownListGutterEm = 1.375f
 internal const val MarkdownListMarkerGapEm = 0.375f
@@ -88,6 +91,7 @@ fun MarkdownContent(
     CompositionLocalProvider(
         LocalContentColor provides contentColor,
         LocalRenderWebDocumentBlocks provides renderWebBlocks,
+        LocalMarkdownStreaming provides streaming,
     ) {
         Column(
             modifier,
@@ -133,7 +137,9 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
         is CodeFence -> {
             if (block.code.isNotBlank() || !block.language.isNullOrBlank()) {
                 val webKind = webDocumentKind(block.language)
-                if (webKind != null && block.closed && LocalRenderWebDocumentBlocks.current && block.code.isNotBlank()) {
+                if (webKind != null && block.closed && LocalRenderWebDocumentBlocks.current &&
+                    !LocalMarkdownStreaming.current && block.code.isNotBlank()
+                ) {
                     WebDocumentCard(
                         kind = webKind,
                         content = block.code,

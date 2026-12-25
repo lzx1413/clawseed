@@ -30,10 +30,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +46,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,10 +141,26 @@ internal fun buildSandboxedSvg(svg: String, width: Int, height: Int, dark: Boole
         "</head><body>$cleaned</body></html>"
 }
 
+/** Cap live preview WebViews so a long chat cannot create a pile of renderers. */
+private object WebPreviewBudget {
+    const val LIMIT = 4
+    val active = mutableIntStateOf(0)
+    fun tryAcquire(): Boolean {
+        if (active.intValue >= LIMIT) return false
+        active.intValue += 1
+        return true
+    }
+    fun release() {
+        if (active.intValue > 0) active.intValue -= 1
+    }
+}
+
 /**
  * A WebView for HTML/SVG previews: only HTTPS (plus data/blob/about) resources
  * may load; file/content access, DOM storage, multiple windows, navigation and
  * JavaScript bridges stay disabled. Inline and external HTTPS JS/CSS run.
+ * The WebView is created only while [enabled], on screen, and within the global
+ * preview budget; otherwise a lightweight placeholder keeps the card height.
  */
 @Composable
 internal fun SandboxedWebPreview(
@@ -146,15 +168,50 @@ internal fun SandboxedWebPreview(
     content: String,
     modifier: Modifier = Modifier,
     zoomable: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    BoxWithConstraints(modifier) {
+    val rootView = LocalView.current
+    var onScreen by remember { mutableStateOf(false) }
+    BoxWithConstraints(
+        modifier.onGloballyPositioned { coords ->
+            val rootHeight = rootView.height.toFloat()
+            val top = coords.positionInRoot().y
+            val bottom = top + coords.size.height
+            val visibleNow = rootHeight > 0f && bottom > 0f && top < rootHeight
+            if (visibleNow != onScreen) onScreen = visibleNow
+        },
+    ) {
         val width = maxWidth.value.toInt().coerceAtLeast(1)
         val height = maxHeight.value.toInt().coerceAtLeast(1)
-        val html = remember(kind, content, dark, width, height) {
+        val layoutWidth = if (kind == "svg") width else 0
+        val layoutHeight = if (kind == "svg") height else 0
+        val html = remember(kind, content, dark, layoutWidth, layoutHeight) {
             if (kind == "svg") buildSandboxedSvg(content, width, height, dark) else buildSandboxedHtml(content, dark)
         }
         var gone by remember(html) { mutableStateOf(false) }
+        val visible = onScreen && enabled && !gone
+        var granted by remember { mutableStateOf(false) }
+        // Reading active subscribes this card to slot releases from other cards.
+        val activeSlots = WebPreviewBudget.active.intValue
+        LaunchedEffect(visible, activeSlots) {
+            if (!visible) {
+                if (granted) {
+                    granted = false
+                    WebPreviewBudget.release()
+                }
+                return@LaunchedEffect
+            }
+            if (!granted && WebPreviewBudget.tryAcquire()) granted = true
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                if (granted) {
+                    granted = false
+                    WebPreviewBudget.release()
+                }
+            }
+        }
         if (gone) {
             Box(
                 Modifier
@@ -172,6 +229,11 @@ internal fun SandboxedWebPreview(
             }
             return@BoxWithConstraints
         }
+        if (!visible || !granted) {
+            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant))
+            return@BoxWithConstraints
+        }
+        val latestHtml by rememberUpdatedState(html)
         AndroidView(
             modifier = Modifier.matchParentSize(),
             factory = { viewContext ->
@@ -194,7 +256,7 @@ internal fun SandboxedWebPreview(
                         setSupportMultipleWindows(false)
                         loadsImagesAutomatically = true
                         mediaPlaybackRequiresUserGesture = true
-                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        cacheMode = WebSettings.LOAD_DEFAULT
                         setSupportZoom(zoomable)
                         builtInZoomControls = zoomable
                         displayZoomControls = false
@@ -217,8 +279,10 @@ internal fun SandboxedWebPreview(
                     }
                     doOnLayout { view ->
                         val webView = view as WebView
-                        webView.tag = html
-                        webView.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null)
+                        if (webView.tag != latestHtml) {
+                            webView.tag = latestHtml
+                            webView.loadDataWithBaseURL("about:blank", latestHtml, "text/html", "UTF-8", null)
+                        }
                     }
                 }
             },
@@ -285,6 +349,7 @@ internal fun WebDocumentCard(
                     kind = kind,
                     content = content,
                     modifier = Modifier.fillMaxWidth().height(if (kind == "svg") 220.dp else 260.dp),
+                    enabled = !expanded,
                 )
             }
             Row(
