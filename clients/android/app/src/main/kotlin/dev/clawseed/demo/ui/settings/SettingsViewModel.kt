@@ -152,6 +152,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    private val updateChecker = AppUpdateChecker(getApplication())
+    private val apkDownloader = ApkDownloader(getApplication())
+    private val localStore = LocalStore(getApplication())
 
     init {
         loadAll()
@@ -1253,10 +1256,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── App Update ──────────────────────────────────────────────────
-
-    private val updateChecker = AppUpdateChecker(getApplication())
-    private val apkDownloader = ApkDownloader(getApplication())
-    private val localStore = LocalStore(getApplication())
 
     private fun observeAvailableUpdate() {
         viewModelScope.launch {
