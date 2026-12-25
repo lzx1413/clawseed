@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.5.1 — 2026-12-25
+
+### Breaking / behavior changes
+
+- **Built-in tool defaults changed:** removed the six stub `cron_*` tools (`cron_add`, `cron_list`, `cron_remove`, `cron_run`, `cron_runs`, `cron_update`); moved `csv_process`, `eval_javascript`, `backup`, and `knowledge` behind `[tools] extras` (default `false` — set `extras = true` to restore them); merged memory write/admin tools into `memory` (`action`: store/update/forget/purge/export) and plugin tools into `plugin` (`action`: list/create/validate), keeping `memory_recall`, `plugin` (default-on), and `skill_create` registered. Legacy tool names, persona `allowed_tools`/`denied_tools` (action-scoped), approval allowlists, and skill permission names are mapped for compatibility. Default tool specs drop from 38 (~27.9 KB, ~7k estimated tokens) to ≤26 (budgeted ≤17 KB, ~3.5–4k estimated tokens); upgrading invalidates the cached tool prefix once, then keeps tool definitions static and deterministic.
+- **Permission modes renamed:** replaced `AutonomyLevel::Supervised` with `none` / `readonly` / `full` (None prompts for every tool call, Read-only runs read-only calls directly and asks for approval on mutating/unknown calls, Full never prompts). Legacy `"supervised"` configs and payloads normalize to `readonly`. Personas also gain a per-persona `permission_mode` (`readonly` default).
+
+### Permissions and tool approval
+
+- Added a shared conservative read-only classifier for tools, argument-sensitive operations, and shell commands; read-only mode escalates mutating/unknown calls to the approval gate instead of blanket-rejecting them.
+- Added gateway `ToolApprovalGate` over WebSocket (`approval_request`/`approval_response`/`approval_decided`/`approval_policy`), with allow-once / allow-session / reject, 300s timeout, session auto-approve, safe-tool allowlist, snapshot persistence, argument-aware policies, and Android approval prompt UI with auto-approve pill. Approval traffic is runtime control messaging only and adds zero prompt tokens.
+
+### Chat, agent, and UI
+
+- Added queued (`queue`), steered (`steer`), and interrupted (`now`/`interrupt`) prompts in a per-session gateway inbox with idempotent `request_id`s, WebSocket ack/queue/inbox events, safe-step steering injection (appended as normal tail user messages, prefix-cache safe), and an Android pending-prompt dock with long-press send modes, withdraw, and retry.
+- Added stateless `todo_write` tool and an Android conversation todo dock above the composer (expandable, restored from history/snapshots, cleared on next user turn).
+- Persona tool selections covering every live tool now save as `"*"` so newly added tools stay enabled.
+- Rendered closed ```` ```html ```` / ```` ```svg ```` fences and `media_present` HTML/SVG files as sandboxed WebView preview cards (`ContentBlock::Web` presentation block, 256 KiB cap, HTTPS-only external resources, no JS bridge/file/DOM storage, source/copy/fullscreen actions). Previews are created only after streaming finishes and when visible, capped at 4 concurrent WebViews with bounded memory use.
+- Simplified explanatory copy across settings, permission, persona, memory, MCP, and data-transfer screens in both locales.
+
+### Fixes
+
+- Preserved thinking blocks and original raw user text on failed turns (regenerate no longer replays injected context tails into user bubbles; enriched history `history_version` updated on failed turns).
+- Fixed Android update checks to scan the releases list (so `windows-v*` releases cannot shadow Android ones), skip drafts/prereleases, retry failed checks promptly, and persist/restore update and download state.
+- Fixed a `NullPointerException` crash opening Settings, About, or Memory Management caused by `SettingsViewModel` init order.
+
+### Crates and docs
+
+- Workspace and publishable crates remain at `0.8.0` (`SDK_VERSION` 0.8.0); crates.io `0.8.0` artifacts predate these post-0.8.0 changes. Updated app to `versionCode` 33 / `versionName` 2.5.1.
+- Cleaned up completed plan docs and aligned skill, prompt-cache, memory, plugin, Android, and Windows documentation with the implementation.
+
+### Verification
+
+- `./tools/ci-local.sh` (`fmt`, `clippy -D warnings`, all-features and no-default-features `check`, `build (release)`, `test`) passed on the release-prep tree; 2,063 workspace tests passed (0 skipped).
+- Android `:sdk:core:test` and `:sdk:android:testDebugUnitTest` (128 tests combined) and `:app:testDebugUnitTest` (341 tests) pass; `assembleRelease` builds `versionCode` 33 / `versionName` 2.5.1 with `SDK_VERSION` 0.8.0 (unsigned locally, signed by CI).
+- Provider prompt/cache: system prompt and dynamic-context formats unchanged; default tool schema block shrinks (~27.9 KB → ≤17 KB) with one-time prefix cache invalidation on upgrade and byte-stable cached prefixes afterwards. Steer/queue/todo/approval messages append as normal history items or control frames without rewriting old messages.
+
 ## 2.5.0 — 2026-12-23
 
 ### Android

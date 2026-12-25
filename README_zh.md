@@ -56,7 +56,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 动态
 
-- **ClawSeed Android 2.5.0** — 新增 MCP 全链路支持（运行时、Gateway 与 Android 端服务器管理、工具/资源/Prompt 浏览、按分身控制 MCP server、Streamable HTTP 与 Linux 运行时 stdio）；升级记忆提取、排序、时态/实体召回与 embedding 修复；扩展 ACP 适配器与 Windows 桌面 Agent；Rust runtime 升级至 0.8.0 并支持各 crate 独立版本发布。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.5.1** — 新增工具审批流与 none/readonly/full 权限模式、排队/插话/中断消息、会话 Todo 栏、HTML/SVG 回复沙箱预览，精简默认内置工具（长尾工具改由 `[tools] extras` 开启，记忆/插件合并为 action 工具，含迁移说明）；修复失败轮次的思考/用户原文保留与应用内更新检查。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

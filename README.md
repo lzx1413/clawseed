@@ -56,7 +56,7 @@ Download the `ClawSeed-Setup-<version>-x64.exe` installer or portable ZIP from t
 
 ## News
 
-- **ClawSeed Android 2.5.0** — added MCP support across the runtime, gateway and Android app (server management, tool/resource/prompt browsing, per-persona server gating, Streamable HTTP and Linux-runtime stdio); upgraded memory extraction, ranking, temporal/entity recall and embedding repair; expanded the ACP adapter and Windows desktop agent; on Rust runtime 0.8.0 with independent crate versioning. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.5.1** — added tool approval flow and none/readonly/full permission modes, queued/steered/interrupted prompts, conversation todo dock, sandboxed HTML/SVG reply previews, and trimmed default built-in tool exposure (`[tools] extras` for long-tail tools, `memory`/`plugin` action tools; see migration notes); fixed failed-turn thinking/user-text recovery and Android update checks. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 
