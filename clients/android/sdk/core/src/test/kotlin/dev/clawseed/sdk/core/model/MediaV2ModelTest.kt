@@ -146,4 +146,35 @@ class MediaV2ModelTest {
                 .media.isEmpty(),
         )
     }
+
+    @Test
+    fun presentationParsesWebBlocksAndFallsBackOnInvalidOnes() {
+        val presentation = parseToolPresentation(
+            json.parseToJsonElement(
+                """
+                {
+                  "version": 2,
+                  "blocks": [
+                    { "type": "web", "kind": "html", "title": "chart.html", "content": "<h1>Hi</h1>" },
+                    { "type": "web", "kind": "svg", "content": "<svg/>" },
+                    { "type": "web", "kind": "pdf", "content": "nope" },
+                    { "type": "web", "kind": "html", "content": "" }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )!!
+        assertEquals(4, presentation.blocks.size)
+        val html = assertIs<ContentBlock.Web>(presentation.blocks[0])
+        assertEquals("html", html.kind)
+        assertEquals("chart.html", html.title)
+        assertEquals("<h1>Hi</h1>", html.content)
+        val svg = assertIs<ContentBlock.Web>(presentation.blocks[1])
+        assertEquals("svg", svg.kind)
+        assertNull(svg.title)
+        val badKind = assertIs<ContentBlock.Unsupported>(presentation.blocks[2])
+        assertEquals("web", badKind.type)
+        val empty = assertIs<ContentBlock.Unsupported>(presentation.blocks[3])
+        assertEquals("web", empty.type)
+    }
 }

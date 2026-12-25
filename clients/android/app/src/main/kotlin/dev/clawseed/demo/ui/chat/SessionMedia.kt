@@ -14,7 +14,25 @@ import dev.clawseed.sdk.core.model.MediaRef
 import dev.clawseed.sdk.core.model.MediaReference
 import dev.clawseed.sdk.embedded.EmbeddedGatewayConfig
 import dev.clawseed.sdk.embedded.GatewayConfigManager
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+
+/** Largest self-contained HTML/SVG document `media_present` accepts (matches the gateway). */
+internal const val MAX_WEB_PRESENT_BYTES = 256 * 1024
+
+/** `html` / `svg` for workspace documents the client renders in a sandbox, else null. */
+internal fun webDocumentKindOf(path: String): String? {
+    val name = path.substringAfterLast('/').substringAfterLast('\\')
+    return when (name.substringAfterLast('.', "").lowercase()) {
+        "html", "htm" -> "html"
+        "svg" -> "svg"
+        else -> null
+    }
+}
+
+internal data class WebDocument(val kind: String, val name: String, val content: String)
 
 internal val LocalSessionMedia = staticCompositionLocalOf<SessionMedia?> { null }
 internal class MediaLocation(val uri: Uri, val headers: Map<String, String> = emptyMap())
@@ -121,6 +139,42 @@ internal class SessionMedia(
             else -> null
         }
         return documentMime?.let { MediaKinds.DOCUMENT to it }
+    }
+
+    /**
+     * Reads a self-contained HTML/SVG workspace document without admitting it
+     * to the media store (which deliberately rejects active content). The
+     * caller returns it as a UI-only presentation `web` block.
+     */
+    fun readWebDocument(path: String, kind: String, maxBytes: Int = MAX_WEB_PRESENT_BYTES): WebDocument {
+        require(kind == "html" || kind == "svg") { "不支持的网页类型" }
+        val file = workspaceFile(path)
+        val bytes = file.inputStream().use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                require(total <= maxBytes) { "网页文件超过 ${maxBytes} 字节上限" }
+                output.write(buffer, 0, read)
+            }
+            require(total > 0) { "网页文件为空" }
+            output.toByteArray()
+        }
+        val text = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw IllegalArgumentException("网页文件不是有效的 UTF-8 文本")
+        }
+        require(text.isNotBlank()) { "网页文件为空" }
+        require(!text.contains('\u0000')) { "网页文件包含无效字符" }
+        return WebDocument(kind = kind, name = file.name, content = text)
     }
 
     /**

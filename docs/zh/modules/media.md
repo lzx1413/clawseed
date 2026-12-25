@@ -164,9 +164,10 @@ body 分块直接写入暂存文件，内存占用与上传大小无关。中途
 | `MAX_MEDIA_ITEMS` | 20 |
 | `MAX_SEARCH_RESULTS` | 10 |
 | `MAX_PROFILE_ITEMS` | 100 |
-| `MAX_V2_BYTES` | 16 KiB |
+| `MAX_V2_BYTES` | 16 KiB（含 `web` 块时另按 2× 内联内容字节放宽转义余量） |
+| `MAX_WEB_BYTES` | 256 KiB（所有 `web` 块内联内容合计上限） |
 
-`media` 块携带 `kind`、可选 `status` / `job_id` / `prompt` / `revised_prompt` / `error`，以及 `items`；`file` 块只携带 `items`，用于文档卡片。两者都是 **UI-only，绝不投影进模型历史**。
+`media` 块携带 `kind`、可选 `status` / `job_id` / `prompt` / `revised_prompt` / `error`，以及 `items`；`file` 块只携带 `items`，用于文档卡片；`web` 块携带 `kind`（`html` / `svg`）、可选 `title` 和内联 `content`，客户端在隔离 WebView 中渲染（禁网、禁文件访问、无 JS 桥）。三者都是 **UI-only，绝不投影进模型历史**；`web` 内容随 presentation 持久化，不新增可访问的主动内容 HTTP 端点。
 
 `PresentationMediaItem` 中 **`media_id` 与 `media_key` 恰选其一**：
 
@@ -181,11 +182,11 @@ body 分块直接写入暂存文件，内存占用与上传大小无关。中途
 | 参数 | 说明 |
 |------|------|
 | `media_ids` | `med_*` / `wm_*`，最多 8 个 |
-| `path` | 仅内嵌网关：相对当前会话 workspace（`session_start.cwd`）的媒体路径，找不到时回退到网关锚点 workspace；与 `media_ids` 互斥 |
+| `path` | 仅内嵌网关：相对当前会话 workspace（`session_start.cwd`）的媒体路径，找不到时回退到网关锚点 workspace；与 `media_ids` 互斥。`path` 以 `.html` / `.htm` / `.svg` 结尾时不进入媒体库，而是读取为自包含 `web` 块（上限 256 KiB） |
 | `media_type` | 可选，`image` / `audio` / `video` / `document`；`path` 模式按内容自动识别（此参数作为识别失败时的提示），`wm_*` 缺少元数据时用于指定类型 |
 | `mime_type` | 可选，与检测到或会话记录的 MIME 校验 |
 
-输出 `version: 2`，图片走 `type: "media"` 块、文档走 `type: "file"` 块，items 内为 `media_id`。旧的 `attachment_ids` 参数已退役。
+输出 `version: 2`，图片走 `type: "media"` 块、文档走 `type: "file"` 块（items 内为 `media_id`），`path` 的 HTML/SVG 文件走 `type: "web"` 块（内联内容）。旧的 `attachment_ids` 参数已退役。
 
 ## 插件媒体契约
 

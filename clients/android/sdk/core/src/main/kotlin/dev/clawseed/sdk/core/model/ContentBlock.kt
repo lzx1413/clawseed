@@ -58,6 +58,17 @@ sealed interface ContentBlock {
     /** Media v2 file card: documents referenced by opaque media id. */
     data class File(val items: List<PresentationMediaItem>) : ContentBlock
 
+    /**
+     * A self-contained HTML/SVG document from a tool result. UI-only — the
+     * model never sees this block; clients render it in a sandboxed WebView.
+     * [kind] is `html` or `svg`.
+     */
+    data class Web(
+        val kind: String,
+        val title: String?,
+        val content: String,
+    ) : ContentBlock
+
     /** Preserves forward-compatible blocks that this SDK version cannot render yet. */
     data class Unsupported(val type: String, val raw: JsonObject) : ContentBlock
 }
@@ -192,6 +203,15 @@ private fun parseContentBlock(block: JsonObject): ContentBlock {
             error = block.string("error"),
         )
         "file" -> ContentBlock.File(items = block.presentationItems())
+        "web" -> {
+            val kind = block.string("kind")?.lowercase()
+            val content = block.string("content")
+            if ((kind == "html" || kind == "svg") && !content.isNullOrEmpty()) {
+                ContentBlock.Web(kind = kind, title = block.string("title"), content = content)
+            } else {
+                ContentBlock.Unsupported(type, block)
+            }
+        }
         else -> ContentBlock.Unsupported(type, block)
     }
 }

@@ -49,6 +49,7 @@ internal fun CodeFenceBlock(
     code: String,
     modifier: Modifier = Modifier,
     streaming: Boolean = false,
+    showHeader: Boolean = true,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val highlightColors = remember(colorScheme) { codeHighlightColors(colorScheme) }
@@ -62,27 +63,29 @@ internal fun CodeFenceBlock(
         contentColor = colorScheme.onSurfaceVariant,
     ) {
         Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-            ) {
-                Text(
-                    text = language?.takeIf { it.isNotBlank() } ?: "",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                ClawSeedIconButton(
-                    onClick = { clipboard.setText(AnnotatedString(code)) },
-                    modifier = Modifier.size(48.dp),
+            if (showHeader) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
                 ) {
-                    Icon(
-                        imageVector = CopyIcon,
-                        contentDescription = stringResource(R.string.common_copy),
-                        modifier = Modifier.size(16.dp),
+                    Text(
+                        text = language?.takeIf { it.isNotBlank() } ?: "",
+                        style = MaterialTheme.typography.labelSmall,
                     )
+                    ClawSeedIconButton(
+                        onClick = { clipboard.setText(AnnotatedString(code)) },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = CopyIcon,
+                            contentDescription = stringResource(R.string.common_copy),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
+                HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.2f))
             }
-            HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.2f))
             val scroll = rememberScrollState()
             Box(Modifier.horizontalScroll(scroll).padding(12.dp)) {
                 Text(

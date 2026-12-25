@@ -164,9 +164,10 @@ A present `next` means more remains; continue with `start=next` until `eof=true`
 | `MAX_MEDIA_ITEMS` | 20 |
 | `MAX_SEARCH_RESULTS` | 10 |
 | `MAX_PROFILE_ITEMS` | 100 |
-| `MAX_V2_BYTES` | 16 KiB |
+| `MAX_V2_BYTES` | 16 KiB (plus 2× inline `web` content bytes of escaping headroom when present) |
+| `MAX_WEB_BYTES` | 256 KiB (total inline content across all `web` blocks) |
 
-A `media` block carries `kind`, optional `status` / `job_id` / `prompt` / `revised_prompt` / `error`, and `items`; a `file` block carries only `items` and renders document cards. Both are **UI-only and never projected into model history**.
+A `media` block carries `kind`, optional `status` / `job_id` / `prompt` / `revised_prompt` / `error`, and `items`; a `file` block carries only `items` and renders document cards; a `web` block carries `kind` (`html` / `svg`), optional `title`, and inline `content`, rendered by the client in an isolated WebView (network and file access blocked, no JS bridge). All three are **UI-only and never projected into model history**; `web` content is persisted with the presentation and adds no HTTP endpoint serving active content.
 
 In `PresentationMediaItem`, **exactly one of `media_id` / `media_key`** must be present:
 
@@ -181,11 +182,11 @@ Presentations can only come from tool results (`ToolResult.presentation`); the m
 | Parameter | Meaning |
 |-----------|---------|
 | `media_ids` | `med_*` / `wm_*`, at most 8 |
-| `path` | Embedded gateways only: media path relative to the current session workspace (`session_start.cwd`), falling back to the gateway anchor workspace; mutually exclusive with `media_ids` |
+| `path` | Embedded gateways only: media path relative to the current session workspace (`session_start.cwd`), falling back to the gateway anchor workspace; mutually exclusive with `media_ids`. Paths ending in `.html` / `.htm` / `.svg` skip the media store and become a self-contained `web` block (256 KiB cap) |
 | `media_type` | Optional `image` / `audio` / `video` / `document`; `path` mode detects from content (this is only a fallback hint), or types metadata-less `wm_*` ids |
 | `mime_type` | Optional; validated against the detected or recorded session media MIME |
 
-Output is `version: 2`: images use a `type: "media"` block, documents a `type: "file"` block, with `media_id` items. The former `attachment_ids` parameter is retired.
+Output is `version: 2`: images use a `type: "media"` block, documents a `type: "file"` block (with `media_id` items), and HTML/SVG files from `path` mode produce a `type: "web"` block (inline content). The former `attachment_ids` parameter is retired.
 
 ## Plugin media contract
 

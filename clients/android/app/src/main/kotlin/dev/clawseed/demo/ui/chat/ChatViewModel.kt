@@ -1596,6 +1596,24 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 val info = session.sessionInfo.value ?: error("会话未连接")
                 val sessionId = info.sessionId
                 val limits = info.mediaMaxBytes
+                val webKind = path?.let(::webDocumentKindOf)
+                if (path != null && webKind != null) {
+                    val document = withContext(Dispatchers.IO) {
+                        SessionMedia(getApplication(), session.gateway, sessionId, info.cwd)
+                            .readWebDocument(path, webKind)
+                    }
+                    val block = buildJsonObject {
+                        put("type", "web")
+                        put("kind", document.kind)
+                        put("title", document.name)
+                        put("content", document.content)
+                    }
+                    val presentation = buildJsonObject {
+                        put("version", 2)
+                        put("blocks", buildJsonArray { add(block) })
+                    }
+                    return@register ToolResult.Success("已请求 Android 客户端显示网页内容。", presentation)
+                }
                 val refs: List<dev.clawseed.sdk.core.model.MediaRef?> = if (path != null) {
                     listOf(
                         withContext(Dispatchers.IO) {

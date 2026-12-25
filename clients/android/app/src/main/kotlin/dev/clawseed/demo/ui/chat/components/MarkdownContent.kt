@@ -33,6 +33,7 @@ fun MarkdownContent(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     cacheDocument: Boolean = true,
     streaming: Boolean = false,
+    renderWebBlocks: Boolean = false,
 ) {
     // A streaming snapshot is never a cache entry: every delta is a new string and
     // would push finished documents out of the LRU.
@@ -59,5 +60,11 @@ fun MarkdownContent(
     val document = cached ?: parsed ?: remember(content) {
         MarkdownDocument(listOf(Paragraph(listOf(Text(content)))))
     }
-    MarkdownContent(document = document, modifier = modifier, contentColor = contentColor, streaming = streaming)
+    MarkdownContent(
+        document = document,
+        modifier = modifier,
+        contentColor = contentColor,
+        streaming = streaming,
+        renderWebBlocks = renderWebBlocks,
+    )
 }

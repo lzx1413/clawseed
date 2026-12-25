@@ -10,7 +10,9 @@
 仍可用；不能传绝对路径。客户端读取该文件并上传为会话媒体后返回 `media_id`。
 `media_ids` 与 `path` 只能选一个。`path` 模式按文件内容自动识别图片、音视频和文档，
 `media_type` / `mime_type` 仅作为识别失败时的提示，不会因猜测不一致而拒绝已识别的文件。
-只有引用缺少元数据的 `wm_` ID 时才需要显式传 `media_type`。`path` 仅适用于内嵌网关，
+只有引用缺少元数据的 `wm_` ID 时才需要显式传 `media_type`。`path` 以 `.html` / `.htm` /
+`.svg` 结尾时不上传到媒体库，而是作为自包含网页内容直接返回（上限 256 KiB，同目录外部
+资源不加载、不联网），适合展示模型生成的单文件 HTML 或 SVG 图表。`path` 仅适用于内嵌网关，
 远程网关请通过插件/工具产出已有 `media_id` 或 `presentation`。
 插件已经返回 `presentation` 时直接使用已有结果，不要再次调用 `media_present`。
 

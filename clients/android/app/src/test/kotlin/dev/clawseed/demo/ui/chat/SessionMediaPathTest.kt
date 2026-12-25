@@ -115,4 +115,12 @@ class SessionMediaPathTest {
             temp.deleteRecursively()
         }
     }
+
+    @Test fun webDocumentKindIsChosenByFileNameExtension() {
+        assertEquals("html", webDocumentKindOf("out/chart.html"))
+        assertEquals("html", webDocumentKindOf("index.HTM"))
+        assertEquals("svg", webDocumentKindOf("out/图 1.svg"))
+        assertEquals(null, webDocumentKindOf("out/chart.png"))
+        assertEquals(null, webDocumentKindOf("out"))
+    }
 }

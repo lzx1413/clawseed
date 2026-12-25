@@ -1141,4 +1141,8 @@
     <string name="chat_send_now">Send now</string>
     <string name="chat_steer_instead">Steer instead</string>
     <string name="chat_withdraw">Withdraw</string>
+    <string name="web_preview_source">Source</string>
+    <string name="web_preview_preview">Preview</string>
+    <string name="web_preview_fullscreen">Full screen</string>
+    <string name="web_preview_closed">Page closed. Tap to reopen.</string>
 </resources>

@@ -232,7 +232,12 @@ private fun AssistantBubble(
     Column(modifier = modifier.fillMaxWidth()) {
         SelectionContainer(modifier = Modifier.quoteContextMenuItem(onQuote)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                MarkdownContent(content = content, cacheDocument = !isStreaming, streaming = isStreaming)
+                MarkdownContent(
+                    content = content,
+                    cacheDocument = !isStreaming,
+                    streaming = isStreaming,
+                    renderWebBlocks = true,
+                )
                 presentation?.let { RichContentBlocks(it, onPresentationAction) }
             }
         }
@@ -448,7 +453,7 @@ private val RefreshIcon: ImageVector by lazy {
     }.build()
 }
 
-private val CopyIcon: ImageVector by lazy {
+internal val CopyIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ContentCopy",
         defaultWidth = 24.dp,
@@ -691,7 +696,7 @@ private fun RichContentBlocks(
     ) {
         presentation.blocks.forEach { block ->
             when (block) {
-                is ContentBlock.Markdown -> MarkdownContent(block.text)
+                is ContentBlock.Markdown -> MarkdownContent(block.text, renderWebBlocks = true)
                 is ContentBlock.SearchResults -> SearchResultsCard(block)
                 is ContentBlock.Image -> ImageContentCard(block.media, block.alt)
                 is ContentBlock.Audio -> AudioContentCard(block.media, block.title)
@@ -700,6 +705,7 @@ private fun RichContentBlocks(
                 is ContentBlock.Profile -> ProfileContentCard(block, onAction)
                 is ContentBlock.Media -> MediaV2Card(block)
                 is ContentBlock.File -> FileV2Card(block)
+                is ContentBlock.Web -> WebDocumentCard(kind = block.kind, content = block.content, title = block.title)
                 is ContentBlock.Unsupported -> Unit
             }
         }

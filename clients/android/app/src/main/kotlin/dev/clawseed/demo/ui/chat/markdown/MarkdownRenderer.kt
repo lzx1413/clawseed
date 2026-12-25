@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +43,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.clawseed.demo.ui.chat.components.WebDocumentCard
+import dev.clawseed.demo.ui.chat.components.webDocumentKind
 import dev.clawseed.demo.ui.chat.markdown.math.MathFormula
 import dev.clawseed.demo.ui.chat.rememberRichMediaImageLoader
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
+
+/** Assistant replies render closed ```html / ```svg fences as sandboxed previews. */
+internal val LocalRenderWebDocumentBlocks = staticCompositionLocalOf { false }
 
 internal const val MarkdownBlockGapEm = 1.15f
 internal const val MarkdownListGutterEm = 1.375f
@@ -77,8 +83,12 @@ fun MarkdownContent(
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     streaming: Boolean = false,
+    renderWebBlocks: Boolean = false,
 ) {
-    CompositionLocalProvider(LocalContentColor provides contentColor) {
+    CompositionLocalProvider(
+        LocalContentColor provides contentColor,
+        LocalRenderWebDocumentBlocks provides renderWebBlocks,
+    ) {
         Column(
             modifier,
             verticalArrangement = Arrangement.spacedBy(markdownBlockGap()),
@@ -122,11 +132,20 @@ private fun BlockRenderer(block: BlockNode, cursor: Boolean) {
 
         is CodeFence -> {
             if (block.code.isNotBlank() || !block.language.isNullOrBlank()) {
-                CodeFenceBlock(
-                    language = block.language,
-                    code = block.code,
-                    streaming = cursor,
-                )
+                val webKind = webDocumentKind(block.language)
+                if (webKind != null && block.closed && LocalRenderWebDocumentBlocks.current && block.code.isNotBlank()) {
+                    WebDocumentCard(
+                        kind = webKind,
+                        content = block.code,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                } else {
+                    CodeFenceBlock(
+                        language = block.language,
+                        code = block.code,
+                        streaming = cursor,
+                    )
+                }
             }
         }
 

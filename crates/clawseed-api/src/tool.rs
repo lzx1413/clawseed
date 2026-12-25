@@ -24,8 +24,10 @@ impl ToolPresentation {
     pub const MAX_SEARCH_RESULTS: usize = 10;
     pub const MAX_PROFILE_ITEMS: usize = 100;
     pub const MAX_MEDIA_ITEMS: usize = 20;
-    /// Presentation v2 is persisted as JSON and never carries bytes.
+    /// Presentation v2 is persisted as JSON and never carries binary bytes.
     pub const MAX_V2_BYTES: usize = 16 * 1024;
+    /// Largest self-contained HTML/SVG document carried by a `web` block.
+    pub const MAX_WEB_BYTES: usize = 256 * 1024;
 
     pub fn new(blocks: Vec<ContentBlock>) -> Self {
         Self {
@@ -79,10 +81,23 @@ impl ToolPresentation {
         if self.blocks.len() > Self::MAX_BLOCKS {
             anyhow::bail!("presentation exceeds {} blocks", Self::MAX_BLOCKS);
         }
+        let web_bytes: usize = self
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Web { content, .. } => Some(content.len()),
+                _ => None,
+            })
+            .sum();
         if self.version == Self::VERSION_V2 {
+            if web_bytes > Self::MAX_WEB_BYTES {
+                anyhow::bail!("web content exceeds {} bytes", Self::MAX_WEB_BYTES);
+            }
             let size = serde_json::to_vec(self)?.len();
-            if size > Self::MAX_V2_BYTES {
-                anyhow::bail!("presentation exceeds {} bytes", Self::MAX_V2_BYTES);
+            // JSON escaping can roughly double the text of a web document.
+            let limit = Self::MAX_V2_BYTES.saturating_add(web_bytes.saturating_mul(2));
+            if size > limit {
+                anyhow::bail!("presentation exceeds {limit} bytes");
             }
         }
         for block in &self.blocks {
@@ -119,6 +134,19 @@ impl ToolPresentation {
                         anyhow::bail!("file blocks require presentation v2");
                     }
                     validate_media_items(items)?;
+                }
+                ContentBlock::Web { title, content, .. } => {
+                    if self.version != Self::VERSION_V2 {
+                        anyhow::bail!("web blocks require presentation v2");
+                    }
+                    validate_optional_text("web title", title.as_deref(), 255)?;
+                    validate_text("web content", content, Self::MAX_WEB_BYTES)?;
+                    if content.trim().is_empty() {
+                        anyhow::bail!("web content must not be empty");
+                    }
+                    if content.contains('\0') {
+                        anyhow::bail!("web content must not contain NUL bytes");
+                    }
                 }
                 ContentBlock::Markdown { text } => validate_text("markdown", text, 16 * 1024)?,
                 ContentBlock::Image { media, alt } => {
@@ -327,6 +355,14 @@ fn validate_https_url(name: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The document language of a presentation `web` block.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebKind {
+    Html,
+    Svg,
+}
+
 /// A structured content block that a client can render without interpreting
 /// model-generated HTML or scraping URLs from tool text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -378,6 +414,14 @@ pub enum ContentBlock {
     /// A media v2 file card: documents referenced by opaque media id.
     File {
         items: Vec<PresentationMediaItem>,
+    },
+    /// A self-contained HTML or SVG document rendered in a client sandbox.
+    /// UI-only; never projected into model history.
+    Web {
+        kind: WebKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        content: String,
     },
     /// A deterministic profile view or change preview. Actions are user-visible
     /// commands; applying a plan still requires server-side identity, TTL, and
@@ -805,5 +849,92 @@ mod tests {
                 .to_string()
                 .contains("bytes")
         );
+    }
+
+    #[test]
+    fn web_block_round_trips_as_v2_and_validates_content() {
+        let presentation = ToolPresentation::new_v2(vec![ContentBlock::Web {
+            kind: WebKind::Html,
+            title: Some("chart.html".into()),
+            content: "<!doctype html><html><body><h1>Hi</h1></body></html>".into(),
+        }]);
+        presentation.validate().unwrap();
+        let json = serde_json::to_string(&presentation).unwrap();
+        assert!(json.contains(r#""type":"web""#));
+        assert!(json.contains(r#""kind":"html""#));
+        let decoded: ToolPresentation = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, presentation);
+
+        let svg = ToolPresentation::new_v2(vec![ContentBlock::Web {
+            kind: WebKind::Svg,
+            title: None,
+            content: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+        }]);
+        svg.validate().unwrap();
+        assert!(
+            serde_json::to_string(&svg)
+                .unwrap()
+                .contains(r#""kind":"svg""#)
+        );
+    }
+
+    #[test]
+    fn web_block_requires_v2_and_rejects_invalid_content() {
+        let block = ContentBlock::Web {
+            kind: WebKind::Html,
+            title: None,
+            content: "<p>x</p>".into(),
+        };
+        assert!(
+            ToolPresentation::new(vec![block.clone()])
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("web blocks require presentation v2")
+        );
+        for content in ["   ", "<p>\0</p>"] {
+            let invalid = ToolPresentation::new_v2(vec![ContentBlock::Web {
+                kind: WebKind::Html,
+                title: None,
+                content: (*content).to_string(),
+            }]);
+            assert!(invalid.validate().is_err());
+        }
+        let too_large = ToolPresentation::new_v2(vec![ContentBlock::Web {
+            kind: WebKind::Html,
+            title: None,
+            content: "x".repeat(ToolPresentation::MAX_WEB_BYTES + 1),
+        }]);
+        assert!(
+            too_large
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("web content")
+        );
+        let split = ToolPresentation::new_v2(vec![
+            ContentBlock::Web {
+                kind: WebKind::Html,
+                title: None,
+                content: "x".repeat(ToolPresentation::MAX_WEB_BYTES / 2 + 1),
+            },
+            ContentBlock::Web {
+                kind: WebKind::Svg,
+                title: None,
+                content: "y".repeat(ToolPresentation::MAX_WEB_BYTES / 2 + 1),
+            },
+        ]);
+        assert!(split.validate().is_err());
+    }
+
+    #[test]
+    fn web_block_allows_content_beyond_plain_v2_budget() {
+        let content = format!("<html>{}</html>", "x".repeat(20 * 1024));
+        let presentation = ToolPresentation::new_v2(vec![ContentBlock::Web {
+            kind: WebKind::Html,
+            title: Some("page.html".into()),
+            content,
+        }]);
+        presentation.validate().unwrap();
     }
 }

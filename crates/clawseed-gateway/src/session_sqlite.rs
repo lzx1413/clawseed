@@ -1680,6 +1680,33 @@ mod tests {
     }
 
     #[test]
+    fn web_presentation_round_trips_and_stays_out_of_llm_history() {
+        let backend = fresh_backend();
+        let key = "gw_web_content";
+        backend
+            .append(key, &ChatMessage::user("draw a page"))
+            .unwrap();
+        backend
+            .append(key, &ChatMessage::assistant("Here it is."))
+            .unwrap();
+        let presentation = ToolPresentation::new_v2(vec![ContentBlock::Web {
+            kind: clawseed_api::tool::WebKind::Svg,
+            title: Some("chart.svg".into()),
+            content: "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>".into(),
+        }]);
+        backend
+            .set_last_assistant_presentation(key, &presentation)
+            .unwrap();
+
+        let llm_history = backend.load(key);
+        assert_eq!(llm_history[1].content, "Here it is.");
+        assert!(!llm_history[1].content.contains("<svg"));
+
+        let transcript = backend.load_with_presentations(key);
+        assert_eq!(transcript[1].presentation, Some(presentation));
+    }
+
+    #[test]
     fn presentation_round_trip_is_kept_out_of_llm_history() {
         let backend = fresh_backend();
         let key = "gw_rich_content";
