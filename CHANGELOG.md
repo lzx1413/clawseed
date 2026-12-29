@@ -19,6 +19,7 @@
 ### Crates and docs
 
 - Workspace and publishable crates remain at `0.8.0` (`SDK_VERSION` 0.8.0); Android app bumped to `versionCode` 34 / `versionName` 2.5.2.
+- Updated the bundled Linux runtime Termux PRoot pin to 5.1.107.106 (runtime `r6`) with refreshed per-ABI SHA-256 hashes because Termux removed 5.1.107.105 from its rolling repository.
 - Documented `session_auto_archive_hours` in the gateway configuration reference.
 
 ### Verification
