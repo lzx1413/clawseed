@@ -88,6 +88,11 @@ enum MockReply {
     ReasoningThenEof {
         reasoning: String,
     },
+    /// Non-streaming reply that is only valid for one model id.
+    NonStreamTextForModel {
+        model: &'static str,
+        content: &'static str,
+    },
 }
 
 impl MockReply {
@@ -108,10 +113,31 @@ async fn mock_chat(State(queue): State<MockQueue>, body: String) -> impl IntoRes
         .lock()
         .pop_front()
         .unwrap_or_else(|| MockReply::text(&["done"], 0));
+    if let MockReply::NonStreamTextForModel { model, content } = reply {
+        if is_stream || parsed["model"].as_str() != Some(model) {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("unexpected title model: {}", parsed["model"]),
+            )
+                .into_response();
+        }
+        return axum::Json(serde_json::json!({
+            "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        }))
+        .into_response();
+    }
     let (chunks, tool_calls, delay_ms, reasoning) = match reply {
         MockReply::Text { chunks, delay_ms } => (chunks, Vec::new(), delay_ms, None),
         MockReply::ToolCalls(calls) => (Vec::new(), calls, 0, None),
         MockReply::ReasoningThenEof { reasoning } => (Vec::new(), Vec::new(), 0, Some(reasoning)),
+        MockReply::NonStreamTextForModel { .. } => unreachable!(),
     };
     let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
     if !is_stream {
@@ -1834,4 +1860,46 @@ async fn duplicate_abort_for_old_turn_does_not_cancel_queued_next_turn() {
     assert_eq!(history.len(), 4, "{history:?}");
     assert_eq!(history[1].status, "interrupted");
     assert!(history[3].content.contains("queued reply"));
+}
+
+#[tokio::test]
+async fn title_generation_uses_session_routed_model() {
+    let env = setup_with(
+        vec![
+            MockReply::text(&["answer body"], 0),
+            MockReply::NonStreamTextForModel {
+                model: "alt-model",
+                content: "路由模型标题",
+            },
+        ],
+        |state| {
+            let mut config = state.config.lock();
+            let mut alt = config.providers.models.get("openai").unwrap().clone();
+            alt.model = Some("alt-model".into());
+            alt.models = vec!["alt-model".into()];
+            config.providers.models.insert("alt".into(), alt);
+        },
+    )
+    .await;
+    let (mut tx, mut rx, _) = connect_sync(env.addr, "session_id=title-route").await;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "message",
+            "content": "帮我排查标题生成服务",
+            "model_route": {"provider": "alt", "model": "alt-model"},
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let title = expect_type(&mut rx, "title_updated").await;
+    assert_eq!(title["title"].as_str(), Some("路由模型标题"));
+    assert_eq!(
+        env.backend
+            .get_session_name("gw_title-route")
+            .unwrap()
+            .as_deref(),
+        Some("路由模型标题")
+    );
 }

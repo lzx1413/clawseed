@@ -811,6 +811,16 @@ impl Agent {
         self.context_window_tokens
     }
 
+    /// Provider currently used for chat requests (updated by model routing).
+    pub fn chat_provider(&self) -> Arc<dyn Provider> {
+        Arc::clone(&self.provider)
+    }
+
+    /// Model currently used for chat requests (updated by model routing).
+    pub fn chat_model(&self) -> &str {
+        &self.model_name
+    }
+
     /// Bind the tool working directory for this session. Internal state
     /// (memory, skills, SOUL.md) keeps using the anchor `workspace_dir`.
     pub fn set_tool_workspace_dir(&mut self, dir: std::path::PathBuf) {

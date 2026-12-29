@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use clawseed_agent::agent::{Agent, SteerInbox, SteerMessage, TurnEvent};
-use clawseed_api::provider::{ChatMessage, ImageAttachment, ResponseMetrics};
+use clawseed_api::provider::{ChatMessage, ImageAttachment, Provider, ResponseMetrics};
 use clawseed_api::tool::ToolPresentation;
 use clawseed_tools::ask_user::{AskUserRequest, AskUserResponse, AskUserStatus, validate_response};
 use parking_lot::Mutex as SyncMutex;
@@ -890,6 +890,7 @@ struct SessionActor {
     tools_epoch_seen: u64,
     deleting_flag: bool,
     exiting: bool,
+    title_requested: bool,
 }
 
 impl SessionActor {
@@ -950,6 +951,7 @@ impl SessionActor {
             tools_epoch_seen,
             deleting_flag: false,
             exiting: false,
+            title_requested: false,
         }
     }
 
@@ -2649,7 +2651,15 @@ impl SessionActor {
                     }),
                 );
                 self.publish_event(None, json!({"type": "agent_end"}));
-                self.maybe_spawn_title(&turn.user_content, &final_response, &key);
+                let title_provider = agent.chat_provider();
+                let title_model = agent.chat_model().to_string();
+                self.maybe_spawn_title(
+                    &turn.user_content,
+                    &final_response,
+                    &key,
+                    title_provider,
+                    &title_model,
+                );
                 dispatch_next = true;
             }
             Err(error) => {
@@ -2729,6 +2739,15 @@ impl SessionActor {
                     }),
                 );
                 self.publish_event(None, json!({"type": "agent_end"}));
+                let title_provider = agent.chat_provider();
+                let title_model = agent.chat_model().to_string();
+                self.maybe_spawn_title(
+                    &turn.user_content,
+                    &turn.accumulated_text,
+                    &key,
+                    title_provider,
+                    &title_model,
+                );
             }
         }
         self.agent = Some(agent);
@@ -2758,44 +2777,63 @@ impl SessionActor {
         );
     }
 
-    fn maybe_spawn_title(&self, user_content: &str, final_response: &str, session_key: &str) {
+    fn maybe_spawn_title(
+        &mut self,
+        user_content: &str,
+        final_response: &str,
+        session_key: &str,
+        provider: Arc<dyn Provider>,
+        model: &str,
+    ) {
         let Some(backend) = self.state.session_backend.clone() else {
             return;
         };
-        let current_name = backend.get_session_name(session_key).ok().flatten();
-        if current_name.as_deref() != Some("新会话") {
+        if self.title_requested {
             return;
         }
-        let provider = self.state.provider.clone();
-        let model = self.state.model.clone();
+        let current_name = backend.get_session_name(session_key).ok().flatten();
+        if !should_generate_title(current_name.as_deref()) {
+            return;
+        }
+        self.title_requested = true;
+
         let user_msg = user_content.to_string();
         let assistant_resp = final_response.to_string();
+        let user_excerpt =
+            truncate_chars(&collapse_whitespace(&user_msg), TITLE_PROMPT_PART_MAX_CHARS);
+        let assistant_excerpt = truncate_chars(
+            &collapse_whitespace(&assistant_resp),
+            TITLE_PROMPT_PART_MAX_CHARS,
+        );
+        let model = model.to_string();
         let key_owned = session_key.to_string();
         let cmd_tx = self.cmd_tx.clone();
         tokio::spawn(async move {
             let prompt = format!(
-                "用户：{}\n助手：{}\n\n根据以上对话内容，生成一个简短的会话标题（20字以内）。\
-                 只回复标题本身，不要加引号或其他内容。",
-                user_msg, assistant_resp,
+                "用户：{user_excerpt}\n助手：{assistant_excerpt}\n\n根据以上对话内容，生成一个简短的会话标题（20字以内）。只回复标题本身，不要加引号或其他内容。",
             );
             let title = match provider
                 .chat_with_system(Some("你是一个会话标题生成器。"), &prompt, &model, Some(0.3))
                 .await
             {
-                Ok(title) if !title.trim().is_empty() => {
-                    info!(title = %title.trim(), "Auto-generated session title");
-                    title.trim().to_string()
-                }
-                Ok(raw) => {
-                    warn!(raw = %raw, "LLM returned empty title, using fallback");
-                    fallback_title(&user_msg)
-                }
+                Ok(raw) => match sanitize_generated_title(&raw) {
+                    Some(title) => {
+                        info!(title = %title, model = %model, "Auto-generated session title");
+                        title
+                    }
+                    None => {
+                        warn!(raw = %raw, "LLM returned unusable title, using fallback");
+                        fallback_title(&user_msg)
+                    }
+                },
                 Err(error) => {
-                    warn!(%error, "LLM title generation failed, using fallback");
+                    warn!(%error, model = %model, "LLM title generation failed, using fallback");
                     fallback_title(&user_msg)
                 }
             };
-            let _ = backend.set_session_name(&key_owned, &title);
+            if let Err(error) = backend.set_session_name(&key_owned, &title) {
+                warn!(%error, session = %key_owned, "Failed to persist generated session title");
+            }
             let _ = cmd_tx.send(SessionCommand::TitleGenerated { title });
         });
     }
@@ -2818,10 +2856,108 @@ impl SessionActor {
     }
 }
 
+const DEFAULT_SESSION_TITLE: &str = "新会话";
+const TITLE_PROMPT_PART_MAX_CHARS: usize = 1500;
+const TITLE_MAX_CHARS: usize = 20;
+
+fn should_generate_title(current_name: Option<&str>) -> bool {
+    matches!(
+        current_name.map(str::trim),
+        None | Some("") | Some(DEFAULT_SESSION_TITLE)
+    )
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    input.chars().take(max_chars).collect()
+}
+
+fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+    let mut text = line;
+    for prefix in ["标题:", "标题：", "Title:", "title:"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim();
+            break;
+        }
+    }
+    let text = text.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '#' | '*')
+    });
+    let title: String = text.chars().take(TITLE_MAX_CHARS).collect();
+    let title = title.trim().to_string();
+    (!title.is_empty()).then_some(title)
+}
+
 fn fallback_title(user_msg: &str) -> String {
-    let end = user_msg
+    let normalized = collapse_whitespace(user_msg);
+    let end = normalized
         .char_indices()
         .nth(15)
-        .map_or(user_msg.len(), |(index, _)| index);
-    user_msg[..end].to_string()
+        .map_or(normalized.len(), |(index, _)| index);
+    let title = normalized[..end].trim();
+    if title.is_empty() {
+        DEFAULT_SESSION_TITLE.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn title_eligibility_covers_default_and_missing_names() {
+        assert!(should_generate_title(None));
+        assert!(should_generate_title(Some("")));
+        assert!(should_generate_title(Some("  ")));
+        assert!(should_generate_title(Some("新会话")));
+        assert!(!should_generate_title(Some("用户手动命名的标题")));
+    }
+
+    #[test]
+    fn sanitize_title_strips_formatting_and_caps_length() {
+        assert_eq!(
+            sanitize_generated_title("\n  \"修复标题生成\"\n"),
+            Some("修复标题生成".to_string())
+        );
+        assert_eq!(
+            sanitize_generated_title("标题: **排查流式超时问题**"),
+            Some("排查流式超时问题".to_string())
+        );
+        assert_eq!(
+            sanitize_generated_title(&"一二三四五六七八九十".repeat(3))
+                .unwrap()
+                .chars()
+                .count(),
+            TITLE_MAX_CHARS
+        );
+        assert_eq!(sanitize_generated_title("   \n```text\n```"), None);
+    }
+
+    #[test]
+    fn fallback_title_collapses_whitespace_and_handles_empty_input() {
+        assert_eq!(
+            fallback_title("第一行\n\n第二行   第三行"),
+            "第一行 第二行 第三行"
+        );
+        assert_eq!(fallback_title("   \n\t "), "新会话");
+        assert_eq!(
+            fallback_title("这是一段超过十五个字符的长用户问题内容"),
+            "这是一段超过十五个字符的长用户"
+        );
+    }
+
+    #[test]
+    fn truncate_chars_is_unicode_safe() {
+        assert_eq!(truncate_chars("你好世界", 2), "你好");
+        assert_eq!(truncate_chars("ab", 5), "ab");
+    }
 }
