@@ -56,7 +56,7 @@ Download the `ClawSeed-Setup-<version>-x64.exe` installer or portable ZIP from t
 
 ## News
 
-- **ClawSeed Android 2.5.1** — added tool approval flow and none/readonly/full permission modes, queued/steered/interrupted prompts, conversation todo dock, sandboxed HTML/SVG reply previews, and trimmed default built-in tool exposure (`[tools] extras` for long-tail tools, `memory`/`plugin` action tools; see migration notes); fixed failed-turn thinking/user-text recovery and Android update checks. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.5.2** — added session pin, archive, and auto-archive management with stable persona/scheduled-task filters, collapsible task groups, time-bucketed history, server-side metadata (`PATCH /api/sessions/{id}`, `[gateway].session_auto_archive_hours`), and protection against archiving scheduled-task sessions; fixed streaming timeouts, session-title model selection, and torn memory repair snapshots. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

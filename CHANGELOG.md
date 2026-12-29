@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.5.2 — 2026-12-29
+
+### Session history management
+
+- Added additive session metadata migrations for `archived_at`, `pinned_at`, and `task_bound`; legacy sessions default to active, unpinned, and non-task. `GET /api/sessions` (and workspace session lists) now expose `archived`, `pinned`, and `task_bound`; new `PATCH /api/sessions/{id}` partially updates `name`, `archived`, `pinned`, and `task_bound`, rejecting `archived=true` for task-bound sessions. Existing `PUT` rename and other session APIs are unchanged, and the database writes are non-destructive.
+- Reworked Android chat history from persona-only sections to a single-select filter row (`All` / personas / `Scheduled tasks` / `Archived` last) plus pinned, collapsible per-task groups (collapsed by default), and time buckets (Today / Yesterday / Previous 7 days / Older). Legacy on-device pins migrate to the server-side `pinned` flag on load; persona options stay stable while switching filters.
+- Scheduled-task sessions cannot be archived manually or by auto-archive. Android syncs task-bound session IDs to the gateway (`TaskSessionSync`) on startup, drawer load, task mutations, and after task-run connect, restoring previously archived task sessions; archive icons were added to session menus and bulk selection.
+- Added `[gateway].session_auto_archive_hours` (default `0`, disabled). On gateway startup, after stale-session cleanup, inactive unpinned, unarchived, and non-task sessions are archived; archived sessions are exempt from the TTL cleanup sweep. Android Session Settings now offers an auto-archive days field alongside auto cleanup and shows both in the settings summary.
+- Session pin/archive/task metadata is purely organizational and never enters the provider-visible prompt: steady-state context token cost is zero and the append-only prompt prefix/cache hit rate are unaffected.
+
+### Fixes
+
+- Preserved long streaming responses past the total request timeout (`fix(providers): preserve long streaming responses past total timeout`).
+- Generated session titles with the active session model (`fix(gateway): generate session titles with the active session model`).
+- Prevented torn embedding repair status snapshots in the SQLite memory store (`fix(memory): prevent torn embedding repair status snapshots`).
+
+### Crates and docs
+
+- Workspace and publishable crates remain at `0.8.0` (`SDK_VERSION` 0.8.0); Android app bumped to `versionCode` 34 / `versionName` 2.5.2.
+- Documented `session_auto_archive_hours` in the gateway configuration reference.
+
+### Verification
+
+- `./tools/ci-local.sh` (`fmt`, `clippy -D warnings`, all-features and no-default-features `check`, `build (release)`, `test`) passed; 2,075 workspace tests passed with 0 skipped.
+- Android `:app:testDebugUnitTest`, `:sdk:core:test`, and `:sdk:embedded:test` passed.
+- Emulator verification: filter chips and time/task grouping, pin/unpin, archive/restore, task-session archive rejection, `task_bound` sync, auto-archive setting persistence, and server PATCH rejection for task-bound sessions.
+- arm64 release APK built locally with release signing, signature verified, and overwrite-installed on a physical device.
+
 ## 2.5.1 — 2026-12-25
 
 ### Breaking / behavior changes
