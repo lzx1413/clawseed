@@ -95,6 +95,27 @@ pub fn build_runtime_proxy_client_with_timeouts(
     .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Build a `reqwest::Client` for long-lived streaming responses.
+///
+/// Uses a per-read idle timeout instead of a total request deadline so that a
+/// stream can stay open beyond `read_timeout_secs` while still producing data
+/// (for example a long model thinking phase). The idle timeout resets after
+/// each successful read; `connect_timeout_secs` bounds connection setup.
+pub fn build_runtime_proxy_streaming_client_with_timeouts(
+    label: &str,
+    read_timeout_secs: u64,
+    connect_timeout_secs: u64,
+) -> reqwest::Client {
+    apply_runtime_proxy_to_builder(
+        reqwest::Client::builder()
+            .read_timeout(std::time::Duration::from_secs(read_timeout_secs))
+            .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs)),
+        label,
+    )
+    .build()
+    .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Apply runtime proxy settings to a reqwest client builder.
 ///
 /// Reads the standard proxy environment variables (`HTTPS_PROXY`/`https_proxy`,

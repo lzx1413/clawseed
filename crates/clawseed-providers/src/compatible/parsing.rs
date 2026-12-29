@@ -572,7 +572,11 @@ pub(super) fn sse_bytes_to_chunks(
         match response.error_for_status_ref() {
             Ok(_) => {}
             Err(e) => {
-                let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                let _ = tx
+                    .send(Err(StreamError::Http(crate::options::format_error_chain(
+                        &e,
+                    ))))
+                    .await;
                 return;
             }
         }
@@ -634,7 +638,11 @@ pub(super) fn sse_bytes_to_chunks(
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             }
@@ -665,7 +673,11 @@ pub(crate) fn sse_bytes_to_events(
         match response.error_for_status_ref() {
             Ok(_) => {}
             Err(e) => {
-                let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                let _ = tx
+                    .send(Err(StreamError::Http(crate::options::format_error_chain(
+                        &e,
+                    ))))
+                    .await;
                 return;
             }
         }
@@ -802,7 +814,11 @@ pub(crate) fn sse_bytes_to_events(
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             }

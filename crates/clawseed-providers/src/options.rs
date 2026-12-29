@@ -203,6 +203,25 @@ pub fn scrub_secret_patterns(input: &str) -> String {
     scrubbed
 }
 
+/// Format an error together with its source chain.
+///
+/// `reqwest` often reports body read failures with the generic outer message
+/// `error decoding response body`; walking the source chain preserves the
+/// underlying cause (for example `operation timed out` or a connection reset).
+pub(crate) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !cause_text.is_empty() && !message.contains(&cause_text) {
+            message.push_str(": ");
+            message.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    message
+}
+
 /// Sanitize API error text by scrubbing secrets and truncating length.
 pub fn sanitize_api_error(input: &str) -> String {
     let scrubbed = scrub_secret_patterns(input);

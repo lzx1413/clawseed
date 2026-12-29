@@ -348,6 +348,14 @@ impl OpenAiCompatibleProvider {
     }
 
     fn http_client(&self, session_id: Option<&str>) -> Client {
+        self.http_client_with_mode(session_id, false)
+    }
+
+    fn streaming_http_client(&self, session_id: Option<&str>) -> Client {
+        self.http_client_with_mode(session_id, true)
+    }
+
+    fn http_client_with_mode(&self, session_id: Option<&str>, streaming: bool) -> Client {
         let timeout = self.timeout_secs;
         let has_user_agent = self.user_agent.is_some();
         let has_extra_headers = !self.extra_headers.is_empty();
@@ -391,28 +399,38 @@ impl OpenAiCompatibleProvider {
                 }
             }
 
-            let builder = Client::builder()
-                .timeout(std::time::Duration::from_secs(timeout))
+            let mut builder = Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .default_headers(headers);
+            builder = if streaming {
+                builder.read_timeout(std::time::Duration::from_secs(timeout))
+            } else {
+                builder.timeout(std::time::Duration::from_secs(timeout))
+            };
             let builder = clawseed_config::schema::apply_runtime_proxy_to_builder(
                 builder,
                 "provider.compatible",
             );
 
             return builder.build().unwrap_or_else(|error| {
-                tracing::warn!(
-                    "Failed to build proxied timeout client with custom headers: {error}"
-                );
+                tracing::warn!("Failed to build proxied client with custom headers: {error}");
                 Client::new()
             });
         }
 
-        clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
-            "provider.compatible",
-            timeout,
-            10,
-        )
+        if streaming {
+            clawseed_config::schema::build_runtime_proxy_streaming_client_with_timeouts(
+                "provider.compatible",
+                timeout,
+                10,
+            )
+        } else {
+            clawseed_config::schema::build_runtime_proxy_client_with_timeouts(
+                "provider.compatible",
+                timeout,
+                10,
+            )
+        }
     }
 
     /// Build the full URL for chat completions, detecting if base_url already includes the path.
@@ -3002,5 +3020,167 @@ mod session_header_tests {
             .unwrap();
         assert_eq!(response.text.as_deref(), Some("ok"));
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod streaming_timeout_tests {
+    use super::{AuthStyle, OpenAiCompatibleProvider};
+    use crate::traits::{ChatMessage, ChatRequest, Provider, StreamEvent, StreamOptions};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::{Duration, sleep};
+
+    async fn read_request(socket: &mut TcpStream) {
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            assert_ne!(n, 0, "client closed before sending request");
+            request.extend_from_slice(&chunk[..n]);
+            if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if request.len() >= end + 4 + content_length {
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn write_chunk(socket: &mut TcpStream, data: &str) {
+        socket
+            .write_all(format!("{:x}\r\n{}\r\n", data.len(), data).as_bytes())
+            .await
+            .unwrap();
+        socket.flush().await.unwrap();
+    }
+
+    async fn write_sse_headers(socket: &mut TcpStream) {
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        socket.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn streaming_survives_stream_longer_than_request_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            write_sse_headers(&mut socket).await;
+            for delta in ["a", "b", "c", "d"] {
+                let line = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{delta}\"}}}}]}}\n\n"
+                );
+                write_chunk(&mut socket, &line).await;
+                sleep(Duration::from_millis(400)).await;
+            }
+            write_chunk(&mut socket, "data: [DONE]\n\n").await;
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+            socket.flush().await.unwrap();
+        });
+
+        let provider = OpenAiCompatibleProvider::new_no_responses_fallback(
+            "test",
+            &format!("http://{addr}/v1"),
+            Some("test-key"),
+            AuthStyle::Bearer,
+        )
+        .with_timeout_secs(1);
+        let messages = [ChatMessage::user("think for a while")];
+        let mut stream = provider.stream_chat(
+            ChatRequest {
+                messages: &messages,
+                tools: None,
+                provider_extra: None,
+                session_id: None,
+            },
+            "deepseek-chat",
+            None,
+            StreamOptions::new(true),
+        );
+
+        let mut reasoning = String::new();
+        let mut finished = false;
+        while let Some(event) = stream.next().await {
+            match event.expect("active stream must not hit the total request timeout") {
+                StreamEvent::TextDelta(chunk) => {
+                    if let Some(part) = chunk.reasoning {
+                        reasoning.push_str(&part);
+                    }
+                }
+                StreamEvent::Final { .. } => {
+                    finished = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(finished, "stream should reach completion");
+        assert_eq!(reasoning, "abcd");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn streaming_reports_stalled_read_timeout_with_cause() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            write_sse_headers(&mut socket).await;
+            write_chunk(
+                &mut socket,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            )
+            .await;
+            sleep(Duration::from_millis(1500)).await;
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+
+        let provider = OpenAiCompatibleProvider::new_no_responses_fallback(
+            "test",
+            &format!("http://{addr}/v1"),
+            Some("test-key"),
+            AuthStyle::Bearer,
+        )
+        .with_timeout_secs(1);
+        let messages = [ChatMessage::user("stall")];
+        let mut stream = provider.stream_chat(
+            ChatRequest {
+                messages: &messages,
+                tools: None,
+                provider_extra: None,
+                session_id: None,
+            },
+            "deepseek-chat",
+            None,
+            StreamOptions::new(true),
+        );
+
+        let mut stream_error = None;
+        while let Some(event) = stream.next().await {
+            if let Err(error) = event {
+                stream_error = Some(error.to_string());
+                break;
+            }
+        }
+        let message = stream_error.expect("stalled stream must fail");
+        assert!(
+            message.to_lowercase().contains("timed out"),
+            "stream error should include the timeout cause, got: {message}"
+        );
+        let _ = server.await;
     }
 }

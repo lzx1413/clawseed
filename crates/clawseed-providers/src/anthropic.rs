@@ -440,11 +440,31 @@ impl AnthropicProvider {
     }
 
     fn http_client_for(&self, session_id: Option<&str>) -> Client {
+        self.http_client_for_mode(session_id, false)
+    }
+
+    fn streaming_http_client_for(&self, session_id: Option<&str>) -> Client {
+        self.http_client_for_mode(session_id, true)
+    }
+
+    fn streaming_http_client(&self) -> Client {
+        clawseed_config::schema::build_runtime_proxy_streaming_client_with_timeouts(
+            "provider.anthropic",
+            self.timeout_secs,
+            10,
+        )
+    }
+
+    fn http_client_for_mode(&self, session_id: Option<&str>, streaming: bool) -> Client {
         if self.user_agent.is_none()
             && self.session_header.is_none()
             && self.extra_headers.is_empty()
         {
-            return self.http_client();
+            return if streaming {
+                self.streaming_http_client()
+            } else {
+                self.http_client()
+            };
         }
         let mut headers = HeaderMap::new();
         if let Some(user_agent) = self.user_agent.as_deref()
@@ -482,15 +502,23 @@ impl AnthropicProvider {
                 }
             }
         }
-        let builder = Client::builder()
-            .timeout(std::time::Duration::from_secs(self.timeout_secs))
+        let mut builder = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .default_headers(headers);
+        builder = if streaming {
+            builder.read_timeout(std::time::Duration::from_secs(self.timeout_secs))
+        } else {
+            builder.timeout(std::time::Duration::from_secs(self.timeout_secs))
+        };
         let builder =
             clawseed_config::schema::apply_runtime_proxy_to_builder(builder, "provider.anthropic");
         builder.build().unwrap_or_else(|error| {
             tracing::warn!(%error, "Anthropic custom-header client failed; using default client");
-            self.http_client()
+            if streaming {
+                self.streaming_http_client()
+            } else {
+                self.http_client()
+            }
         })
     }
 
@@ -988,7 +1016,19 @@ impl AnthropicProvider {
         let mut active_thinking = false;
         let mut last_stop_reason = clawseed_api::provider::StopReason::EndTurn;
 
-        while let Ok(Some(line)) = lines.next_line().await {
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &error,
+                        ))))
+                        .await;
+                    return;
+                }
+            };
             let line = line.trim().to_string();
             if !line.starts_with("data: ") {
                 continue;
@@ -1503,7 +1543,7 @@ impl Provider for AnthropicProvider {
         let body = self
             .merge_extra(self.reasoning_payload(Self::build_streaming_request(&native_request)));
         let session_id = self.session_id_for(request.session_id, request.messages);
-        let client = self.http_client_for(session_id.as_deref());
+        let client = self.streaming_http_client_for(session_id.as_deref());
         let url = format!("{}/v1/messages", self.base_url);
         let is_oauth = Self::is_setup_token(&credential);
 
@@ -1531,7 +1571,11 @@ impl Provider for AnthropicProvider {
             let response = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             };

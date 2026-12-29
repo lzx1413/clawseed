@@ -70,11 +70,23 @@ impl ResponsesProvider {
         )
     }
 
-    fn http_client_for(&self, session_id: Option<&str>) -> reqwest::Client {
+    fn streaming_http_client_for(&self, session_id: Option<&str>) -> reqwest::Client {
+        self.http_client_for_mode(session_id, true)
+    }
+
+    fn http_client_for_mode(&self, session_id: Option<&str>, streaming: bool) -> reqwest::Client {
+        let timeout = self.options.provider_timeout_secs.unwrap_or(120);
         if self.user_agent.is_none()
             && self.session_header.is_none()
             && self.options.extra_headers.is_empty()
         {
+            if streaming {
+                return clawseed_config::schema::build_runtime_proxy_streaming_client_with_timeouts(
+                    "responses",
+                    timeout,
+                    10,
+                );
+            }
             return self.client.clone();
         }
         let mut headers = HeaderMap::new();
@@ -113,16 +125,26 @@ impl ResponsesProvider {
                 }
             }
         }
-        let builder = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(
-                self.options.provider_timeout_secs.unwrap_or(120),
-            ))
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .default_headers(headers);
+        builder = if streaming {
+            builder.read_timeout(std::time::Duration::from_secs(timeout))
+        } else {
+            builder.timeout(std::time::Duration::from_secs(timeout))
+        };
         let builder = clawseed_config::schema::apply_runtime_proxy_to_builder(builder, "responses");
         builder.build().unwrap_or_else(|error| {
             tracing::warn!(%error, "Responses custom-header client failed; using default client");
-            self.client.clone()
+            if streaming {
+                clawseed_config::schema::build_runtime_proxy_streaming_client_with_timeouts(
+                    "responses",
+                    timeout,
+                    10,
+                )
+            } else {
+                self.client.clone()
+            }
         })
     }
 
@@ -337,7 +359,7 @@ impl Provider for ResponsesProvider {
     ) -> stream::BoxStream<'static, StreamResult<StreamEvent>> {
         let body = self.payload(request, model);
         let session_id = self.session_id_for(request.session_id, request.messages);
-        let client = self.http_client_for(session_id.as_deref());
+        let client = self.streaming_http_client_for(session_id.as_deref());
         let mut http = client.post(&self.url);
         if let Some(key) = &self.key {
             http = http.bearer_auth(key);
@@ -349,9 +371,18 @@ impl Provider for ResponsesProvider {
                 if let Some(dir) = subscription_dir {
                     http = http.bearer_auth(crate::auth::chatgpt_plan::access_token(&dir).await?);
                 }
-                let mut response = http.json(&body?).send().await?.error_for_status()?;
+                let mut response = http
+                    .json(&body?)
+                    .send()
+                    .await
+                    .map_err(|error| anyhow::anyhow!(crate::options::format_error_chain(&error)))?
+                    .error_for_status()?;
                 let mut pending = Vec::new();
-                while let Some(bytes) = response.chunk().await? {
+                while let Some(bytes) = response
+                    .chunk()
+                    .await
+                    .map_err(|error| anyhow::anyhow!(crate::options::format_error_chain(&error)))?
+                {
                     pending.extend_from_slice(&bytes);
                     while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                         let line: Vec<_> = pending.drain(..=end).collect();

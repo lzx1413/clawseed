@@ -1067,7 +1067,7 @@ impl Provider for OpenAiCompatibleProvider {
         }
         let url = self.chat_completions_url();
         let session_id = self.session_id_for(request.session_id, request.messages);
-        let client = self.http_client(session_id.as_deref());
+        let client = self.streaming_http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
         let count_tokens = options.count_tokens;
 
@@ -1082,7 +1082,11 @@ impl Provider for OpenAiCompatibleProvider {
             let response = match req_builder.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             };
@@ -1167,7 +1171,7 @@ impl Provider for OpenAiCompatibleProvider {
         }
         session_messages.push(ChatMessage::user(message));
         let session_id = self.session_id_for(None, &session_messages);
-        let client = self.http_client(session_id.as_deref());
+        let client = self.streaming_http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
 
         // Use a channel to bridge the async HTTP response to the stream
@@ -1187,7 +1191,11 @@ impl Provider for OpenAiCompatibleProvider {
             let response = match req_builder.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             };
@@ -1266,7 +1274,7 @@ impl Provider for OpenAiCompatibleProvider {
 
         let url = self.chat_completions_url();
         let session_id = self.session_id_for(None, messages);
-        let client = self.http_client(session_id.as_deref());
+        let client = self.streaming_http_client(session_id.as_deref());
         let auth_header = self.auth_header.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
@@ -1279,7 +1287,11 @@ impl Provider for OpenAiCompatibleProvider {
             let response = match req_builder.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::Http(e.to_string()))).await;
+                    let _ = tx
+                        .send(Err(StreamError::Http(crate::options::format_error_chain(
+                            &e,
+                        ))))
+                        .await;
                     return;
                 }
             };
