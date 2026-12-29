@@ -1062,14 +1062,17 @@ impl SqliteMemory {
         Ok(total_count)
     }
 
-    fn repair_snapshot(&self, pending: usize) -> EmbeddingRepairStatus {
-        let state = match self.repair.state.load(Ordering::Acquire) {
+    fn repair_state_label(&self) -> &'static str {
+        match self.repair.state.load(Ordering::Acquire) {
             REPAIR_RUNNING => "running",
             REPAIR_COMPLETED => "completed",
             REPAIR_FAILED => "failed",
             REPAIR_IDLE => "idle",
             _ => "idle",
-        };
+        }
+    }
+
+    fn repair_snapshot_with_state(&self, state: &str, pending: usize) -> EmbeddingRepairStatus {
         EmbeddingRepairStatus {
             state: state.to_string(),
             processed: self.repair.processed.load(Ordering::Acquire),
@@ -1078,6 +1081,11 @@ impl SqliteMemory {
             pending,
             error: self.repair.error.lock().clone(),
         }
+    }
+
+    fn repair_snapshot(&self, pending: usize) -> EmbeddingRepairStatus {
+        let state = self.repair_state_label();
+        self.repair_snapshot_with_state(state, pending)
     }
 
     async fn pending_embedding_count(&self) -> usize {
@@ -1112,8 +1120,14 @@ impl SqliteMemory {
         if self.embedder.dimensions() == 0 {
             return EmbeddingRepairStatus::idle(0);
         }
+        // Capture the lifecycle state before counting pending rows. The repair
+        // worker persists row updates before publishing a terminal state with
+        // Release ordering, so a snapshot that observes "completed" must take
+        // its pending count afterwards; otherwise the worker can finish in
+        // between and produce a torn "completed + pending > 0" view.
+        let state = self.repair_state_label();
         let pending = self.pending_embedding_count().await;
-        self.repair_snapshot(pending)
+        self.repair_snapshot_with_state(state, pending)
     }
 
     /// Start (or resume) repairing embeddings that are missing or do not

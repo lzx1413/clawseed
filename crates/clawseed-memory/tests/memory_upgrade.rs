@@ -781,3 +781,40 @@ async fn embedding_version_change_clears_same_dim_vectors_and_cache() {
     assert_eq!(status.state, "idle");
     assert_eq!(status.pending, 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn completed_repair_snapshot_never_reports_stale_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mem, _) = fixed_memory(&dir, 4);
+    mem.store("row", "legacy content", MemoryCategory::Core, None)
+        .await
+        .unwrap();
+    // Repeatedly race fast repairs against status snapshots: a snapshot that
+    // observes a terminal state must have counted pending rows after the
+    // worker published that state.
+    for _ in 0..50 {
+        mem.connection()
+            .lock()
+            .execute(
+                "UPDATE memories SET embedding_version = NULL WHERE key = 'row'",
+                [],
+            )
+            .unwrap();
+        let started = mem.start_embedding_repair().await.unwrap();
+        assert_eq!(started.total, 1);
+        let mut polls = 0;
+        loop {
+            let status = mem.embedding_repair_status_snapshot().await;
+            if status.state != "running" {
+                assert_eq!(status.state, "completed");
+                assert_eq!(status.pending, 0);
+                assert_eq!(status.processed, 1);
+                assert_eq!(status.failed, 0);
+                break;
+            }
+            polls += 1;
+            assert!(polls < 500, "embedding repair did not finish");
+            tokio::task::yield_now().await;
+        }
+    }
+}
