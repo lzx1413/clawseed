@@ -2399,6 +2399,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                 )
                 store.addTask(task)
                 ScheduledTaskManager.scheduleAlarm(ctx, task)
+                runCatching { dev.clawseed.demo.scheduled.TaskSessionSync.sync(ctx) }
                 return ToolResult.Success(buildJsonObject {
                     put("id", task.id)
                     put("name", task.name)
@@ -2414,6 +2415,7 @@ class ChatViewModel(application: Application, private val savedStateHandle: Save
                     ?: return ToolResult.Failure("Task $taskId not found")
                 ScheduledTaskManager.cancelAlarm(ctx, taskId)
                 store.deleteTask(taskId)
+                runCatching { dev.clawseed.demo.scheduled.TaskSessionSync.sync(ctx) }
                 return ToolResult.Success(buildJsonObject {
                     put("deleted", taskId)
                     put("name", existing.name)

@@ -20,6 +20,8 @@ import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedIconButton
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,9 +51,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -89,8 +91,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -99,16 +99,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
-import dev.clawseed.demo.ui.persona.PersonaDot
-import dev.clawseed.sdk.core.model.PersonaInfo
+import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
+import dev.clawseed.demo.ui.components.ClawSeedArchiveIcon
+import dev.clawseed.demo.ui.components.ClawSeedUnarchiveIcon
 import dev.clawseed.sdk.core.model.SessionSummary
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.scheduled.isAi
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-
-private data class PersonaDeletionRequest(val persona: String?, val sessionIds: List<String>)
 
 @Composable
 fun SessionDrawer(
@@ -138,23 +137,47 @@ fun SessionDrawer(
             .toMap()
     }
     var query by rememberSaveable { mutableStateOf("") }
-    val history = remember(uiState.sessions, query, uiState.pinnedSessionIds, taskSessions) {
-        buildSessionHistory(uiState.sessions, query, uiState.pinnedSessionIds, taskSessions)
+    var personaFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showTasks by rememberSaveable { mutableStateOf(false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    var expandedTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val history = remember(
+        uiState.sessions, query, uiState.pinnedSessionIds, taskSessions,
+        personaFilter, showArchived, showTasks,
+    ) {
+        buildSessionHistory(
+            uiState.sessions,
+            query,
+            uiState.pinnedSessionIds,
+            taskSessions,
+            personaFilter = if (showArchived || showTasks) null else personaFilter,
+            showArchived = showArchived,
+            tasksOnly = showTasks,
+        )
     }
-    val groups = history.groups
-    var deletionRequest by remember { mutableStateOf<PersonaDeletionRequest?>(null) }
+    val personaOptions = remember(uiState.sessions) {
+        sessionPersonaOptions(uiState.sessions)
+    }
+    val taskSessionCount = remember(uiState.sessions, taskSessions) {
+        uiState.sessions.count { !it.archived && it.messageCount > 0 && it.id in taskSessions }
+    }
+    val archivedCount = remember(uiState.sessions) {
+        uiState.sessions.count { it.archived && it.messageCount > 0 }
+    }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var bulkDeleteIds by remember { mutableStateOf<List<String>?>(null) }
-    val matchingIds = remember(history) {
-        (history.pinned + history.groups.flatMap { it.sessions }).map { it.id }.toSet()
+    var bulkArchiveIds by remember { mutableStateOf<List<String>?>(null) }
+    val serverTaskBoundIds = remember(uiState.sessions) {
+        uiState.sessions.filter { it.taskBound }.map { it.id }.toSet()
     }
+    val archivableSelectedIds = remember(selectedIds, taskSessions, serverTaskBoundIds) {
+        archivableSessionIds(selectedIds, taskSessions, serverTaskBoundIds)
+    }
+    val matchingIds = remember(history) { history.visibleSessions.map { it.id }.toSet() }
     val deleting = uiState.deletingSessionIds.isNotEmpty()
     val latestSessionId by rememberUpdatedState(currentSessionId)
     val latestDeleteCurrent by rememberUpdatedState(onDeleteCurrentSession)
-    // Searching expands matches without changing the saved browsing preference.
-    var searchCollapsedKeys by rememberSaveable(query) { mutableStateOf(emptyList<String>()) }
-    val searching = query.isNotBlank()
     val today = remember(isDrawerOpen) { LocalDate.now() }
     val dateFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
     val focusManager = LocalFocusManager.current
@@ -167,19 +190,22 @@ fun SessionDrawer(
     fun toggleSelected(id: String) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
-    BackHandler(enabled = isDrawerOpen && selectionMode && bulkDeleteIds == null && !deleting) {
+    fun clearSelection() {
         selectionMode = false
         selectedIds = emptySet()
+    }
+    BackHandler(enabled = isDrawerOpen && selectionMode && bulkDeleteIds == null && bulkArchiveIds == null && !deleting) {
+        clearSelection()
     }
 
     LaunchedEffect(isDrawerOpen) {
         if (!isDrawerOpen) {
             dismissSearchInput()
             if (uiState.deletionError == null || selectedIds.isEmpty()) {
-                selectionMode = false
-                selectedIds = emptySet()
+                clearSelection()
             }
             bulkDeleteIds = null
+            bulkArchiveIds = null
         }
     }
 
@@ -200,30 +226,30 @@ fun SessionDrawer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    deletionRequest?.let { request ->
+    bulkArchiveIds?.let { ids ->
+        val skippedTaskSessions = selectedIds.any { it in taskSessions }
         dev.clawseed.demo.ui.components.ClawSeedFormDialog(
-            onDismissRequest = { deletionRequest = null },
-            title = { Text(stringResource(R.string.drawer_delete_persona_sessions)) },
+            onDismissRequest = { bulkArchiveIds = null },
+            title = { Text(stringResource(R.string.drawer_bulk_archive_title)) },
             text = {
-                Text(stringResource(
-                    R.string.drawer_delete_persona_confirm,
-                    request.persona ?: stringResource(R.string.drawer_default_persona),
-                    request.sessionIds.size,
-                ))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.drawer_bulk_archive_confirm, ids.size))
+                    if (skippedTaskSessions) {
+                        Text(stringResource(R.string.drawer_bulk_archive_skips_tasks))
+                    }
+                }
             },
             confirmButton = {
-                ClawSeedTextButton(
-                    enabled = !deleting,
-                    onClick = {
-                        deletionRequest = null
-                        viewModel.deleteSessions(request.sessionIds) { id ->
-                            if (id == latestSessionId) latestDeleteCurrent()
-                        }
-                    },
-                ) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+                ClawSeedTextButton(enabled = !deleting, onClick = {
+                    bulkArchiveIds = null
+                    selectedIds = selectedIds - ids.toSet()
+                    viewModel.archiveSessions(ids) {
+                        if (selectedIds.isEmpty()) clearSelection()
+                    }
+                }) { Text(stringResource(R.string.drawer_archive)) }
             },
             dismissButton = {
-                ClawSeedTextButton(onClick = { deletionRequest = null }) { Text(stringResource(R.string.common_cancel)) }
+                ClawSeedTextButton(onClick = { bulkArchiveIds = null }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -262,8 +288,7 @@ fun SessionDrawer(
                 null -> stringResource(R.string.drawer_older)
                 else -> date.format(dateFormatter)
             },
-            personaLabel = if (pinned) sessionPersona(session)
-                ?: stringResource(R.string.drawer_default_persona) else null,
+            personaLabel = sessionPersona(session),
             // Older gateways report no workspace binding; the label stays hidden then.
             workspaceLabel = session.workspaceTitle?.takeIf { it.isNotBlank() },
             isSelected = if (selectionMode) session.id in selectedIds else session.id == currentSessionId,
@@ -280,6 +305,8 @@ fun SessionDrawer(
             },
             onRename = { name -> viewModel.renameSession(session.id, name) },
             onTogglePinned = { viewModel.togglePinned(session.id) },
+            onToggleArchived = { viewModel.setArchived(session.id, !session.archived) },
+            isTaskSession = session.id in taskSessions || session.taskBound,
         )
     }
 
@@ -297,10 +324,17 @@ fun SessionDrawer(
                     ClawSeedTextButton(enabled = !deleting && matchingIds.isNotEmpty(), onClick = { selectedIds = selectedIds + matchingIds }) {
                         Text(stringResource(R.string.drawer_select_matches))
                     }
+                    if (!showArchived) {
+                        ClawSeedTextButton(enabled = !deleting && archivableSelectedIds.isNotEmpty(), onClick = { bulkArchiveIds = archivableSelectedIds }) {
+                            Icon(ClawSeedArchiveIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.drawer_archive))
+                        }
+                    }
                     ClawSeedIconButton(enabled = !deleting && selectedIds.isNotEmpty(), onClick = { bulkDeleteIds = selectedIds.toList() }, dangerous = true) {
                         Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.drawer_bulk_delete_title))
                     }
-                    ClawSeedIconButton(enabled = !deleting, onClick = { selectionMode = false; selectedIds = emptySet() }) {
+                    ClawSeedIconButton(enabled = !deleting, onClick = { clearSelection() }) {
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_cancel))
                     }
                 }
@@ -327,6 +361,67 @@ fun SessionDrawer(
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ClawSeedChoiceChip(
+                    selected = !showArchived && !showTasks && personaFilter == null,
+                    onClick = {
+                        personaFilter = null
+                        showTasks = false
+                        showArchived = false
+                        expandedTaskIds = emptySet()
+                        clearSelection()
+                    },
+                    label = { Text(stringResource(R.string.drawer_filter_all)) },
+                )
+                personaOptions.forEach { key ->
+                    val label = if (key == "default") {
+                        stringResource(R.string.drawer_default_persona)
+                    } else {
+                        key.removePrefix("persona:")
+                    }
+                    val selected = !showArchived && !showTasks && personaFilter == key
+                    ClawSeedChoiceChip(
+                        selected = selected,
+                        onClick = {
+                            personaFilter = if (selected) null else key
+                            showTasks = false
+                            showArchived = false
+                            expandedTaskIds = emptySet()
+                            clearSelection()
+                        },
+                        label = { Text(label) },
+                    )
+                }
+                ClawSeedChoiceChip(
+                    selected = showTasks,
+                    onClick = {
+                        showTasks = !showTasks
+                        showArchived = false
+                        personaFilter = null
+                        expandedTaskIds = emptySet()
+                        clearSelection()
+                    },
+                    label = { Text(stringResource(R.string.drawer_tasks_chip, taskSessionCount)) },
+                )
+                ClawSeedChoiceChip(
+                    selected = showArchived,
+                    onClick = {
+                        showArchived = !showArchived
+                        showTasks = false
+                        personaFilter = null
+                        expandedTaskIds = emptySet()
+                        clearSelection()
+                    },
+                    label = { Text(stringResource(R.string.drawer_archived_chip, archivedCount)) },
+                )
+            }
             if (uiState.error != null) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Text(uiState.error!!, color = MaterialTheme.colorScheme.error, maxLines = 3)
@@ -354,9 +449,17 @@ fun SessionDrawer(
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                } else if (groups.isEmpty() && uiState.error == null) {
+                } else if (history.visibleSessions.isEmpty() && uiState.error == null) {
                     Text(
-                        stringResource(if (query.isBlank()) R.string.drawer_no_conversations else R.string.drawer_no_matches),
+                        stringResource(
+                            when {
+                                query.isNotBlank() || (!showArchived && !showTasks && personaFilter != null) ->
+                                    R.string.drawer_no_matches
+                                showArchived -> R.string.drawer_archived_empty
+                                showTasks -> R.string.drawer_no_task_conversations
+                                else -> R.string.drawer_no_conversations
+                            },
+                        ),
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -364,65 +467,47 @@ fun SessionDrawer(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
                         if (history.pinned.isNotEmpty()) {
-                            item(key = "pinned-header", contentType = "pinned-header") {
-                                Text(
-                                    text = stringResource(R.string.drawer_pinned_section),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            item(key = "pinned-header", contentType = "section") {
+                                HistorySectionHeader(
+                                    label = stringResource(R.string.drawer_pinned_section),
+                                    count = history.pinned.size,
                                 )
                             }
                             items(history.pinned, key = { "session:${it.id}" }, contentType = { "session" }) {
                                 renderSession(it, true)
                             }
                         }
-                        groups.forEach { group ->
-                            val groupKey = group.key
-                            val expanded = if (searching) groupKey !in searchCollapsedKeys
-                            else groupKey !in uiState.collapsedPersonaKeys
-                            item(key = "persona:$groupKey", contentType = "persona") {
-                                val deleteLabel = group.label ?: stringResource(R.string.drawer_default_persona)
-                                PersonaGroupHeader(
-                                    persona = group.label,
-                                    isTaskGroup = group.taskId != null,
-                                    personaVisuals = uiState.personaVisuals,
+                        history.taskGroups.forEach { group ->
+                            val expanded = group.taskId in expandedTaskIds
+                            item(key = "task-header:${group.taskId}", contentType = "task-header") {
+                                TaskGroupHeader(
+                                    label = group.taskName,
+                                    count = group.sessions.size,
                                     expanded = expanded,
-                                    sessionCount = group.sessions.size + group.pinnedCount,
-                                    actionsEnabled = !deleting && !selectionMode,
-                                    onDeleteAll = {
-                                        deletionRequest = PersonaDeletionRequest(
-                                            deleteLabel,
-                                            if (group.taskId != null) {
-                                                taskSessions.filterValues { it.first == "task:${group.taskId}" }.keys.toList()
-                                            } else {
-                                                personaSessionIds(uiState.sessions, group.persona)
-                                            },
-                                        )
-                                    },
                                     onClick = {
-                                        if (searching) {
-                                            searchCollapsedKeys = if (expanded) searchCollapsedKeys + groupKey
-                                            else searchCollapsedKeys - groupKey
+                                        expandedTaskIds = if (expanded) {
+                                            expandedTaskIds - group.taskId
                                         } else {
-                                            viewModel.togglePersonaCollapsed(groupKey)
+                                            expandedTaskIds + group.taskId
                                         }
                                     },
                                 )
                             }
                             if (expanded) {
-                                if (group.sessions.isEmpty() && group.pinnedCount > 0) {
-                                    item(key = "pinned-only:$groupKey", contentType = "hint") {
-                                        Text(
-                                            stringResource(R.string.drawer_persona_all_pinned),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 8.dp),
-                                        )
-                                    }
-                                }
                                 items(group.sessions, key = { "session:${it.id}" }, contentType = { "session" }) { session ->
                                     renderSession(session, false)
                                 }
+                            }
+                        }
+                        history.timeGroups.forEach { group ->
+                            item(key = "time:${group.section.name}", contentType = "section") {
+                                HistorySectionHeader(
+                                    label = timeSectionLabel(group.section),
+                                    count = group.sessions.size,
+                                )
+                            }
+                            items(group.sessions, key = { "session:${it.id}" }, contentType = { "session" }) { session ->
+                                renderSession(session, false)
                             }
                         }
                     }
@@ -529,77 +614,75 @@ private fun DrawerSheetContainer(
 }
 
 @Composable
-private fun PersonaGroupHeader(
-    persona: String?,
-    isTaskGroup: Boolean = false,
-    personaVisuals: Map<String, PersonaInfo>,
+private fun TaskGroupHeader(
+    label: String,
+    count: Int,
     expanded: Boolean,
-    sessionCount: Int,
-    actionsEnabled: Boolean,
-    onDeleteAll: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var showMenu by remember { mutableStateOf(false) }
-    val visual = persona?.let(personaVisuals::get)
-    val actionLabel = stringResource(if (expanded) R.string.drawer_collapse_persona else R.string.drawer_expand_persona)
-    val expandedLabel = stringResource(if (expanded) R.string.drawer_group_expanded else R.string.drawer_group_collapsed)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { stateDescription = expandedLabel }
-            .clickable(onClickLabel = actionLabel, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (persona != null && !isTaskGroup) {
-            PersonaDot(
-                persona,
-                Modifier.size(24.dp),
-                showInitial = true,
-                avatar = visual?.avatar,
-                color = visual?.color,
-            )
-            Spacer(Modifier.width(8.dp))
-        }
         Text(
-            text = persona ?: stringResource(R.string.drawer_default_persona),
+            text = label,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = sessionCount.toString(),
+            text = count.toString(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(start = 8.dp),
         )
         Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
+            contentDescription = stringResource(
+                if (expanded) R.string.drawer_group_expanded else R.string.drawer_group_collapsed,
+            ),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp),
         )
-        Box {
-            ClawSeedIconButton(enabled = actionsEnabled, onClick = { showMenu = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.drawer_persona_actions))
-            }
-            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false },
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                shadowElevation = 0.dp,
-                shape = ClawSeedShapes.Card,
-            ) {
-                GlassContainer(level = GlassLevel.FloatingInput, shape = ClawSeedShapes.Card) {
-                    Column {
-                        DropdownMenuItem(
-                            enabled = actionsEnabled,
-                            text = { Text(stringResource(R.string.drawer_delete_persona_sessions), color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = { showMenu = false; onDeleteAll() },
-                        )
-                    }
-                }
-            }
-        }
     }
+}
+
+@Composable
+private fun HistorySectionHeader(label: String, count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun timeSectionLabel(section: SessionTimeSection): String = when (section) {
+    SessionTimeSection.TODAY -> stringResource(R.string.drawer_today)
+    SessionTimeSection.YESTERDAY -> stringResource(R.string.drawer_yesterday)
+    SessionTimeSection.LAST_7_DAYS -> stringResource(R.string.drawer_section_last_7_days)
+    SessionTimeSection.OLDER -> stringResource(R.string.drawer_section_older)
 }
 
 /**
@@ -689,6 +772,8 @@ private fun SessionItem(
     onDelete: () -> Unit,
     onRename: (String) -> Unit,
     onTogglePinned: () -> Unit,
+    onToggleArchived: () -> Unit,
+    isTaskSession: Boolean = false,
 ) {
     var showRenameDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -778,12 +863,33 @@ private fun SessionItem(
                 ) {
                     GlassContainer(level = GlassLevel.FloatingInput, shape = ClawSeedShapes.Card) {
                         Column {
-                            DropdownMenuItem(
-                                enabled = actionsEnabled,
-                                text = { Text(stringResource(if (isPinned) R.string.drawer_unpin else R.string.drawer_pin)) },
-                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
-                                onClick = { showMenu = false; onTogglePinned() },
-                            )
+                            if (!session.archived) {
+                                DropdownMenuItem(
+                                    enabled = actionsEnabled,
+                                    text = { Text(stringResource(if (isPinned) R.string.drawer_unpin else R.string.drawer_pin)) },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                                    onClick = { showMenu = false; onTogglePinned() },
+                                )
+                            }
+                            if (session.archived || !isTaskSession) {
+                                DropdownMenuItem(
+                                    enabled = actionsEnabled,
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (session.archived) R.string.drawer_unarchive else R.string.drawer_archive,
+                                            ),
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (session.archived) ClawSeedUnarchiveIcon else ClawSeedArchiveIcon,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = { showMenu = false; onToggleArchived() },
+                                )
+                            }
                             DropdownMenuItem(
                                 enabled = actionsEnabled,
                                 text = { Text(stringResource(R.string.drawer_rename)) },

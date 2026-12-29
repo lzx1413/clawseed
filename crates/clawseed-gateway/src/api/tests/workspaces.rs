@@ -567,3 +567,142 @@ async fn session_delete_is_idempotent_and_blocks_late_writes() {
         json!("SESSION_NOT_FOUND")
     );
 }
+
+#[tokio::test]
+async fn session_metadata_patch_updates_list_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _anchor, backend) = fixture(&tmp);
+    backend
+        .append("gw_meta", &ChatMessage::user("hello"))
+        .unwrap();
+
+    let response = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("meta".to_string()),
+        Json(json!({
+            "name": " Renamed ",
+            "archived": true,
+            "pinned": true,
+        })),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert_eq!(body["session_id"], json!("meta"));
+    assert_eq!(body["name"], json!("Renamed"));
+    assert_eq!(body["archived"], json!(true));
+    assert_eq!(body["pinned"], json!(true));
+
+    let list = response_json(
+        handle_api_sessions_list(State(state.clone()), HeaderMap::new())
+            .await
+            .into_response(),
+    )
+    .await;
+    let entry = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["session_id"] == json!("meta"))
+        .unwrap();
+    assert_eq!(entry["name"], json!("Renamed"));
+    assert_eq!(entry["archived"], json!(true));
+    assert_eq!(entry["pinned"], json!(true));
+
+    // Partial update clears archived and leaves other metadata untouched.
+    let response = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("meta".to_string()),
+        Json(json!({"archived": false})),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert_eq!(body["archived"], json!(false));
+    assert!(body.get("pinned").is_none());
+    let list = response_json(
+        handle_api_sessions_list(State(state.clone()), HeaderMap::new())
+            .await
+            .into_response(),
+    )
+    .await;
+    let entry = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["session_id"] == json!("meta"))
+        .unwrap();
+    assert_eq!(entry["archived"], json!(false));
+    assert_eq!(entry["pinned"], json!(true));
+
+    // Validation and missing session errors.
+    for body in [json!({}), json!({"name": "  "}), json!({"archived": "yes"})] {
+        let response = handle_api_session_patch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path("meta".to_string()),
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let missing = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("missing".to_string()),
+        Json(json!({"archived": true})),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // task_bound marks scheduled-task ownership and rejects archive=true.
+    let response = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("meta".to_string()),
+        Json(json!({"task_bound": true})),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let conflict = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("meta".to_string()),
+        Json(json!({"task_bound": true, "archived": true})),
+    )
+    .await
+    .into_response();
+    assert_eq!(conflict.status(), StatusCode::BAD_REQUEST);
+    let list = response_json(
+        handle_api_sessions_list(State(state.clone()), HeaderMap::new())
+            .await
+            .into_response(),
+    )
+    .await;
+    let entry = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["session_id"] == json!("meta"))
+        .unwrap();
+    assert_eq!(entry["task_bound"], json!(true));
+
+    // Tombstoned sessions cannot be patched.
+    assert!(backend.delete_session("gw_meta").unwrap());
+    let deleted = handle_api_session_patch(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path("meta".to_string()),
+        Json(json!({"archived": true})),
+    )
+    .await
+    .into_response();
+    assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
+}

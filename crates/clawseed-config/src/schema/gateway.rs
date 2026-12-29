@@ -31,6 +31,10 @@ pub struct GatewayConfig {
     #[serde(default = "default_session_ttl_hours")]
     pub session_ttl_hours: u32,
 
+    /// Auto-archive active sessions unused for this many hours (0 = disabled).
+    #[serde(default = "default_session_auto_archive_hours")]
+    pub session_auto_archive_hours: u32,
+
     /// TLS configuration.
     #[serde(default)]
     pub tls: Option<GatewayTlsConfig>,
@@ -171,6 +175,9 @@ fn default_timeout_secs() -> u64 {
 fn default_session_ttl_hours() -> u32 {
     24
 }
+fn default_session_auto_archive_hours() -> u32 {
+    0
+}
 fn default_event_ring_max_events() -> usize {
     2048
 }
@@ -199,6 +206,7 @@ impl Default for GatewayConfig {
             path_prefix: None,
             session_persistence: false,
             session_ttl_hours: default_session_ttl_hours(),
+            session_auto_archive_hours: default_session_auto_archive_hours(),
             tls: None,
             enable_cors: true,
             require_pairing: false,

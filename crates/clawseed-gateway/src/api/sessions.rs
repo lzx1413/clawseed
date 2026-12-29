@@ -91,6 +91,9 @@ pub(super) fn session_entry_json(
     if let Some(title) = workspace_title {
         entry["workspace_title"] = serde_json::Value::String(title.to_string());
     }
+    entry["archived"] = serde_json::Value::Bool(meta.archived_at.is_some());
+    entry["pinned"] = serde_json::Value::Bool(meta.pinned_at.is_some());
+    entry["task_bound"] = serde_json::Value::Bool(meta.task_bound);
     Some(entry)
 }
 
@@ -296,6 +299,179 @@ pub async fn handle_api_session_delete(
         tracing::warn!(%error, "Media blob cleanup failed");
     }
     Json(serde_json::json!({"deleted": true, "session_id": id})).into_response()
+}
+
+/// PATCH /api/sessions/{id} — partial metadata update (name, archived,
+/// pinned). Purely organizational state; never touches the transcript.
+pub async fn handle_api_session_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+
+    let Some(ref backend) = state.session_backend else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Session persistence is disabled"})),
+        )
+            .into_response();
+    };
+
+    let session_key = format!("gw_{id}");
+    if backend
+        .get_session_user(&session_key)
+        .ok()
+        .flatten()
+        .is_some_and(|owner| owner != crate::LOCAL_OWNER_USER_ID)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"Session belongs to another user"})),
+        )
+            .into_response();
+    }
+    if !backend.list_sessions().contains(&session_key) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "Session not found",
+                "code": "SESSION_NOT_FOUND",
+            })),
+        )
+            .into_response();
+    }
+
+    let has_name = body.get("name").is_some();
+    let has_archived = body.get("archived").is_some();
+    let has_pinned = body.get("pinned").is_some();
+    let has_task_bound = body.get("task_bound").is_some();
+    if !(has_name || has_archived || has_pinned || has_task_bound) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "at least one of name, archived, pinned, task_bound is required",
+            })),
+        )
+            .into_response();
+    }
+
+    let name = if has_name {
+        match body["name"].as_str().map(str::trim) {
+            Some(name) if !name.is_empty() => Some(name.to_string()),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "name must be a non-empty string"})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+    let archived = if has_archived {
+        match body["archived"].as_bool() {
+            Some(value) => Some(value),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "archived must be a boolean"})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+    let pinned = if has_pinned {
+        match body["pinned"].as_bool() {
+            Some(value) => Some(value),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "pinned must be a boolean"})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    let task_bound = if has_task_bound {
+        match body["task_bound"].as_bool() {
+            Some(value) => Some(value),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "task_bound must be a boolean"})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    if archived == Some(true) {
+        let is_task_bound = task_bound == Some(true)
+            || backend
+                .list_sessions_with_metadata()
+                .iter()
+                .find(|meta| meta.key == session_key)
+                .is_some_and(|meta| meta.task_bound);
+        if is_task_bound {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "scheduled-task sessions cannot be archived",
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let apply = || -> anyhow::Result<()> {
+        if let Some(name) = &name {
+            backend.set_session_name(&session_key, name)?;
+        }
+        if let Some(archived) = archived {
+            backend.set_session_archived(&session_key, archived)?;
+        }
+        if let Some(pinned) = pinned {
+            backend.set_session_pinned(&session_key, pinned)?;
+        }
+        if let Some(task_bound) = task_bound {
+            backend.set_session_task_bound(&session_key, task_bound)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = apply() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("Failed to update session: {e}")})),
+        )
+            .into_response();
+    }
+
+    let mut response = serde_json::json!({ "session_id": id });
+    if let Some(name) = &name {
+        response["name"] = serde_json::json!(name);
+    }
+    if let Some(archived) = archived {
+        response["archived"] = serde_json::json!(archived);
+    }
+    if let Some(pinned) = pinned {
+        response["pinned"] = serde_json::json!(pinned);
+    }
+    if let Some(task_bound) = task_bound {
+        response["task_bound"] = serde_json::json!(task_bound);
+    }
+    Json(response).into_response()
 }
 
 /// PUT /api/sessions/{id} — rename a gateway session

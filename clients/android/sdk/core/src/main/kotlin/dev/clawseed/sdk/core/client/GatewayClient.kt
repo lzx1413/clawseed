@@ -401,16 +401,30 @@ class GatewayClient(
     }
 
     /** Renames an existing session. */
-    suspend fun renameSession(sessionId: String, name: String): Result<Unit> {
-        val body = buildString {
-            append("{\"name\":")
-            append(kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.serializer<String>(), name))
-            append("}")
+    suspend fun renameSession(sessionId: String, name: String): Result<Unit> =
+        updateSession(sessionId, name = name)
+
+    /**
+     * Partially updates session metadata (name, archived, pinned).
+     * Only the non-null arguments are sent, matching the gateway PATCH contract.
+     */
+    suspend fun updateSession(
+        sessionId: String,
+        name: String? = null,
+        archived: Boolean? = null,
+        pinned: Boolean? = null,
+        taskBound: Boolean? = null,
+    ): Result<Unit> {
+        val payload = buildJsonObject {
+            name?.let { put("name", JsonPrimitive(it)) }
+            archived?.let { put("archived", JsonPrimitive(it)) }
+            pinned?.let { put("pinned", JsonPrimitive(it)) }
+            taskBound?.let { put("task_bound", JsonPrimitive(it)) }
         }
         val req = Request.Builder()
             .url("$baseUrl/api/sessions/$sessionId")
             .addAuth()
-            .put(body.toRequestBody(JSON_MEDIA_TYPE))
+            .patch(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
         return execute(req).map {}
     }

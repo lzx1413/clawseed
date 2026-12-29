@@ -271,11 +271,13 @@ fun SettingsScreen(
                     R.string.settings_session_title -> {
                         SessionSettingsCard(
                             ttlHours = uiState.sessionTtlHours,
+                            autoArchiveHours = uiState.sessionAutoArchiveHours,
                             onTtlChange = { viewModel.updateSessionTtlHours(it) },
+                            onAutoArchiveChange = { viewModel.updateSessionAutoArchiveHours(it) },
                         )
                         SettingSaveError(uiState, R.string.settings_session_title)
                         ClawSeedButton(
-                            onClick = viewModel::saveSessionTtl,
+                            onClick = viewModel::saveSessionSettings,
                             enabled = !uiState.isSaving,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1731,10 +1733,15 @@ internal fun formatTokenCount(tokens: Long): String = when {
 @Composable
 private fun SessionSettingsCard(
     ttlHours: String,
+    autoArchiveHours: String,
     onTtlChange: (String) -> Unit,
+    onAutoArchiveChange: (String) -> Unit,
 ) {
     var daysValue by remember(ttlHours) {
         mutableStateOf(ttlHoursToDays(ttlHours))
+    }
+    var archiveDaysValue by remember(autoArchiveHours) {
+        mutableStateOf(ttlHoursToDays(autoArchiveHours))
     }
 
     SettingsGroup(modifier = Modifier.fillMaxWidth()) {
@@ -1752,6 +1759,24 @@ private fun SessionSettingsCard(
                     onTtlChange(ttlDaysToHours(filtered))
                 },
                 label = { Text(stringResource(R.string.settings_session_ttl_days_label)) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+            Text(
+                text = stringResource(R.string.settings_session_auto_archive),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            ClawSeedTextField(
+                value = archiveDaysValue,
+                onValueChange = { v ->
+                    val filtered = v.filter { it.isDigit() }
+                    archiveDaysValue = filtered
+                    onAutoArchiveChange(ttlDaysToHours(filtered))
+                },
+                label = { Text(stringResource(R.string.settings_session_archive_days_label)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

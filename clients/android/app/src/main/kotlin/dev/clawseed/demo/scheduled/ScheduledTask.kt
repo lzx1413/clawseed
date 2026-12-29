@@ -64,6 +64,12 @@ data class TaskRun(
 
 val ScheduledTask.isAi: Boolean get() = !isAlarm && !isWebDavBackup
 
+/** Session IDs owned by scheduled tasks; they can never be archived. */
+fun List<ScheduledTask>.taskSessionIds(): Set<String> =
+    filter { it.isAi && it.sessionMode in setOf(TaskSessionMode.DEDICATED, TaskSessionMode.NEW) }
+        .flatMap { it.sessionIds }
+        .toSet()
+
 fun ScheduledTask.migrateBinding(): ScheduledTask {
     if (!isAi || sessionMode != null) return this
     return if (sessionId.isNullOrBlank()) {

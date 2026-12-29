@@ -92,6 +92,7 @@ data class SettingsUiState(
     val contextCompactionThresholdPercent: String = "80",
     val userModelAutoInfer: Boolean = false,
     val sessionTtlHours: String = "0",
+    val sessionAutoArchiveHours: String = "0",
     /** [filesystem] phone_access: phone-wide storage access for file tools. */
     val phoneAccessEnabled: Boolean = false,
     // Keep the app default aligned with the selector: Bing supplies image
@@ -213,6 +214,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val embeddingMod = extractEmbeddingModel(toml)
             val embeddingDim = extractEmbeddingDims(toml)
             val sessionTtl = extractSessionTtlHours(toml)
+            val sessionAutoArchive = extractSessionAutoArchiveHours(toml)
 
             val modelDownloaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ClawSeedAndroid.isEmbeddingModelDownloaded() }
             val channel = modelChannels(toml).find { it.id == activeProviderKey(toml) }
@@ -253,6 +255,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 embeddingDims = embeddingDim,
                 embeddingModelDownloaded = modelDownloaded,
                 sessionTtlHours = sessionTtl,
+                sessionAutoArchiveHours = sessionAutoArchive,
                 phoneAccessEnabled = GatewayConfigManager.phoneAccessEnabled(toml),
                 soulContent = personalityResult.getOrElse { null }?.get("SOUL.md"),
             )
@@ -282,7 +285,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     .clearDirty(section)
             }
             R.string.settings_session_title -> _uiState.value = state
-                .copy(sessionTtlHours = extractSessionTtlHours(toml)).clearDirty(section)
+                .copy(
+                    sessionTtlHours = extractSessionTtlHours(toml),
+                    sessionAutoArchiveHours = extractSessionAutoArchiveHours(toml),
+                ).clearDirty(section)
             R.string.settings_search_engine -> _uiState.value = state
                 .copy(tavilyApiKey = extractTavilyApiKey(toml)).clearDirty(section)
             R.string.settings_developer_options -> _uiState.value = state
@@ -420,6 +426,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun updateSessionTtlHours(value: String) {
         _uiState.value = _uiState.value.copy(sessionTtlHours = value, successMessage = null)
+            .markDirty(R.string.settings_session_title)
+    }
+
+    fun updateSessionAutoArchiveHours(value: String) {
+        _uiState.value = _uiState.value.copy(sessionAutoArchiveHours = value, successMessage = null)
             .markDirty(R.string.settings_session_title)
     }
 
@@ -762,6 +773,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val embeddingMod = extractEmbeddingModel(toml)
         val embeddingDim = extractEmbeddingDims(toml)
         val sessionTtl = extractSessionTtlHours(toml)
+        val sessionAutoArchive = extractSessionAutoArchiveHours(toml)
         val contextWindowTokens = extractContextWindowTokens(toml)
         val contextCompactionEnabled = extractContextCompactionEnabled(toml)
         val contextCompactionKeepRecentTurns = extractContextCompactionKeepRecentTurns(toml)
@@ -802,6 +814,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             embeddingDims = embeddingDim,
             embeddingModelDownloaded = modelDownloaded,
             sessionTtlHours = sessionTtl,
+            sessionAutoArchiveHours = sessionAutoArchive,
             phoneAccessEnabled = GatewayConfigManager.phoneAccessEnabled(toml),
         )
     }
@@ -856,9 +869,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }, onSaved = onSaved)
     }
 
-    fun saveSessionTtl() {
+    fun saveSessionSettings() {
         val ttl = _uiState.value.sessionTtlHours
-        saveSetting(R.string.settings_session_title, change = { setValue(it, "[gateway]", "session_ttl_hours", ttl) })
+        val archive = _uiState.value.sessionAutoArchiveHours
+        saveSetting(R.string.settings_session_title, change = {
+            setValue(
+                setValue(it, "[gateway]", "session_ttl_hours", ttl),
+                "[gateway]",
+                "session_auto_archive_hours",
+                archive,
+            )
+        })
     }
 
     /** Toggles phone-wide storage access; the gateway restarts to apply the mount change. */
@@ -1844,6 +1865,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         private fun extractSessionTtlHours(toml: String): String {
             val section = findSection(toml, "[gateway]")
             return extractTomlValueInBlock(section, "session_ttl_hours") ?: "0"
+        }
+
+        private fun extractSessionAutoArchiveHours(toml: String): String {
+            val section = findSection(toml, "[gateway]")
+            return extractTomlValueInBlock(section, "session_auto_archive_hours") ?: "0"
         }
 
 

@@ -77,6 +77,7 @@ class LocalStore(private val context: Context) {
     // --- Conversation history preferences (JSON strings preserve preference export/import) ---
     private val KEY_PINNED_SESSION_IDS = stringPreferencesKey("pinned_session_ids")
     private val KEY_COLLAPSED_PERSONAS = stringPreferencesKey("collapsed_history_personas")
+    private val KEY_TASK_BOUND_SESSION_IDS = stringPreferencesKey("task_bound_session_ids")
 
     val pinnedSessionIds: Flow<Set<String>> = store.data.map { prefs ->
         decodeHistoryKeys(prefs[KEY_PINNED_SESSION_IDS].orEmpty())
@@ -84,6 +85,17 @@ class LocalStore(private val context: Context) {
 
     val collapsedHistoryPersonas: Flow<Set<String>> = store.data.map { prefs ->
         decodeHistoryKeys(prefs[KEY_COLLAPSED_PERSONAS].orEmpty())
+    }
+
+    /** Task-bound session IDs already synced to the gateway. */
+    val taskBoundSessionIds: Flow<Set<String>> = store.data.map { prefs ->
+        decodeHistoryKeys(prefs[KEY_TASK_BOUND_SESSION_IDS].orEmpty())
+    }
+
+    suspend fun setTaskBoundSessionIds(ids: Set<String>) {
+        store.edit { prefs ->
+            prefs[KEY_TASK_BOUND_SESSION_IDS] = encodeHistoryKeys(ids)
+        }
     }
 
     suspend fun toggleHistoryPersonaCollapsed(key: String) {

@@ -198,6 +198,7 @@ pub struct GatewayConfig {
     pub path_prefix: Option<String>,
     pub session_persistence: bool,
     pub session_ttl_hours: u32,
+    pub session_auto_archive_hours: u32,  // Hours of inactivity before auto-archive; 0 = disabled
     pub tls: Option<GatewayTlsConfig>,
     pub enable_cors: bool,
     pub require_pairing: bool,

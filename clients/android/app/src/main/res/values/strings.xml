@@ -42,6 +42,19 @@
     <string name="drawer_unpin">Unpin conversation</string>
     <string name="drawer_pinned">Pinned conversation</string>
     <string name="drawer_session_running">Generating reply</string>
+    <string name="drawer_filter_all">All</string>
+    <string name="drawer_tasks_chip">Scheduled tasks (%1$d)</string>
+    <string name="drawer_archived_chip">Archived (%1$d)</string>
+    <string name="drawer_no_task_conversations">No scheduled-task conversations</string>
+    <string name="drawer_archived_empty">No archived conversations</string>
+    <string name="drawer_archive">Archive</string>
+    <string name="drawer_unarchive">Restore</string>
+    <string name="drawer_bulk_archive_title">Archive selected conversations</string>
+    <string name="drawer_bulk_archive_confirm">Archive %1$d selected conversations? You can restore them from Archived.</string>
+    <string name="drawer_archive_partial_failure">Archived %1$d conversations; %2$d could not be archived. Please retry.</string>
+    <string name="drawer_bulk_archive_skips_tasks">Scheduled-task conversations cannot be archived and are skipped.</string>
+    <string name="drawer_section_last_7_days">Previous 7 days</string>
+    <string name="drawer_section_older">Older</string>
     <string name="task_next_run">Next: %1$s</string>
     <string name="task_last_run">Last run: %1$s</string>
     <string name="task_paused">Schedule paused</string>
@@ -756,6 +769,10 @@
     <string name="update_skipped_hint">You skipped v%1$s. Newer versions will still be offered.</string>
     <string name="update_unskip">Resume</string>
 
+    <string name="settings_session_auto_archive">Session Auto Archive</string>
+    <string name="settings_session_archive_days_label">Days (0 = never archive)</string>
+    <string name="settings_session_never_archive">Never</string>
+    <string name="settings_session_summary">Cleanup: %1$s · Archive: %2$s</string>
     <string name="settings_session_auto_cleanup">Session Auto Cleanup</string>
     <string name="settings_session_ttl_days_label">Days (0 = never delete)</string>
 

@@ -478,6 +478,12 @@ pub async fn run_gateway(
                 {
                     tracing::info!("Cleaned up {cleaned} stale gateway sessions");
                 }
+                if config.gateway.session_auto_archive_hours > 0
+                    && let Ok(archived) = b.archive_stale(config.gateway.session_auto_archive_hours)
+                    && archived > 0
+                {
+                    tracing::info!("Auto-archived {archived} stale gateway sessions");
+                }
                 Some(Arc::new(b))
             }
             Err(e) => {
@@ -1073,7 +1079,9 @@ pub async fn run_gateway(
         )
         .route(
             "/api/sessions/{id}",
-            delete(api::handle_api_session_delete).put(api::handle_api_session_rename),
+            delete(api::handle_api_session_delete)
+                .put(api::handle_api_session_rename)
+                .patch(api::handle_api_session_patch),
         )
         .route(
             "/api/sessions/{id}/state",

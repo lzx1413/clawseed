@@ -120,10 +120,14 @@ internal fun ModelAndChatGroup(state: SettingsUiState, onOpen: (Int) -> Unit) {
     val days = ttlHoursToDays(state.sessionTtlHours).toIntOrNull() ?: 0
     val ttl = if (days == 0) stringResource(R.string.settings_session_ttl_never_delete)
         else stringResource(R.string.settings_session_ttl_days, days)
+    val archiveDays = ttlHoursToDays(state.sessionAutoArchiveHours).toIntOrNull() ?: 0
+    val archive = if (archiveDays == 0) stringResource(R.string.settings_session_never_archive)
+        else stringResource(R.string.settings_session_ttl_days, archiveDays)
+    val sessionSummary = stringResource(R.string.settings_session_summary, ttl, archive)
     val threshold = state.contextCompactionThresholdPercent.toIntOrNull() ?: 80
     val trigger = (state.contextWindowTokens.toLongOrNull() ?: 0L) * threshold / 100
     GroupCard(R.string.settings_group_chat) {
-        Entry(R.string.settings_session_title, Icons.Default.DateRange, tint, ttl) { onOpen(R.string.settings_session_title) }
+        Entry(R.string.settings_session_title, Icons.Default.DateRange, tint, sessionSummary) { onOpen(R.string.settings_session_title) }
         Entry(R.string.settings_context_compaction_title, Icons.Default.List, tint,
             if (state.contextCompactionEnabled) formatTokenCount(trigger) else stringResource(R.string.settings_context_compaction_disabled)
         ) { onOpen(R.string.settings_context_compaction_title) }

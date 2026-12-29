@@ -8,6 +8,7 @@ import dev.clawseed.demo.scheduled.ScheduledTask
 import dev.clawseed.demo.scheduled.ScheduledTaskManager
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.scheduled.TaskSessionMode
+import dev.clawseed.demo.scheduled.TaskSessionSync
 import dev.clawseed.sdk.android.ClawSeedAndroid
 import dev.clawseed.sdk.core.model.PersonaInfo
 import kotlinx.coroutines.NonCancellable
@@ -58,6 +59,7 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
             withContext(NonCancellable) {
                 store.addTask(task)
                 ScheduledTaskManager.scheduleAlarm(getApplication(), task)
+                TaskSessionSync.sync(getApplication())
             }
         }
     }
@@ -67,6 +69,7 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
             withContext(NonCancellable) {
                 ScheduledTaskManager.cancelAlarm(getApplication(), taskId)
                 store.deleteTask(taskId)
+                TaskSessionSync.sync(getApplication())
             }
         }
     }
@@ -108,6 +111,7 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
                 } else {
                     ScheduledTaskManager.cancelAlarm(getApplication(), taskId)
                 }
+                TaskSessionSync.sync(getApplication())
             }
         }
     }
@@ -124,6 +128,7 @@ class ScheduledTasksViewModel(application: Application) : AndroidViewModel(appli
                         ScheduledTaskManager.cancelAlarm(getApplication(), taskId)
                     }
                 }
+                TaskSessionSync.sync(getApplication())
             }
         }
     }

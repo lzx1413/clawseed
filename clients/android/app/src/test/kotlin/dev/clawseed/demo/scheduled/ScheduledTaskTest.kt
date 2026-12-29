@@ -102,4 +102,15 @@ class ScheduledTaskTest {
         assertNull(base.copy(repeat = TaskRepeat.CUSTOM, repeatDays = emptyList()).sanitizeForImport())
         assertNull(base.copy(repeat = TaskRepeat.CUSTOM, repeatDays = listOf(9)).sanitizeForImport())
     }
+
+    @Test fun taskSessionIdsIncludeDedicatedAndNewButNotExistingOrAlarms() {
+        val tasks = listOf(
+            ScheduledTask(name = "dedicated", message = "m", hour = 1, minute = 0, sessionMode = TaskSessionMode.DEDICATED, sessionIds = listOf("a", "b")),
+            ScheduledTask(name = "new", message = "m", hour = 2, minute = 0, sessionMode = TaskSessionMode.NEW, sessionIds = listOf("c")),
+            ScheduledTask(name = "existing", message = "m", hour = 3, minute = 0, sessionMode = TaskSessionMode.EXISTING, sessionIds = listOf("d")),
+            ScheduledTask(name = "alarm", message = "m", hour = 4, minute = 0, isAlarm = true, sessionIds = listOf("e")),
+            ScheduledTask(name = "backup", message = "m", hour = 5, minute = 0, isWebDavBackup = true, sessionIds = listOf("f")),
+        )
+        assertEquals(setOf("a", "b", "c"), tasks.taskSessionIds())
+    }
 }

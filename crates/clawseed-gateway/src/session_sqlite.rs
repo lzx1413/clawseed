@@ -64,6 +64,9 @@ impl SqliteSessionBackend {
                 turn_started_at TEXT,
                 user_id         TEXT,
                 history_version INTEGER NOT NULL DEFAULT 0,
+                archived_at     TEXT,
+                pinned_at       TEXT,
+                task_bound      INTEGER NOT NULL DEFAULT 0,
                 created_at      TEXT NOT NULL,
                 last_activity   TEXT NOT NULL
             );
@@ -236,7 +239,13 @@ impl SqliteSessionBackend {
 
         // Multi-workspace additive migration: per-session workspace binding
         // and delete tombstone. Legacy sessions keep NULL bindings.
-        for column in ["workspace_id", "cwd", "deleted_at"] {
+        for column in [
+            "workspace_id",
+            "cwd",
+            "deleted_at",
+            "archived_at",
+            "pinned_at",
+        ] {
             let has_column = {
                 let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
                 stmt.query_map([], |row| row.get::<_, String>(1))?
@@ -247,8 +256,20 @@ impl SqliteSessionBackend {
                 conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} TEXT;"))?;
             }
         }
+        let has_task_bound = {
+            let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|name| name == "task_bound")
+        };
+        if !has_task_bound {
+            conn.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN task_bound INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+             CREATE INDEX IF NOT EXISTS idx_sessions_archived ON sessions(archived_at);",
         )?;
 
         // History/turn metadata migration: per-turn status and committed
@@ -378,7 +399,7 @@ impl SqliteSessionBackend {
             "SELECT s.session_key, s.created_at, s.last_activity, s.name,
                     sp.persona, s.user_id,
                     (SELECT COUNT(*) FROM messages m WHERE m.session_key = s.session_key) as msg_count,
-                    s.workspace_id, s.cwd
+                    s.workspace_id, s.cwd, s.archived_at, s.pinned_at, s.task_bound
              FROM sessions s
              LEFT JOIN session_personas sp ON sp.session_key = s.session_key
              WHERE s.deleted_at IS NULL {extra_condition}
@@ -399,41 +420,60 @@ impl SqliteSessionBackend {
                 row.get::<_, usize>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, i64>(11)?,
             ))
         }) else {
             return Vec::new();
         };
-        rows.filter_map(|r| {
-            let (
-                key,
-                created_str,
-                activity_str,
-                name,
-                persona,
-                user_id,
-                msg_count,
-                workspace_id,
-                cwd,
-            ) = r.ok()?;
-            let created_at = DateTime::parse_from_rfc3339(&created_str)
-                .ok()?
-                .with_timezone(&Utc);
-            let last_activity = DateTime::parse_from_rfc3339(&activity_str)
-                .ok()?
-                .with_timezone(&Utc);
-            Some(SessionMetadata {
-                key,
-                created_at,
-                last_activity,
-                message_count: msg_count,
-                name,
-                persona,
-                user_id,
-                workspace_id,
-                cwd: cwd.map(std::path::PathBuf::from),
+        let raw_rows: Vec<_> = rows.filter_map(Result::ok).collect();
+        drop(stmt);
+        raw_rows
+            .into_iter()
+            .filter_map(|r| {
+                let (
+                    key,
+                    created_str,
+                    activity_str,
+                    name,
+                    persona,
+                    user_id,
+                    msg_count,
+                    workspace_id,
+                    cwd,
+                    archived_str,
+                    pinned_str,
+                    task_bound,
+                ) = r;
+                let created_at = DateTime::parse_from_rfc3339(&created_str)
+                    .ok()?
+                    .with_timezone(&Utc);
+                let last_activity = DateTime::parse_from_rfc3339(&activity_str)
+                    .ok()?
+                    .with_timezone(&Utc);
+                let archived_at = archived_str
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                let pinned_at = pinned_str
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                Some(SessionMetadata {
+                    key,
+                    created_at,
+                    last_activity,
+                    message_count: msg_count,
+                    name,
+                    persona,
+                    user_id,
+                    workspace_id,
+                    cwd: cwd.map(std::path::PathBuf::from),
+                    archived_at,
+                    pinned_at,
+                    task_bound: task_bound != 0,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 
@@ -1280,6 +1320,41 @@ impl SessionBackend for SqliteSessionBackend {
         }
     }
 
+    fn set_session_archived(&self, session_key: &str, archived: bool) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        let value = archived.then(|| Utc::now().to_rfc3339());
+        let updated = conn.execute(
+            "UPDATE sessions SET archived_at = ?1 WHERE session_key = ?2 AND deleted_at IS NULL",
+            params![value, session_key],
+        )?;
+        anyhow::ensure!(updated > 0, "session not found");
+        Ok(())
+    }
+
+    fn set_session_pinned(&self, session_key: &str, pinned: bool) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        let value = pinned.then(|| Utc::now().to_rfc3339());
+        let updated = conn.execute(
+            "UPDATE sessions SET pinned_at = ?1 WHERE session_key = ?2 AND deleted_at IS NULL",
+            params![value, session_key],
+        )?;
+        anyhow::ensure!(updated > 0, "session not found");
+        Ok(())
+    }
+
+    fn set_session_task_bound(&self, session_key: &str, bound: bool) -> anyhow::Result<()> {
+        let conn = self.conn.lock();
+        Self::ensure_not_deleted(&conn, session_key)?;
+        let updated = conn.execute(
+            "UPDATE sessions SET task_bound = ?1 WHERE session_key = ?2 AND deleted_at IS NULL",
+            params![i64::from(bound), session_key],
+        )?;
+        anyhow::ensure!(updated > 0, "session not found");
+        Ok(())
+    }
+
     fn set_session_state(
         &self,
         session_key: &str,
@@ -1340,11 +1415,30 @@ impl SessionBackend for SqliteSessionBackend {
             "DELETE FROM sessions WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
             params![cutoff],
         )?;
+        // Archived sessions are user-retained history: only tombstones and
+        // never-archived idle sessions are physically cleaned up here.
         let deleted = conn.execute(
-            "DELETE FROM sessions WHERE last_activity < ?1 AND deleted_at IS NULL",
+            "DELETE FROM sessions
+             WHERE last_activity < ?1 AND deleted_at IS NULL AND archived_at IS NULL",
             params![cutoff],
         )?;
         Ok(deleted + purged)
+    }
+
+    fn archive_stale(&self, ttl_hours: u32) -> anyhow::Result<usize> {
+        let conn = self.conn.lock();
+        let now = Utc::now();
+        let cutoff = (now - chrono::Duration::hours(i64::from(ttl_hours))).to_rfc3339();
+        let archived = conn.execute(
+            "UPDATE sessions SET archived_at = ?1
+             WHERE last_activity < ?2
+               AND deleted_at IS NULL
+               AND archived_at IS NULL
+               AND pinned_at IS NULL
+               AND task_bound = 0",
+            params![now.to_rfc3339(), cutoff],
+        )?;
+        Ok(archived)
     }
 
     fn remove_last_assistant_turn(&self, session_key: &str) -> Option<String> {
@@ -2011,6 +2105,150 @@ mod tests {
             b.get_session_persona("gw_b").unwrap().as_deref(),
             Some("analyst")
         );
+    }
+
+    #[test]
+    fn session_archive_and_pin_round_trip_and_survive_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        backend.append("gw_meta", &ChatMessage::user("hi")).unwrap();
+        backend.append("gw_idle", &ChatMessage::user("yo")).unwrap();
+
+        backend.set_session_archived("gw_meta", true).unwrap();
+        backend.set_session_pinned("gw_meta", true).unwrap();
+        assert!(backend.set_session_archived("gw_missing", true).is_err());
+        assert!(backend.set_session_pinned("gw_missing", true).is_err());
+
+        // Metadata survives reopening the database.
+        drop(backend);
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let meta = backend
+            .list_sessions_with_metadata()
+            .into_iter()
+            .find(|meta| meta.key == "gw_meta")
+            .unwrap();
+        assert!(meta.archived_at.is_some());
+        assert!(meta.pinned_at.is_some());
+
+        // Inactive archived sessions are retained by the TTL sweep.
+        let removed = backend.cleanup_stale(0).unwrap();
+        assert_eq!(removed, 1);
+        assert!(backend.list_sessions().contains(&"gw_meta".to_string()));
+        assert!(!backend.list_sessions().contains(&"gw_idle".to_string()));
+
+        // Unarchive/unpin.
+        backend.set_session_archived("gw_meta", false).unwrap();
+        backend.set_session_pinned("gw_meta", false).unwrap();
+        let meta = backend
+            .list_sessions_with_metadata()
+            .into_iter()
+            .find(|meta| meta.key == "gw_meta")
+            .unwrap();
+        assert!(meta.archived_at.is_none());
+        assert!(meta.pinned_at.is_none());
+
+        // Tombstoned sessions reject metadata writes.
+        assert!(backend.delete_session("gw_meta").unwrap());
+        assert!(backend.set_session_archived("gw_meta", true).is_err());
+        assert!(backend.set_session_pinned("gw_meta", true).is_err());
+    }
+
+    #[test]
+    fn archive_stale_skips_pinned_archived_and_deleted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        for key in [
+            "gw_old",
+            "gw_new",
+            "gw_pinned",
+            "gw_archived",
+            "gw_deleted",
+            "gw_task",
+        ] {
+            backend.append(key, &ChatMessage::user("hi")).unwrap();
+        }
+        let old = (Utc::now() - chrono::Duration::hours(48)).to_rfc3339();
+        {
+            let conn = backend.conn.lock();
+            conn.execute(
+                "UPDATE sessions SET last_activity = ?1 WHERE session_key != 'gw_new'",
+                params![old],
+            )
+            .unwrap();
+        }
+        backend.set_session_pinned("gw_pinned", true).unwrap();
+        backend.set_session_archived("gw_archived", true).unwrap();
+        backend.set_session_task_bound("gw_task", true).unwrap();
+        backend.delete_session("gw_deleted").unwrap();
+
+        let archived = backend.archive_stale(24).unwrap();
+        assert_eq!(archived, 1);
+
+        let metas = backend.list_sessions_with_metadata();
+        let by_key = |key: &str| {
+            metas
+                .iter()
+                .find(|meta| meta.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        assert!(by_key("gw_old").archived_at.is_some());
+        assert!(by_key("gw_new").archived_at.is_none());
+        assert!(by_key("gw_pinned").archived_at.is_none());
+        assert!(by_key("gw_task").archived_at.is_none());
+        assert!(by_key("gw_task").task_bound);
+        assert!(by_key("gw_archived").archived_at.is_some());
+        assert!(!metas.iter().any(|meta| meta.key == "gw_deleted"));
+
+        // Idempotent: already archived rows are not counted again.
+        assert_eq!(backend.archive_stale(24).unwrap(), 0);
+    }
+
+    #[test]
+    fn legacy_sessions_table_gains_archive_pin_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("gateway")).unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("gateway/sessions.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    session_key TEXT PRIMARY KEY,
+                    name TEXT,
+                    state TEXT NOT NULL DEFAULT 'idle',
+                    turn_id TEXT,
+                    turn_started_at TEXT,
+                    created_at TEXT NOT NULL,
+                    last_activity TEXT NOT NULL
+                );
+                INSERT INTO sessions (session_key, name, created_at, last_activity)
+                VALUES ('gw_legacy', 'Old', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let backend = SqliteSessionBackend::new(tmp.path()).unwrap();
+        let before = backend
+            .list_sessions_with_metadata()
+            .into_iter()
+            .find(|meta| meta.key == "gw_legacy")
+            .unwrap();
+        assert!(before.archived_at.is_none());
+        assert!(before.pinned_at.is_none());
+
+        assert!(!before.task_bound);
+        backend.set_session_archived("gw_legacy", true).unwrap();
+        backend.set_session_pinned("gw_legacy", true).unwrap();
+        backend.set_session_task_bound("gw_legacy", true).unwrap();
+        let after = backend
+            .list_sessions_with_metadata()
+            .into_iter()
+            .find(|meta| meta.key == "gw_legacy")
+            .unwrap();
+        assert!(after.archived_at.is_some());
+        assert!(after.pinned_at.is_some());
+        assert!(after.task_bound);
+
+        assert!(backend.set_session_task_bound("gw_missing", true).is_err());
+        assert!(backend.delete_session("gw_legacy").unwrap());
+        assert!(backend.set_session_task_bound("gw_legacy", false).is_err());
     }
 
     #[test]

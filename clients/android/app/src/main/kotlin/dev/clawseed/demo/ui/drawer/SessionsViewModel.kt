@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -20,8 +21,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class SessionsUiState(
     val sessions: List<SessionSummary> = emptyList(),
     val personaVisuals: Map<String, PersonaInfo> = emptyMap(),
+    /** Legacy local pin set; migrated into server-side `pinned` on load. */
     val pinnedSessionIds: Set<String> = emptySet(),
-    val collapsedPersonaKeys: Set<String> = emptySet(),
     val deletingSessionIds: Set<String> = emptySet(),
     /** Sessions with an active Agent turn, used to show the running indicator. */
     val runningSessionIds: Set<String> = emptySet(),
@@ -41,11 +42,6 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             localStore.pinnedSessionIds.collect { ids ->
                 _uiState.value = _uiState.value.copy(pinnedSessionIds = ids)
-            }
-        }
-        viewModelScope.launch {
-            localStore.collapsedHistoryPersonas.collect { keys ->
-                _uiState.value = _uiState.value.copy(collapsedPersonaKeys = keys)
             }
         }
         viewModelScope.launch {
@@ -76,17 +72,20 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
                 )
                 return@launch
             }
+            runCatching { dev.clawseed.demo.scheduled.TaskSessionSync.sync(getApplication()) }
             val sessionsResult = gatewayClient().sessions()
             val personasResult = gatewayClient().personas()
             if (sessionsResult.isSuccess) {
                 val visuals = personasResult.getOrElse { emptyList() }
                     .filter { it.isPersona }
                     .associateBy { it.name }
+                val sessions = sessionsResult.getOrThrow()
                 _uiState.value = _uiState.value.copy(
-                    sessions = sessionsResult.getOrThrow(),
+                    sessions = sessions,
                     personaVisuals = visuals,
                     isLoading = false,
                 )
+                migrateLegacyPins(sessions)
             } else {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -173,12 +172,96 @@ class SessionsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun togglePinned(sessionId: String) {
-        saveHistoryPreference { localStore.toggleSessionPinned(sessionId) }
+    /** Uploads pins that were stored only on-device by older builds. */
+    private suspend fun migrateLegacyPins(sessions: List<SessionSummary>) {
+        val legacy = runCatching { localStore.pinnedSessionIds.first() }.getOrDefault(emptySet())
+        if (legacy.isEmpty()) return
+        val migrated = mutableSetOf<String>()
+        for (id in legacy) {
+            val session = sessions.firstOrNull { it.id == id } ?: continue
+            if (session.pinned) {
+                migrated += id
+                continue
+            }
+            if (gatewayClient().updateSession(id, pinned = true).isSuccess) {
+                migrated += id
+            }
+        }
+        if (migrated.isEmpty()) return
+        runCatching { localStore.removePinnedSessions(migrated) }
+        _uiState.value = _uiState.value.copy(
+            sessions = _uiState.value.sessions.map { session ->
+                if (session.id in migrated) session.copy(pinned = true) else session
+            },
+        )
     }
 
-    fun togglePersonaCollapsed(key: String) {
-        saveHistoryPreference { localStore.toggleHistoryPersonaCollapsed(key) }
+    fun setArchived(sessionId: String, archived: Boolean) {
+        viewModelScope.launch {
+            gatewayClient().updateSession(sessionId, archived = archived)
+                .onSuccess {
+                    _uiState.value = _uiState.value.copy(
+                        sessions = _uiState.value.sessions.map { session ->
+                            if (session.id == sessionId) session.copy(archived = archived) else session
+                        },
+                    )
+                }
+                .onFailure { e ->
+                    _uiState.value = _uiState.value.copy(error = e.message)
+                }
+        }
+    }
+
+    fun archiveSessions(sessionIds: List<String>, onComplete: () -> Unit = {}) {
+        val ids = sessionIds.distinct()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val archived = mutableSetOf<String>()
+            var failed = 0
+            for (id in ids) {
+                if (gatewayClient().updateSession(id, archived = true).isSuccess) {
+                    archived += id
+                } else {
+                    failed += 1
+                }
+            }
+            if (archived.isNotEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    sessions = _uiState.value.sessions.map { session ->
+                        if (session.id in archived) session.copy(archived = true) else session
+                    },
+                )
+            }
+            if (failed > 0) {
+                _uiState.value = _uiState.value.copy(
+                    error = getApplication<Application>().getString(
+                        R.string.drawer_archive_partial_failure, archived.size, failed,
+                    ),
+                )
+            }
+            onComplete()
+        }
+    }
+
+    fun togglePinned(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId }
+        val isPinned = session?.pinned == true || sessionId in _uiState.value.pinnedSessionIds
+        viewModelScope.launch {
+            gatewayClient().updateSession(sessionId, pinned = !isPinned)
+                .onSuccess {
+                    _uiState.value = _uiState.value.copy(
+                        sessions = _uiState.value.sessions.map { item ->
+                            if (item.id == sessionId) item.copy(pinned = !isPinned) else item
+                        },
+                    )
+                    if (sessionId in _uiState.value.pinnedSessionIds) {
+                        runCatching { localStore.removePinnedSessions(setOf(sessionId)) }
+                    }
+                }
+                .onFailure { e ->
+                    _uiState.value = _uiState.value.copy(error = e.message)
+                }
+        }
     }
 
     private fun saveHistoryPreference(save: suspend () -> Unit) {

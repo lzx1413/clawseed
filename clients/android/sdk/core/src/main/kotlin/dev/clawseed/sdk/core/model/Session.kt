@@ -46,6 +46,12 @@ data class SessionSummary(
     @SerialName("workspace_id") val workspaceId: String? = null,
     @SerialName("workspace_title") val workspaceTitle: String? = null,
     val cwd: String? = null,
+    /** True when the session is hidden from the active history list. */
+    val archived: Boolean = false,
+    /** True when the session is pinned in the history list. */
+    val pinned: Boolean = false,
+    /** True when the session is owned by a scheduled task (never archived). */
+    @SerialName("task_bound") val taskBound: Boolean = false,
 ) {
     /** Creation timestamp converted to epoch milliseconds when parsing succeeds. */
     val createdAtMillis: Long get() = parseIsoToEpochMillis(createdAt)

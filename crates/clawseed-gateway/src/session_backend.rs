@@ -78,6 +78,13 @@ pub struct SessionMetadata {
     pub workspace_id: Option<String>,
     /// Canonical tool working directory bound to this session, if any.
     pub cwd: Option<std::path::PathBuf>,
+    /// When the session was archived, if it is archived.
+    pub archived_at: Option<DateTime<Utc>>,
+    /// When the session was pinned, if it is pinned.
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// True when the session is owned by a scheduled task and must never be
+    /// archived (manually or by the auto-archive sweep).
+    pub task_bound: bool,
 }
 
 /// Session state information.
@@ -497,6 +504,22 @@ pub trait SessionBackend: Send + Sync + 'static {
     /// Get the human-readable name for a session.
     fn get_session_name(&self, session_key: &str) -> anyhow::Result<Option<String>>;
 
+    /// Archive or restore a session. Archived sessions stay searchable and
+    /// keep their memory; they only leave the active history list.
+    fn set_session_archived(&self, _session_key: &str, _archived: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Pin or unpin a session in the history list.
+    fn set_session_pinned(&self, _session_key: &str, _pinned: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Mark a session as owned by a scheduled task (excluded from archiving).
+    fn set_session_task_bound(&self, _session_key: &str, _bound: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Set the session state.
     fn set_session_state(
         &self,
@@ -513,6 +536,12 @@ pub trait SessionBackend: Send + Sync + 'static {
 
     /// Clean up sessions older than the given TTL in hours.
     fn cleanup_stale(&self, ttl_hours: u32) -> anyhow::Result<usize>;
+
+    /// Archive active, unpinned, non-task sessions unused for the given hours.
+    /// Returns the number of newly archived sessions.
+    fn archive_stale(&self, _ttl_hours: u32) -> anyhow::Result<usize> {
+        Ok(0)
+    }
 
     /// Remove all messages after the last user message (inclusive).
     /// Returns the content of that last user message, or None if no user message exists.

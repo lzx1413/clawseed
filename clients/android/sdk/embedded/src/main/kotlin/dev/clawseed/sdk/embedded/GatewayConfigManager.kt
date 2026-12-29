@@ -85,6 +85,9 @@ class GatewayConfigManager(private val context: Context) {
                 if (!gwSection.contains("session_ttl_hours")) {
                     gwPatch += "\nsession_ttl_hours = 0"
                 }
+                if (!gwSection.contains("session_auto_archive_hours")) {
+                    gwPatch += "\nsession_auto_archive_hours = 0"
+                }
                 if (gwPatch.isNotEmpty()) {
                     content = content.substring(0, nextGwSection) +
                         gwPatch +
@@ -335,7 +338,7 @@ class GatewayConfigManager(private val context: Context) {
         )
 
         private val REQUIRED_SECTIONS = listOf(
-            "[gateway]" to "session_persistence = true\nsession_ttl_hours = 0\nrequire_pairing = false",
+            "[gateway]" to "session_persistence = true\nsession_ttl_hours = 0\nsession_auto_archive_hours = 0\nrequire_pairing = false",
             "[filesystem]" to "phone_access = false",
             "[web_fetch]" to "enabled = true\nallowed_domains = [\"*\"]",
             "[http_request]" to "enabled = true\nallowed_domains = [\"*\"]",
@@ -354,6 +357,7 @@ workspace_dir = "{WORKSPACE_DIR}"
 [gateway]
 session_persistence = true
 session_ttl_hours = 0
+session_auto_archive_hours = 0
 require_pairing = false
 
 # Fresh installs start with every registered built-in tool enabled: no allow

@@ -32,6 +32,11 @@ class GatewayConfigManagerTest {
     }
 
     @Test
+    fun initialConfigDisablesSessionAutoArchive() {
+        assertEquals(0L, parsed.getLong("gateway.session_auto_archive_hours"))
+    }
+
+    @Test
     fun initialConfigDisablesPhoneAccess() {
         assertFalse(parsed.getBoolean("filesystem.phone_access")!!)
         assertFalse(GatewayConfigManager.phoneAccessEnabled(GatewayConfigManager.INITIAL_CONFIG))

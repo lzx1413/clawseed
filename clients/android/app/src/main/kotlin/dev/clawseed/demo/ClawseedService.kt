@@ -413,6 +413,7 @@ class ClawseedService : Service() {
                     true
                 } ?: false
                 if (!connected) throw IllegalStateException(getString(R.string.svc_connection_timeout))
+                runCatching { dev.clawseed.demo.scheduled.TaskSessionSync.sync(this@ClawseedService) }
 
                 val responseBuilder = StringBuilder()
                 var error: String? = null
