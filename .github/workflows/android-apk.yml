@@ -312,7 +312,7 @@ jobs:
             dist/${{ steps.apk.outputs.apk_name }}
             build/update.json
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: build/release-notes.md
 
       - name: Upload update manifest to OSS
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')

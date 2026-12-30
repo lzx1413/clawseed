@@ -2,17 +2,40 @@
 
 ## 2.5.3 — 2026-12-30
 
-### Android updates
+### 中文
+
+#### Android 更新
+
+- 新增以阿里云 OSS 为主、GitHub Releases 为兜底的更新分发：打 tag 构建时校验 tag、Gradle 与 APK 版本一致，生成只保留最新版本的 `update.json`（包含 OSS 下载地址、GitHub 备用地址、实际 APK 大小和对应 CHANGELOG 段落），上传版本化 APK 到阿里云 OSS，从 `dl.clawseed.top` 校验 HTTP 200、文件大小 / SHA-256 与 Range 206，发布包含 APK 与 `update.json` 的 GitHub Release，最后用配置的缓存头覆盖 OSS 上的 `update.json`。`workflow_dispatch` 仍仅用于构建。
+- 更新检查改为并行请求 OSS 与 GitHub 两个 manifest（带短超时），选择版本更高者（同版本优先 OSS）；只有 GitHub 可达时切换备用下载地址；两者都失败或无效时才回退到 GitHub Releases API。下载器按 OSS → GitHub 顺序尝试，切换来源时丢弃不完整文件，并保留按 URL 的 Range / ETag 断点续传；已有的本地更新 JSON 通过默认空的 `fallbackDownloadUrl` 保持兼容。
+- Android 应用更新至 `versionCode 35` / `versionName 2.5.3`。
+- 修复 APK 工作流在 ossutil v1.7.19 下使用 v2 参数导致 OSS 上传失败的问题，改用兼容的 `--meta` 设置 `Content-Type` 与 `Cache-Control`。
+
+#### Agent
+
+- `read_image` 现在可以读取工具结果产生的会话图片 `media_id`，成功工具的结果可纳入模型可见媒体。原生 / XML 分发器会在工具结果后追加仅对未来请求可见的合成图像消息（每批最多 4 张，受大小限制）；缺失或已卸载的图片降级为元数据文本，Android 端会过滤内部 `[Tool result images]` 块。
+
+#### 验证
+
+- 工作区测试：2,084 项通过，0 跳过（`fmt`、`clippy -D warnings`、全特性 / 默认特性检查、release 构建、nextest）。
+- Android 单元测试：`:sdk:core:test`、`:sdk:android:testDebugUnitTest`（共 128 项）与 `:app:testDebugUnitTest`（355 项）通过；`assembleRelease` 构建 `versionCode 35` / `versionName 2.5.3`（`SDK_VERSION 0.8.0`，本地未签名、CI 签名）。
+- `node tools/build-oss-update.mjs` 从 `CHANGELOG.md` 生成 2.5.3 manifest 与发布说明；工作流 YAML 与 shell 校验通过。
+- 提示词 / 缓存开销：未改动系统提示词或工具 schema。`read_image` 不增加稳态上下文 token，仅在显式调用后追加合成图像消息；Android 更新改动不增加模型可见 token，也不影响已缓存前缀。
+
+### English
+
+#### Android updates
 
 - Added OSS-first update distribution with GitHub Releases as fallback: tag builds verify the tag, Gradle and APK version, generate a latest-only `update.json` (OSS download URL, GitHub fallback URL, actual APK size and the matching CHANGELOG section), upload the versioned APK to Aliyun OSS, verify HTTP 200, size/SHA-256 and Range 206 from `dl.clawseed.top`, publish the GitHub Release with the APK and `update.json`, and finally overwrite OSS `update.json` with the configured cache headers. `workflow_dispatch` remains build-only.
 - Update checks now fetch OSS and GitHub manifests in parallel with short timeouts, choose the higher version (OSS wins ties), switch to the fallback URL when only GitHub is reachable, and fall back to the GitHub Releases API only when both manifests fail or are invalid. The downloader tries OSS then GitHub, discards partial files when switching sources, and keeps per-URL Range/ETag resume behavior. Existing stored update JSON remains compatible through a defaulted `fallbackDownloadUrl`.
 - Updated the app to `versionCode` 35 / `versionName` 2.5.3.
+- Fixed the APK workflow failing to upload to OSS under ossutil v1.7.19 because it used v2-only flags; switched to the compatible `--meta` option for `Content-Type` and `Cache-Control`.
 
-### Agent
+#### Agent
 
 - `read_image` can now inspect an existing session image `media_id` produced by tool results, opting successful tools into model-visible media. Native/XML dispatchers append a request-only synthetic vision message after tool results (at most 4 images per batch, bounded size); missing or offloaded blobs degrade to metadata text, and Android strips the internal `[Tool result images]` block.
 
-### Verification
+#### Verification
 
 - `CARGO_BUILD_JOBS=2 ./tools/ci-local.sh` passed all stages (fmt, clippy `-D warnings`, all-features and no-default-features checks, release build, 2,084 workspace tests passed, 0 skipped).
 - Android `:sdk:core:test`, `:sdk:android:testDebugUnitTest` (128 tests combined) and `:app:testDebugUnitTest` (355 tests) passed; `assembleRelease` builds `versionCode` 35 / `versionName` 2.5.3 with `SDK_VERSION` 0.8.0 (unsigned locally, signed by CI).
