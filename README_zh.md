@@ -56,7 +56,7 @@ ClawSeed 是一款直接运行在 Android 手机上的 AI Agent 应用。Gateway
 
 ## 动态
 
-- **ClawSeed Android 2.5.2** — 新增会话置顶、归档与自动归档管理，稳定的 persona/定时任务筛选与折叠式任务分组、按时间分组的历史列表，服务端元数据接口（`PATCH /api/sessions/{id}`、`[gateway].session_auto_archive_hours`）以及定时任务会话防归档保护；修复流式响应总超时、会话标题模型选择与记忆修复状态快照撕裂问题。[发布说明](CHANGELOG.md)
+- **ClawSeed Android 2.5.3** — 新增 OSS 优先的应用更新与 GitHub Release 兜底，以及模型通过 `read_image` 查看工具结果图片。[发布说明](CHANGELOG.md)
 
 历史版本：[CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

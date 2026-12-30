@@ -56,7 +56,7 @@ Download the `ClawSeed-Setup-<version>-x64.exe` installer or portable ZIP from t
 
 ## News
 
-- **ClawSeed Android 2.5.2** — added session pin, archive, and auto-archive management with stable persona/scheduled-task filters, collapsible task groups, time-bucketed history, server-side metadata (`PATCH /api/sessions/{id}`, `[gateway].session_auto_archive_hours`), and protection against archiving scheduled-task sessions; fixed streaming timeouts, session-title model selection, and torn memory repair snapshots. [Release notes](CHANGELOG.md)
+- **ClawSeed Android 2.5.3** — added OSS-first app updates with GitHub Release fallback and model-visible tool-result image inspection via `read_image`. [Release notes](CHANGELOG.md)
 
 Older releases: [CHANGELOG](CHANGELOG.md) · [GitHub Releases](https://github.com/lzx1413/clawseed/releases)
 

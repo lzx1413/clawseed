@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.5.3 — 2026-12-30
+
+### Android updates
+
+- Added OSS-first update distribution with GitHub Releases as fallback: tag builds verify the tag, Gradle and APK version, generate a latest-only `update.json` (OSS download URL, GitHub fallback URL, actual APK size and the matching CHANGELOG section), upload the versioned APK to Aliyun OSS, verify HTTP 200, size/SHA-256 and Range 206 from `dl.clawseed.top`, publish the GitHub Release with the APK and `update.json`, and finally overwrite OSS `update.json` with the configured cache headers. `workflow_dispatch` remains build-only.
+- Update checks now fetch OSS and GitHub manifests in parallel with short timeouts, choose the higher version (OSS wins ties), switch to the fallback URL when only GitHub is reachable, and fall back to the GitHub Releases API only when both manifests fail or are invalid. The downloader tries OSS then GitHub, discards partial files when switching sources, and keeps per-URL Range/ETag resume behavior. Existing stored update JSON remains compatible through a defaulted `fallbackDownloadUrl`.
+- Updated the app to `versionCode` 35 / `versionName` 2.5.3.
+
+### Agent
+
+- `read_image` can now inspect an existing session image `media_id` produced by tool results, opting successful tools into model-visible media. Native/XML dispatchers append a request-only synthetic vision message after tool results (at most 4 images per batch, bounded size); missing or offloaded blobs degrade to metadata text, and Android strips the internal `[Tool result images]` block.
+
+### Verification
+
+- `CARGO_BUILD_JOBS=2 ./tools/ci-local.sh` passed all stages (fmt, clippy `-D warnings`, all-features and no-default-features checks, release build, 2,084 workspace tests passed, 0 skipped).
+- Android `:sdk:core:test`, `:sdk:android:testDebugUnitTest` (128 tests combined) and `:app:testDebugUnitTest` (355 tests) passed; `assembleRelease` builds `versionCode` 35 / `versionName` 2.5.3 with `SDK_VERSION` 0.8.0 (unsigned locally, signed by CI).
+- `node tools/build-oss-update.mjs` generated the 2.5.3 manifest and release notes from `CHANGELOG.md`; workflow YAML and shell blocks validated.
+- Prompt/cache cost: no system prompt or tool schema changes. `read_image` adds zero steady-state context tokens and appends synthetic image messages only on explicit calls; the Android update changes add zero model-visible tokens and leave cached prefixes unchanged.
+
 ## 2.5.2 — 2026-12-29
 
 ### Session history management
