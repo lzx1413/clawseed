@@ -32,13 +32,19 @@ class ApkDownloaderTest {
         dir.deleteRecursively()
     }
 
-    private fun updateInfo(url: String, size: Long, version: String = "2.5.0") = UpdateInfo(
+    private fun updateInfo(
+        url: String,
+        size: Long,
+        version: String = "2.5.0",
+        fallbackUrl: String = "",
+    ) = UpdateInfo(
         versionName = version,
         versionCode = 250,
         downloadUrl = url,
         downloadSize = size,
         releaseNotes = "",
         htmlUrl = "",
+        fallbackDownloadUrl = fallbackUrl,
     )
 
     private fun bodyResponse(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): MockResponse =
@@ -188,6 +194,85 @@ class ApkDownloaderTest {
             assertEquals(0, server.requestCount)
             assertFalse(updatePartFile(dir, info.versionName).exists())
             assertFalse(updateMetaFile(dir, info.versionName).exists())
+        }
+    }
+
+    @Test
+    fun fallsBackToMirrorWhenPrimaryFails() = runBlocking {
+        MockWebServer().use { server ->
+            val data = ByteArray(1024) { (it % 251).toByte() }
+            val primary = server.url("/oss.apk").toString()
+            val mirror = server.url("/github.apk").toString()
+            server.enqueue(MockResponse().setResponseCode(500))
+            server.enqueue(bodyResponse(data).setHeader("ETag", "\"gh\""))
+            val info = updateInfo(primary, data.size.toLong(), fallbackUrl = mirror)
+
+            val progress = downloader.download(info).toList()
+
+            assertEquals(100, progress.last().percent)
+            assertArrayEquals(data, updateApkFile(dir, "2.5.0").readBytes())
+            val first = server.takeRequest()
+            assertEquals("/oss.apk", first.path)
+            assertNull(first.getHeader("Range"))
+            val second = server.takeRequest()
+            assertEquals("/github.apk", second.path)
+            assertNull(second.getHeader("Range"))
+        }
+    }
+
+    @Test
+    fun switchingSourceAfterPartialDownloadDoesNotReuseOldPart() = runBlocking {
+        MockWebServer().use { server ->
+            val full = ByteArray(2048) { (it % 251).toByte() }
+            val half = full.size / 2
+            val primary = server.url("/oss.apk").toString()
+            val mirror = server.url("/github.apk").toString()
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("ETag", "\"oss\"")
+                    .setBody(Buffer().write(full, 0, half)),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("ETag", "\"github\"")
+                    .setBody(Buffer().write(full)),
+            )
+            val info = updateInfo(primary, full.size.toLong(), fallbackUrl = mirror)
+
+            val progress = downloader.download(info).toList()
+
+            assertEquals(100, progress.last().percent)
+            assertArrayEquals(full, updateApkFile(dir, "2.5.0").readBytes())
+            assertEquals("/oss.apk", server.takeRequest().path)
+            val fallbackRequest = server.takeRequest()
+            assertEquals("/github.apk", fallbackRequest.path)
+            assertNull(fallbackRequest.getHeader("Range"))
+            assertNull(fallbackRequest.getHeader("If-Range"))
+            assertFalse(updatePartFile(dir, info.versionName).exists())
+            assertFalse(updateMetaFile(dir, info.versionName).exists())
+        }
+    }
+
+    @Test
+    fun allSourcesFailingThrowsReadableError() = runBlocking {
+        MockWebServer().use { server ->
+            val primary = server.url("/oss.apk").toString()
+            val mirror = server.url("/github.apk").toString()
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setResponseCode(503))
+            val info = updateInfo(primary, 1000, fallbackUrl = mirror)
+
+            val failure = runCatching { downloader.download(info).toList() }
+
+            assertTrue(failure.isFailure)
+            val message = failure.exceptionOrNull()?.message.orEmpty()
+            assertTrue(message, message.contains("Download failed from all sources"))
+            assertTrue(message, message.contains("HTTP 404"))
+            assertTrue(message, message.contains("HTTP 503"))
+            assertTrue(message, message.contains("/oss.apk"))
+            assertTrue(message, message.contains("/github.apk"))
         }
     }
 

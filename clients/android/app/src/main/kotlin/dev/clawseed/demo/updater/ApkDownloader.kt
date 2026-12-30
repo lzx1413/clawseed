@@ -3,13 +3,16 @@ package dev.clawseed.demo.updater
 import android.content.Context
 import android.os.Build
 import dev.clawseed.demo.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -70,6 +73,14 @@ internal fun updatePartFile(dir: File, versionName: String): File =
 internal fun updateMetaFile(dir: File, versionName: String): File =
     File(dir, "update-${sanitizeVersion(versionName)}.apk.part.meta")
 
+internal fun updateSourceUrls(info: UpdateInfo): List<String> =
+    listOf(info.downloadUrl, info.fallbackDownloadUrl)
+        .filter { it.isNotBlank() }
+        .distinct()
+
+private fun sourceLabel(url: String): String =
+    url.toHttpUrlOrNull()?.let { "${it.host}${it.encodedPath}" } ?: url
+
 /**
  * Downloads APK files for app updates with progress reporting.
  *
@@ -117,36 +128,71 @@ class ApkDownloader private constructor(
      * Progress of an existing partial download for [info], if it can be resumed.
      */
     fun resumeProgress(info: UpdateInfo): ApkDownloadProgress? {
-        val (existing, meta) = loadResumeState(info)
-        if (existing <= 0) return null
-        val total = info.downloadSize.takeIf { it > 0 }
-            ?: meta?.totalBytes?.takeIf { it > 0 }
-            ?: return null
-        val percent = ((existing * 100) / total).toInt().coerceIn(0, 100)
-        return ApkDownloadProgress(existing, total, percent)
+        for (url in updateSourceUrls(info)) {
+            val (existing, meta) = loadResumeState(info, url, deleteInvalid = false)
+            if (existing <= 0) continue
+            val total = info.downloadSize.takeIf { it > 0 }
+                ?: meta?.totalBytes?.takeIf { it > 0 }
+                ?: continue
+            val percent = ((existing * 100) / total).toInt().coerceIn(0, 100)
+            return ApkDownloadProgress(existing, total, percent)
+        }
+        return null
     }
 
     /**
      * Download an APK from the given update info, emitting progress updates.
-     * Interrupted downloads resume from the existing `.part` file when the server
-     * supports HTTP Range requests; otherwise the download restarts from zero.
+     * Sources are tried in order (primary, then fallback). An interrupted
+     * download resumes from its `.part` file with HTTP Range requests only for
+     * the same URL; switching sources discards the old partial file.
      */
     fun download(info: UpdateInfo): Flow<ApkDownloadProgress> = flow {
         ensureUpdateDir()
         cleanupStaleFiles(info)
 
-        var (existing, meta) = loadResumeState(info)
+        val urls = updateSourceUrls(info)
+        if (urls.isEmpty()) {
+            throw Exception("No download URL available for version ${info.versionName}")
+        }
+
+        val failures = mutableListOf<String>()
+        for ((index, url) in urls.withIndex()) {
+            val hasFallback = index < urls.lastIndex
+            try {
+                downloadFromUrl(info, url)
+                return@flow
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failures += "${sourceLabel(url)}: ${error.message ?: error.javaClass.simpleName}"
+                if (hasFallback) {
+                    discardPartial(info)
+                } else {
+                    throw Exception(
+                        "Download failed from all sources: ${failures.joinToString("; ")}",
+                        error,
+                    )
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun FlowCollector<ApkDownloadProgress>.downloadFromUrl(
+        info: UpdateInfo,
+        url: String,
+    ) {
+        var (existing, meta) = loadResumeState(info, url)
         val expectedSize = info.downloadSize
         if (existing > 0 && expectedSize > 0 && existing == expectedSize) {
             finalizePart(info, existing, expectedSize)
             emit(ApkDownloadProgress(existing, expectedSize, 100))
-            return@flow
+            return
         }
 
         var restarted = false
         while (true) {
             val requestBuilder = Request.Builder()
-                .url(info.downloadUrl)
+                .url(url)
                 .header("User-Agent", "ClawSeed/${BuildConfig.VERSION_NAME}")
             if (existing > 0) {
                 requestBuilder.header("Range", "bytes=$existing-")
@@ -184,7 +230,7 @@ class ApkDownloader private constructor(
                         else -> body.contentLength().takeIf { it > 0 }?.let { existing + it } ?: 0L
                     }
                     val updatedMeta = PartialMeta(
-                        url = info.downloadUrl,
+                        url = url,
                         versionName = info.versionName,
                         totalBytes = totalBytes,
                         etag = response.header("ETag") ?: meta?.etag,
@@ -228,7 +274,7 @@ class ApkDownloader private constructor(
                             emit(ApkDownloadProgress(downloadedBytes, totalBytes, 100))
                         }
                     }
-                    return@flow
+                    return
                 }
 
                 200 -> {
@@ -239,7 +285,7 @@ class ApkDownloader private constructor(
                     // Server ignored Range or the asset changed: restart from zero.
                     val totalBytes = if (expectedSize > 0) expectedSize else body.contentLength().coerceAtLeast(1)
                     val updatedMeta = PartialMeta(
-                        url = info.downloadUrl,
+                        url = url,
                         versionName = info.versionName,
                         totalBytes = totalBytes,
                         etag = response.header("ETag"),
@@ -279,7 +325,7 @@ class ApkDownloader private constructor(
                             emit(ApkDownloadProgress(downloadedBytes, totalBytes, 100))
                         }
                     }
-                    return@flow
+                    return
                 }
 
                 416 -> {
@@ -287,7 +333,7 @@ class ApkDownloader private constructor(
                     if (expectedSize > 0 && existing == expectedSize) {
                         finalizePart(info, existing, expectedSize)
                         emit(ApkDownloadProgress(existing, expectedSize, 100))
-                        return@flow
+                        return
                     }
                     if (!restarted) {
                         discardPartial(info)
@@ -306,9 +352,13 @@ class ApkDownloader private constructor(
                 }
             }
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
-    private fun loadResumeState(info: UpdateInfo): Pair<Long, PartialMeta?> {
+    private fun loadResumeState(
+        info: UpdateInfo,
+        url: String,
+        deleteInvalid: Boolean = true,
+    ): Pair<Long, PartialMeta?> {
         val partFile = updatePartFile(updatesDir, info.versionName)
         val metaFile = updateMetaFile(updatesDir, info.versionName)
         if (!partFile.exists()) {
@@ -319,13 +369,15 @@ class ApkDownloader private constructor(
         val meta = readMeta(metaFile)
         val valid = size > 0 &&
             meta != null &&
-            meta.url == info.downloadUrl &&
+            meta.url == url &&
             meta.versionName == info.versionName &&
             (meta.totalBytes <= 0 || info.downloadSize <= 0 || meta.totalBytes == info.downloadSize) &&
             (info.downloadSize <= 0 || size <= info.downloadSize)
         if (!valid) {
-            partFile.delete()
-            metaFile.delete()
+            if (deleteInvalid) {
+                partFile.delete()
+                metaFile.delete()
+            }
             return 0L to null
         }
         return size to meta

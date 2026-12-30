@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   group: android-apk-${{ github.ref }}-${{ github.event.inputs.arch || 'aarch64' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   ANDROID_COMPILE_SDK: '37.0'
@@ -32,6 +32,11 @@ env:
   ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
   ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
   ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+  PUBLIC_DOWNLOAD_BASE_URL: https://dl.clawseed.top
+  GITHUB_REPO: lzx1413/clawseed
+  OSS_BUCKET: clawseed-dl-aliyun
+  OSS_REGION: cn-hongkong
+  OSSUTIL_VERSION: 1.7.19
 
 jobs:
   build:
@@ -161,6 +166,34 @@ jobs:
           mkdir -p dist
           cp clients/android/app/build/outputs/apk/release/app-release.apk "dist/${{ steps.apk.outputs.apk_name }}"
 
+      - name: Verify tag, Gradle and APK versions match
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.apk.outputs.version }}"
+          GRADLE_VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' clients/android/app/build.gradle.kts | head -n 1)
+          APK_VERSION=$("${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" dump badging \
+            clients/android/app/build/outputs/apk/release/app-release.apk \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+
+          if [[ -z "${GRADLE_VERSION}" || -z "${APK_VERSION}" ]]; then
+            echo "::error::Unable to read Gradle versionName (${GRADLE_VERSION:-empty}) or APK versionName (${APK_VERSION:-empty})"
+            exit 1
+          fi
+          if [[ "${GRADLE_VERSION}" != "${VERSION}" || "${APK_VERSION}" != "${VERSION}" ]]; then
+            echo "::error::Version mismatch: resolved=${VERSION}, gradle=${GRADLE_VERSION}, apk=${APK_VERSION}"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            TAG_VERSION="${TAG_VERSION#V}"
+            if [[ "${TAG_VERSION}" != "${VERSION}" ]]; then
+              echo "::error::Version mismatch: tag=${TAG_VERSION}, resolved=${VERSION}"
+              exit 1
+            fi
+          fi
+          echo "Verified version ${VERSION} (tag, Gradle, APK)"
+
       - uses: actions/upload-artifact@v4
         with:
           name: clawseed-${{ steps.apk.outputs.version }}-${{ steps.apk.outputs.abi }}-apk
@@ -168,10 +201,160 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Generate release notes and update manifest
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/build-oss-update.mjs \
+            --version "${{ steps.apk.outputs.version }}" \
+            --apk "dist/${{ steps.apk.outputs.apk_name }}" \
+            --changelog CHANGELOG.md \
+            --public-domain "${PUBLIC_DOWNLOAD_BASE_URL}" \
+            --github-repo "${GITHUB_REPO}" \
+            --out build/update.json \
+            --notes-out build/release-notes.md
+
+      - name: Configure ossutil
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ALIYUN_OSS_ACCESS_KEY_ID}" || -z "${ALIYUN_OSS_ACCESS_KEY_SECRET}" ]]; then
+            echo "::error::OSS secrets are not configured."
+            echo "Required secrets: ALIYUN_OSS_ACCESS_KEY_ID, ALIYUN_OSS_ACCESS_KEY_SECRET"
+            exit 1
+          fi
+
+          OSSUTIL_DIR="${RUNNER_TEMP}/ossutil"
+          mkdir -p "${OSSUTIL_DIR}"
+          ZIP_NAME="ossutil-v${OSSUTIL_VERSION}-linux-amd64.zip"
+          BASE_URL="https://gosspublic.alicdn.com/ossutil/${OSSUTIL_VERSION}"
+          curl -fsSL "${BASE_URL}/${ZIP_NAME}" -o "${OSSUTIL_DIR}/${ZIP_NAME}"
+          curl -fsSL "${BASE_URL}/ossutil-v${OSSUTIL_VERSION}-sha256sum.log" -o "${OSSUTIL_DIR}/sha256sum.log"
+          (cd "${OSSUTIL_DIR}" && grep "  ${ZIP_NAME}\$" sha256sum.log | sha256sum -c -)
+          unzip -q -o "${OSSUTIL_DIR}/${ZIP_NAME}" -d "${OSSUTIL_DIR}"
+          echo "${OSSUTIL_DIR}/ossutil-v${OSSUTIL_VERSION}-linux-amd64" >> "${GITHUB_PATH}"
+
+          OSSUTIL_CONFIG="${OSSUTIL_DIR}/config"
+          umask 077
+          {
+            printf '[Credentials]\n'
+            printf 'language=EN\n'
+            printf 'endpoint=oss-%s.aliyuncs.com\n' "${OSS_REGION}"
+            printf 'accessKeyID=%s\n' "${ALIYUN_OSS_ACCESS_KEY_ID}"
+            printf 'accessKeySecret=%s\n' "${ALIYUN_OSS_ACCESS_KEY_SECRET}"
+          } > "${OSSUTIL_CONFIG}"
+          chmod 600 "${OSSUTIL_CONFIG}"
+          echo "OSSUTIL_CONFIG=${OSSUTIL_CONFIG}" >> "${GITHUB_ENV}"
+
+      - name: Upload versioned APK to OSS
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          VERSION: ${{ steps.apk.outputs.version }}
+          APK_NAME: ${{ steps.apk.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          ossutil cp "dist/${APK_NAME}" "oss://${OSS_BUCKET}/clawseed/apks/${VERSION}/${APK_NAME}" \
+            -c "${OSSUTIL_CONFIG}" -f --region "${OSS_REGION}" \
+            --content-type "application/vnd.android.package-archive" \
+            --cache-control "public, max-age=31536000, immutable"
+
+      - name: Verify APK on OSS public URL
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          VERSION: ${{ steps.apk.outputs.version }}
+          APK_NAME: ${{ steps.apk.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          URL="${PUBLIC_DOWNLOAD_BASE_URL}/clawseed/apks/${VERSION}/${APK_NAME}"
+          LOCAL="dist/${APK_NAME}"
+          VERIFY="${RUNNER_TEMP}/oss-verify.apk"
+          HEADERS="${RUNNER_TEMP}/oss-range-headers.txt"
+
+          HTTP_CODE=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "${VERIFY}" -w '%{http_code}' "${URL}")
+          if [[ "${HTTP_CODE}" != "200" ]]; then
+            echo "::error::Unexpected HTTP ${HTTP_CODE} for ${URL}"
+            exit 1
+          fi
+          LOCAL_SIZE=$(stat -c '%s' "${LOCAL}")
+          REMOTE_SIZE=$(stat -c '%s' "${VERIFY}")
+          LOCAL_SHA=$(sha256sum "${LOCAL}" | awk '{print $1}')
+          REMOTE_SHA=$(sha256sum "${VERIFY}" | awk '{print $1}')
+          if [[ "${LOCAL_SIZE}" != "${REMOTE_SIZE}" || "${LOCAL_SHA}" != "${REMOTE_SHA}" ]]; then
+            echo "::error::OSS APK mismatch: local size=${LOCAL_SIZE} sha256=${LOCAL_SHA}, remote size=${REMOTE_SIZE} sha256=${REMOTE_SHA}"
+            exit 1
+          fi
+
+          RANGE_CODE=$(curl -fsS --retry 5 --retry-all-errors --retry-delay 5 \
+            -r 0-0 -D "${HEADERS}" -o /dev/null -w '%{http_code}' "${URL}")
+          if [[ "${RANGE_CODE}" != "206" ]]; then
+            echo "::error::Expected HTTP 206 for Range request, got ${RANGE_CODE}"
+            exit 1
+          fi
+          if ! grep -qi '^content-range: bytes 0-0/' "${HEADERS}"; then
+            echo "::error::Range response is missing Content-Range: bytes 0-0/*"
+            exit 1
+          fi
+          rm -f "${VERIFY}" "${HEADERS}"
+          echo "Verified ${URL} (HTTP 200, ${LOCAL_SIZE} bytes, sha256 ${LOCAL_SHA}, Range 206)"
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/${{ steps.apk.outputs.apk_name }}
+          files: |
+            dist/${{ steps.apk.outputs.apk_name }}
+            build/update.json
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+      - name: Upload update manifest to OSS
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          ossutil cp build/update.json "oss://${OSS_BUCKET}/clawseed/update.json" \
+            -c "${OSSUTIL_CONFIG}" -f --region "${OSS_REGION}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60"
+
+      - name: Verify OSS and GitHub update manifests
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          OSS_URL="${PUBLIC_DOWNLOAD_BASE_URL}/clawseed/update.json"
+          GITHUB_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/update.json"
+
+          fetch_manifest() {
+            local name="$1"
+            local url="$2"
+            local output="$3"
+            for attempt in $(seq 1 12); do
+              if curl -fsSL --max-time 30 "${url}" -o "${output}"; then
+                return 0
+              fi
+              echo "Waiting for ${name} update.json (attempt ${attempt}/12)..."
+              sleep 5
+            done
+            echo "::error::Failed to fetch ${name} update.json from ${url}"
+            return 1
+          }
+
+          fetch_manifest "OSS" "${OSS_URL}" "${RUNNER_TEMP}/update-oss.json"
+          fetch_manifest "GitHub" "${GITHUB_URL}" "${RUNNER_TEMP}/update-github.json"
+          for remote in "${RUNNER_TEMP}/update-oss.json" "${RUNNER_TEMP}/update-github.json"; do
+            if ! cmp -s build/update.json "${remote}"; then
+              echo "::error::Manifest mismatch: ${remote} differs from build/update.json"
+              exit 1
+            fi
+          done
+          node -e 'const fs=require("node:fs"); const u=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!u.versionName || !u.downloadUrl || !u.fallbackDownloadUrl) process.exit(1)' build/update.json
+          echo "Verified both update manifests match build/update.json"

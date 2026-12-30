@@ -41,9 +41,10 @@ object UpdateAutoCheck {
         return availableCode > currentCode
     }
 
-    /** Checks GitHub on process start and thereafter at most once per short
-     *  foreground interval; failures retry sooner without clearing the last
-     *  persisted update. */
+    /** Checks OSS/GitHub update manifests (with GitHub Releases API fallback)
+     *  on process start and thereafter at most once per short foreground
+     *  interval; failures retry sooner without clearing the last persisted
+     *  update. */
     suspend fun checkIfDue(context: Context, store: LocalStore) = mutex.withLock {
         val appContext = context.applicationContext
         if (!store.autoCheckUpdates.first()) {
