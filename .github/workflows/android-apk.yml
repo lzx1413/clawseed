@@ -261,8 +261,7 @@ jobs:
           set -euo pipefail
           ossutil cp "dist/${APK_NAME}" "oss://${OSS_BUCKET}/clawseed/apks/${VERSION}/${APK_NAME}" \
             -c "${OSSUTIL_CONFIG}" -f --region "${OSS_REGION}" \
-            --content-type "application/vnd.android.package-archive" \
-            --cache-control "public, max-age=31536000, immutable"
+            --meta "Content-Type:application/vnd.android.package-archive#Cache-Control:public, max-age=31536000, immutable"
 
       - name: Verify APK on OSS public URL
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -322,8 +321,7 @@ jobs:
           set -euo pipefail
           ossutil cp build/update.json "oss://${OSS_BUCKET}/clawseed/update.json" \
             -c "${OSSUTIL_CONFIG}" -f --region "${OSS_REGION}" \
-            --content-type "application/json; charset=utf-8" \
-            --cache-control "public, max-age=60"
+            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=60"
 
       - name: Verify OSS and GitHub update manifests
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
