@@ -1373,6 +1373,7 @@ struct LoopTestHandles {
     chat_calls: Arc<AtomicUsize>,
     learning_calls: Arc<AtomicUsize>,
     stream_options: Arc<Mutex<Option<StreamOptions>>>,
+    requests: Arc<Mutex<Vec<Vec<clawseed_api::provider::ChatMessage>>>>,
 }
 
 struct LoopTestProvider {
@@ -1382,6 +1383,8 @@ struct LoopTestProvider {
     chat_calls: Arc<AtomicUsize>,
     learning_calls: Arc<AtomicUsize>,
     stream_options: Arc<Mutex<Option<StreamOptions>>>,
+    requests: Arc<Mutex<Vec<Vec<clawseed_api::provider::ChatMessage>>>>,
+    vision: bool,
 }
 
 impl LoopTestProvider {
@@ -1393,10 +1396,12 @@ impl LoopTestProvider {
         let chat_calls = Arc::new(AtomicUsize::new(0));
         let learning_calls = Arc::new(AtomicUsize::new(0));
         let stream_options = Arc::new(Mutex::new(None));
+        let requests = Arc::new(Mutex::new(Vec::new()));
         let handles = LoopTestHandles {
             chat_calls: chat_calls.clone(),
             learning_calls: learning_calls.clone(),
             stream_options: stream_options.clone(),
+            requests: requests.clone(),
         };
         (
             Self {
@@ -1406,9 +1411,16 @@ impl LoopTestProvider {
                 chat_calls,
                 learning_calls,
                 stream_options,
+                requests,
+                vision: false,
             },
             handles,
         )
+    }
+
+    fn with_vision(mut self) -> Self {
+        self.vision = true;
+        self
     }
 }
 
@@ -1440,10 +1452,11 @@ impl Provider for LoopTestProvider {
 
     async fn chat(
         &self,
-        _request: ChatRequest<'_>,
+        request: ChatRequest<'_>,
         _model: &str,
         _temperature: Option<f64>,
     ) -> Result<ChatResponse> {
+        self.requests.lock().push(request.messages.to_vec());
         self.chat_calls.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.chat_responses.lock();
         if guard.is_empty() {
@@ -1454,11 +1467,12 @@ impl Provider for LoopTestProvider {
 
     fn stream_chat(
         &self,
-        _request: ChatRequest<'_>,
+        request: ChatRequest<'_>,
         _model: &str,
         _temperature: Option<f64>,
         options: StreamOptions,
     ) -> stream::BoxStream<'static, StreamResult<StreamEvent>> {
+        self.requests.lock().push(request.messages.to_vec());
         *self.stream_options.lock() = Some(options);
         let items = {
             let mut guard = self.streams.lock();
@@ -1475,6 +1489,10 @@ impl Provider for LoopTestProvider {
         } else {
             stream::iter(items).boxed()
         }
+    }
+
+    fn supports_image_attachments(&self, _model: &str) -> bool {
+        self.vision
     }
 }
 
@@ -2270,6 +2288,229 @@ async fn tool_media_propagates_to_events_and_after_hook() {
         .expect("tool result event");
     assert_eq!(event_media, vec![media.clone()]);
     assert_eq!(*seen.lock(), vec![media]);
+}
+
+struct ModelVisibleMediaTool {
+    media: clawseed_api::media::MediaRef,
+}
+
+#[async_trait]
+impl Tool for ModelVisibleMediaTool {
+    fn name(&self) -> &str {
+        "inspect_result"
+    }
+
+    fn description(&self) -> &str {
+        "model-visible media test tool"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    fn model_visible_media(&self) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &dyn clawseed_api::tool_context::ToolContext,
+    ) -> Result<ToolResult> {
+        Ok(ToolResult {
+            media: vec![self.media.clone()],
+            success: true,
+            output: "processed image".into(),
+            error: None,
+            presentation: None,
+        })
+    }
+}
+
+struct ImagePathAdmitter {
+    path: std::path::PathBuf,
+}
+
+impl clawseed_api::media::MediaAdmitter for ImagePathAdmitter {
+    fn admit_bytes(
+        &self,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+        _bytes: &[u8],
+    ) -> std::result::Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::Invalid("unused".into()))
+    }
+
+    fn snapshot_path(
+        &self,
+        _path: &std::path::Path,
+        _turn_id: Option<&str>,
+    ) -> std::result::Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::Invalid("unused".into()))
+    }
+
+    fn read_page(
+        &self,
+        _media_id: &str,
+        _start: u64,
+        _count: u64,
+    ) -> std::result::Result<clawseed_api::media::MediaPage, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::Invalid("unused".into()))
+    }
+
+    fn admit_file(
+        &self,
+        _path: &std::path::Path,
+        _name: Option<&str>,
+        _declared_mime: Option<&str>,
+    ) -> std::result::Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::Invalid("unused".into()))
+    }
+
+    fn admit_workspace_file(
+        &self,
+        _root: &std::path::Path,
+        _path: &std::path::Path,
+        _turn_id: Option<&str>,
+    ) -> std::result::Result<clawseed_api::media::MediaRef, clawseed_api::media::MediaError> {
+        Err(clawseed_api::media::MediaError::Invalid("unused".into()))
+    }
+
+    fn resolve(
+        &self,
+        _media_id: &str,
+    ) -> std::result::Result<
+        (std::fs::File, clawseed_api::media::MediaRef),
+        clawseed_api::media::MediaError,
+    > {
+        Err(clawseed_api::media::MediaError::NotFound)
+    }
+
+    fn resolve_image_path(
+        &self,
+        _media_id: &str,
+    ) -> std::result::Result<std::path::PathBuf, clawseed_api::media::MediaError> {
+        Ok(self.path.clone())
+    }
+}
+
+fn model_visible_media_sample() -> clawseed_api::media::MediaRef {
+    clawseed_api::media::MediaRef {
+        media_id: "med_edges_test".into(),
+        kind: clawseed_api::media::MediaKind::Image,
+        mime: "image/png".into(),
+        bytes: 3,
+        width: Some(64),
+        height: Some(48),
+        duration_ms: None,
+        name: "edges.png".into(),
+        sha256: "abc123".into(),
+        offloaded: false,
+    }
+}
+
+fn tool_then_done_streams() -> Vec<Vec<StreamResult<StreamEvent>>> {
+    vec![
+        vec![
+            Ok(StreamEvent::ToolCall(clawseed_api::provider::ToolCall {
+                id: "tc1".into(),
+                name: "inspect_result".into(),
+                arguments: "{}".into(),
+            })),
+            Ok(StreamEvent::Final {
+                stop_reason: StopReason::ToolUse,
+            }),
+        ],
+        vec![
+            Ok(StreamEvent::TextDelta(StreamChunk::delta("done"))),
+            Ok(StreamEvent::Final {
+                stop_reason: StopReason::EndTurn,
+            }),
+        ],
+    ]
+}
+
+#[tokio::test]
+async fn model_visible_tool_media_reaches_vision_model_as_appended_user_message() {
+    let (provider, handles) = LoopTestProvider::new(tool_then_done_streams(), vec![], false);
+    let provider = provider.with_vision();
+    let (mut agent, dir) = loop_test_agent_with_dispatcher(
+        Box::new(provider),
+        vec![Box::new(ModelVisibleMediaTool {
+            media: model_visible_media_sample(),
+        })],
+        Default::default(),
+        false,
+        Box::new(NativeToolDispatcher),
+        None,
+    );
+    let image_path = dir.path().join("edges-blob.png");
+    std::fs::write(&image_path, b"png").unwrap();
+    agent.set_media_admitter(Arc::new(ImagePathAdmitter {
+        path: image_path.clone(),
+    }));
+    let (tx, _rx) = tokio::sync::mpsc::channel(128);
+    agent
+        .turn_streamed_with_media("run edge extraction", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+
+    let requests = handles.requests.lock();
+    assert_eq!(requests.len(), 2);
+    let first = serde_json::to_value(&requests[0]).unwrap();
+    let second = serde_json::to_value(&requests[1]).unwrap();
+    let second_array = second.as_array().unwrap();
+    let first_array = first.as_array().unwrap();
+    // Previous request stays an exact prefix (append-only history).
+    assert_eq!(&second_array[..first_array.len()], first_array);
+    assert_eq!(requests[1].len(), requests[0].len() + 3);
+    let synthetic = requests[1].last().unwrap();
+    assert_eq!(synthetic.role, "user");
+    assert!(synthetic.content.starts_with("[Tool result images]"));
+    assert!(synthetic.content.contains("media_id=med_edges_test"));
+    assert_eq!(synthetic.attachments.len(), 1);
+    assert_eq!(synthetic.attachments[0].id, "med_edges_test");
+    assert_eq!(
+        synthetic.attachments[0].resolved_path.as_deref(),
+        Some(image_path.as_path())
+    );
+}
+
+#[tokio::test]
+async fn model_visible_tool_media_degrades_to_text_for_non_vision_models() {
+    let (provider, handles) = LoopTestProvider::new(tool_then_done_streams(), vec![], false);
+    let (mut agent, dir) = loop_test_agent_with_dispatcher(
+        Box::new(provider),
+        vec![Box::new(ModelVisibleMediaTool {
+            media: model_visible_media_sample(),
+        })],
+        Default::default(),
+        false,
+        Box::new(NativeToolDispatcher),
+        None,
+    );
+    let image_path = dir.path().join("edges-blob.png");
+    std::fs::write(&image_path, b"png").unwrap();
+    agent.set_media_admitter(Arc::new(ImagePathAdmitter { path: image_path }));
+    let (tx, _rx) = tokio::sync::mpsc::channel(128);
+    agent
+        .turn_streamed_with_media("run edge extraction", vec![], vec![], tx, None, false)
+        .await
+        .unwrap();
+
+    let requests = handles.requests.lock();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].len(), requests[0].len() + 2);
+    assert!(
+        requests[1]
+            .iter()
+            .all(|message| message.attachments.is_empty())
+    );
+    let tool_message = requests[1]
+        .iter()
+        .find(|message| message.role == "tool")
+        .expect("tool message");
+    assert!(tool_message.content.contains("media_id=med_edges_test"));
 }
 
 #[test]

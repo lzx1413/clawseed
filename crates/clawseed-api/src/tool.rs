@@ -570,6 +570,16 @@ pub trait Tool: Send + Sync {
         ctx: &dyn ToolContext,
     ) -> anyhow::Result<ToolResult>;
 
+    /// Whether successful media returned by this tool may be fed back to the
+    /// model as vision input on the next request.
+    ///
+    /// Defaults to `false`: tool media reaches the user interface and the
+    /// model only as metadata text unless the model explicitly calls a tool
+    /// that opts in (for example `read_image`).
+    fn model_visible_media(&self) -> bool {
+        false
+    }
+
     /// Get the full spec for LLM registration.
     fn spec(&self) -> ToolSpec {
         ToolSpec {

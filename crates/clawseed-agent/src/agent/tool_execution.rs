@@ -42,6 +42,18 @@ fn validated_presentation(
     })
 }
 
+/// Ensure model-facing tool text names every media id produced by the call,
+/// so the model can reference it (for example `read_image(media_id=...)`).
+fn append_media_metadata(mut output: String, media: &[clawseed_api::media::MediaRef]) -> String {
+    for item in media {
+        if !output.contains(&item.media_id) {
+            output.push('\n');
+            output.push_str(&format!("{} media_id={}", item.describe(), item.media_id));
+        }
+    }
+    output
+}
+
 /// A tool call resolved through before-hooks, ready for execution.
 struct ResolvedToolCall {
     name: String,
@@ -76,6 +88,7 @@ impl Agent {
                     tool_call_id,
                     presentation: None,
                     media: Vec::new(),
+                    model_visible_media: false,
                 }),
             };
         }
@@ -106,6 +119,7 @@ impl Agent {
             tool_call_id,
             presentation: None,
             media: Vec::new(),
+            model_visible_media: false,
         })
     }
 
@@ -172,6 +186,7 @@ impl Agent {
                 tool_call_id: call.tool_call_id.clone(),
                 presentation: None,
                 media: Vec::new(),
+                model_visible_media: false,
             };
         }
 
@@ -197,6 +212,7 @@ impl Agent {
                         tool_call_id: call.tool_call_id.clone(),
                         presentation: None,
                         media: Vec::new(),
+                        model_visible_media: false,
                     };
                 }
             }
@@ -213,6 +229,7 @@ impl Agent {
                 tool_call_id: call.tool_call_id.clone(),
                 presentation: None,
                 media: Vec::new(),
+                model_visible_media: false,
             };
         }
 
@@ -228,8 +245,9 @@ impl Agent {
             call.tool_call_id.clone(),
             Self::progress_reporter(sink, call.tool_call_id.clone(), &tool_name),
         );
-        let (result, success, presentation, media) =
+        let (result, success, presentation, media, model_visible_media) =
             if let Some(tool) = self.tool_registry.get_tool(&tool_name) {
+                let exposes_media = tool.model_visible_media();
                 match tool.execute(tool_args.clone(), &ctx).await {
                     Ok(r) => {
                         self.observer.record_event(&ObserverEvent::ToolCall {
@@ -240,13 +258,20 @@ impl Agent {
                         let presentation = validated_presentation(&tool_name, r.presentation);
                         let media = r.media;
                         if r.success {
-                            (r.output, true, presentation, media)
+                            (
+                                append_media_metadata(r.output, &media),
+                                true,
+                                presentation,
+                                media,
+                                exposes_media,
+                            )
                         } else {
                             (
                                 format!("Error: {}", r.error.unwrap_or(r.output)),
                                 false,
                                 presentation,
                                 media,
+                                false,
                             )
                         }
                     }
@@ -261,6 +286,7 @@ impl Agent {
                             false,
                             None,
                             Vec::new(),
+                            false,
                         )
                     }
                 }
@@ -270,6 +296,7 @@ impl Agent {
                     false,
                     None,
                     Vec::new(),
+                    false,
                 )
             };
 
@@ -296,6 +323,7 @@ impl Agent {
             tool_call_id: call.tool_call_id.clone(),
             presentation,
             media,
+            model_visible_media,
         }
     }
 
@@ -421,6 +449,7 @@ impl Agent {
                 tool_call_id: resolved.tool_call_id.clone(),
                 presentation: None,
                 media: Vec::new(),
+                model_visible_media: false,
             };
         }
         if resolved.cancelled {
@@ -431,6 +460,7 @@ impl Agent {
                 tool_call_id: resolved.tool_call_id.clone(),
                 presentation: None,
                 media: Vec::new(),
+                model_visible_media: false,
             };
         }
 
@@ -448,6 +478,7 @@ impl Agent {
                 tool_call_id: resolved.tool_call_id.clone(),
                 presentation: None,
                 media: Vec::new(),
+                model_visible_media: false,
             };
         }
 
@@ -467,8 +498,9 @@ impl Agent {
             resolved.tool_call_id.clone(),
             Self::progress_reporter(sink, resolved.tool_call_id.clone(), &resolved.name),
         );
-        let (result, success, presentation, media) =
+        let (result, success, presentation, media, model_visible_media) =
             if let Some(tool) = self.tool_registry.get_tool(&resolved.name) {
+                let exposes_media = tool.model_visible_media();
                 match tool.execute(resolved.args.clone(), &ctx).await {
                     Ok(r) => {
                         self.observer.record_event(&ObserverEvent::ToolCall {
@@ -479,13 +511,20 @@ impl Agent {
                         let presentation = validated_presentation(&resolved.name, r.presentation);
                         let media = r.media;
                         if r.success {
-                            (r.output, true, presentation, media)
+                            (
+                                append_media_metadata(r.output, &media),
+                                true,
+                                presentation,
+                                media,
+                                exposes_media,
+                            )
                         } else {
                             (
                                 format!("Error: {}", r.error.unwrap_or(r.output)),
                                 false,
                                 presentation,
                                 media,
+                                false,
                             )
                         }
                     }
@@ -500,6 +539,7 @@ impl Agent {
                             false,
                             None,
                             Vec::new(),
+                            false,
                         )
                     }
                 }
@@ -509,6 +549,7 @@ impl Agent {
                     false,
                     None,
                     Vec::new(),
+                    false,
                 )
             };
 
@@ -535,6 +576,7 @@ impl Agent {
             tool_call_id: resolved.tool_call_id.clone(),
             presentation,
             media,
+            model_visible_media,
         }
     }
 }

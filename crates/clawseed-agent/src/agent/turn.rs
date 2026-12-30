@@ -742,7 +742,7 @@ impl Agent {
                 return Err(cancelled_error());
             }
 
-            let messages = self.tool_dispatcher.to_provider_messages(&self.history);
+            let messages = self.provider_messages();
 
             let tool_specs = self.tool_registry.tool_specs();
             let prompt_estimate = super::metrics::estimate_prompt_tokens(

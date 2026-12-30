@@ -92,6 +92,8 @@ fun stripEnrichmentPrefixes(content: String): String {
     val memoryContext = Regex("^\\[Memory context\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Memory context\\]\\r?\\n\\r?\\n")
     val contextSnapshot = Regex("^\\[Context\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Context\\]\\r?\\n\\r?\\n")
     val contextUpdate = Regex("^\\[Context update\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Context update\\]\\r?\\n\\r?\\n")
+    // Provider-only tool-result image projection; never persisted, stripped defensively.
+    val toolResultImages = Regex("^\\[Tool result images\\]\\r?\\n[\\s\\S]*?\\r?\\n\\[/Tool result images\\](?:\\r?\\n\\r?\\n)?")
     // Strip timestamp prefix: [YYYY-MM-DD HH:MM:SS TZ]
     val timestamp = Regex("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [^\\]]+\\]\\s*")
     fun stripPass(input: String): String {
@@ -104,6 +106,7 @@ fun stripEnrichmentPrefixes(content: String): String {
                 .replace(memoryContext, "")
                 .replace(contextSnapshot, "")
                 .replace(contextUpdate, "")
+                .replace(toolResultImages, "")
             if (stripped == result) return result
             result = stripped
         }

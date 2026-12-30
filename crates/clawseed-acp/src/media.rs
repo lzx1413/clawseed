@@ -294,6 +294,14 @@ impl MediaAdmitter for AcpMediaStore {
         let file = File::open(self.blob_path(&media)).map_err(|_| MediaError::PathUnavailable)?;
         Ok((file, media))
     }
+
+    fn resolve_image_path(&self, media_id: &str) -> Result<PathBuf, MediaError> {
+        let (_file, media) = <Self as MediaAdmitter>::resolve(self, media_id)?;
+        if media.kind != MediaKind::Image {
+            return Err(MediaError::Invalid("media is not an image".into()));
+        }
+        Ok(self.blob_path(&media))
+    }
 }
 
 fn sanitize_name(name: Option<&str>, fallback: &str) -> String {
@@ -439,11 +447,13 @@ mod tests {
         let (_, resolved) = store.resolve(&image.media_id).unwrap();
         assert_eq!(resolved.media_id, image.media_id);
         assert!(store.blob_path(&image).is_file());
+        assert!(store.resolve_image_path(&image.media_id).unwrap().is_file());
 
         let doc = store
             .admit_bytes(Some("notes.txt"), Some("text/plain"), "你好abc".as_bytes())
             .unwrap();
         assert_eq!(doc.kind, MediaKind::Document);
+        assert!(store.resolve_image_path(&doc.media_id).is_err());
         let page = store.read_page(&doc.media_id, 1, 2).unwrap();
         assert_eq!(page.content, "好a");
         assert_eq!(page.start, 1);

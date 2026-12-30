@@ -1599,6 +1599,18 @@ impl clawseed_api::media::MediaAdmitter for SessionMediaAdmitter {
                 .open_media(&self.session_key, &self.user_id, media_id)
         }
     }
+
+    fn resolve_image_path(&self, media_id: &str) -> Result<PathBuf, MediaError> {
+        let images = self
+            .backend
+            .resolve_images(&self.session_key, &self.user_id, &[media_id.to_string()])
+            .map_err(|_| MediaError::NotFound)?;
+        images
+            .into_iter()
+            .next()
+            .and_then(|mut image| image.resolved_path.take())
+            .ok_or(MediaError::PathUnavailable)
+    }
 }
 
 #[cfg(test)]
@@ -2661,11 +2673,14 @@ mod tests {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, png);
+        let vision_path = admitter.resolve_image_path(&media.media_id).unwrap();
+        assert!(vision_path.is_file());
 
         // A plugin bound to another session cannot resolve this id.
         let other =
             SessionMediaAdmitter::new(backend.clone(), "gw_b".into(), "bob".into(), ws.clone());
         assert!(other.resolve(&media.media_id).is_err());
+        assert!(other.resolve_image_path(&media.media_id).is_err());
 
         let out = tmp.path().join("out.png");
         std::fs::write(&out, &png).unwrap();

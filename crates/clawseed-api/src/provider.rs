@@ -260,6 +260,12 @@ pub struct ChatRequest<'a> {
 pub struct ToolResultMessage {
     pub tool_call_id: String,
     pub content: String,
+    /// Media returned by a model-visible tool (for example `read_image`).
+    /// Opaque references only: bytes are resolved at request time when the
+    /// target model supports vision. Omitted when empty for history
+    /// serialization compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<crate::media::MediaRef>,
 }
 
 /// A message in a multi-turn conversation, including tool interactions.

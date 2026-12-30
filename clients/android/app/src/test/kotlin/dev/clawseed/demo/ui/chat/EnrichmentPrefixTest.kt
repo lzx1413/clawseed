@@ -34,6 +34,14 @@ class EnrichmentPrefixTest {
         assertEquals("普通输入 [不是前缀]", stripEnrichmentPrefixes("普通输入 [不是前缀]"))
     }
 
+    @Test fun stripsProviderOnlyToolResultImageBlock() {
+        val block = "[Tool result images]\n" +
+            "[image: edges.png, 640x480, media_id=med_edges]\n" +
+            "[/Tool result images]\n\n"
+        assertEquals("", stripEnrichmentPrefixes(block))
+        assertEquals("后续内容", stripEnrichmentPrefixes("${block}后续内容"))
+    }
+
     @Test fun persistedHistoryUserMessagesHideEnrichmentPrefixes() {
         val enriched = memoryBlock + "[2026-12-19 10:11:12 CST] 历史问题"
         val entries = mapPersistedSessionMessages(

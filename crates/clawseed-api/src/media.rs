@@ -190,6 +190,15 @@ pub trait MediaAdmitter: Send + Sync {
     /// Resolve a media id belonging to the bound session into a readable handle
     /// plus its authoritative metadata. Foreign or tombstoned ids fail.
     fn resolve(&self, media_id: &str) -> Result<(std::fs::File, MediaRef), MediaError>;
+
+    /// Resolve an admitted image id to a local blob path for model vision input.
+    ///
+    /// Request-local only: the path is never persisted. The default reports
+    /// the path as unavailable so runtimes without image blobs degrade to
+    /// metadata text instead of leaking bytes.
+    fn resolve_image_path(&self, _media_id: &str) -> Result<std::path::PathBuf, MediaError> {
+        Err(MediaError::PathUnavailable)
+    }
 }
 
 /// Media failures with stable, client-visible error codes.

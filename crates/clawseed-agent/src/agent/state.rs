@@ -285,6 +285,56 @@ impl Agent {
         Ok(())
     }
 
+    /// Project conversation history into provider messages, resolving
+    /// request-only tool-result images to local blobs when the model accepts
+    /// vision input.
+    pub(super) fn provider_messages(&self) -> Vec<ChatMessage> {
+        let mut messages = self
+            .tool_dispatcher
+            .to_provider_messages_for_model(&self.history, self.supports_image_input());
+        self.resolve_tool_image_attachments(&mut messages);
+        messages
+    }
+
+    /// Resolve request-only image attachments on synthetic tool-result image
+    /// messages. Missing blobs degrade to metadata text instead of failing the
+    /// whole turn.
+    fn resolve_tool_image_attachments(&self, messages: &mut [ChatMessage]) {
+        for message in messages.iter_mut() {
+            if message.attachments.is_empty()
+                || !message
+                    .content
+                    .contains(crate::dispatcher::TOOL_RESULT_IMAGES_HEADER)
+            {
+                continue;
+            }
+            let mut unavailable = Vec::new();
+            for attachment in &mut message.attachments {
+                if attachment.resolved_path.is_some() {
+                    continue;
+                }
+                let resolved = self
+                    .media_admitter
+                    .as_ref()
+                    .and_then(|admitter| admitter.resolve_image_path(&attachment.id).ok());
+                match resolved {
+                    Some(path) => attachment.resolved_path = Some(path),
+                    None => unavailable.push(attachment.id.clone()),
+                }
+            }
+            if !unavailable.is_empty() {
+                for id in unavailable {
+                    message
+                        .content
+                        .push_str(&format!("\n[image unavailable: {id}]"));
+                }
+                message
+                    .attachments
+                    .retain(|attachment| attachment.resolved_path.is_some());
+            }
+        }
+    }
+
     pub fn last_user_attachments(&self) -> Vec<clawseed_api::provider::ImageAttachment> {
         self.history
             .iter()
@@ -1110,7 +1160,9 @@ impl Agent {
             return Ok(false);
         };
 
-        let provider_messages = self.tool_dispatcher.to_provider_messages(&self.history);
+        let provider_messages = self
+            .tool_dispatcher
+            .to_provider_messages_for_model(&self.history, self.supports_image_input());
         let tool_specs = self.tool_registry.tool_specs();
         let prompt_estimate = super::metrics::estimate_prompt_tokens(
             &provider_messages,
@@ -1214,7 +1266,7 @@ impl Agent {
 
         let source_messages = self
             .tool_dispatcher
-            .to_provider_messages(&self.history[..first_retained])
+            .to_provider_messages_for_model(&self.history[..first_retained], false)
             .into_iter()
             .filter(|message| message.role != "system")
             .collect::<Vec<_>>();
@@ -1325,7 +1377,9 @@ impl Agent {
         // The compaction changed the prompt shape, so the previous provider
         // calibration no longer describes this request.
         self.clear_prompt_calibration();
-        let after_messages = self.tool_dispatcher.to_provider_messages(&self.history);
+        let after_messages = self
+            .tool_dispatcher
+            .to_provider_messages_for_model(&self.history, self.supports_image_input());
         let after_estimate = super::metrics::estimate_prompt_tokens(
             &after_messages,
             &tool_specs,
