@@ -27,6 +27,7 @@
     <string name="drawer_save_failed">历史会话设置保存失败，请重试</string>
     <string name="drawer_group_expanded">已展开</string>
     <string name="drawer_group_collapsed">已折叠</string>
+    <string name="drawer_reorder_task_group">拖动调整定时任务分组顺序</string>
     <string name="drawer_pinned_section">置顶</string>
     <string name="drawer_persona_actions">分身会话操作</string>
     <string name="drawer_delete_persona_sessions">删除全部会话</string>

@@ -69,11 +69,14 @@ internal fun buildSessionHistory(
     personaFilter: String? = null,
     showArchived: Boolean = false,
     tasksOnly: Boolean = false,
+    taskOrder: List<String> = emptyList(),
 ): SessionHistory {
     val term = query.trim()
     val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
     val sorted = sessions.asSequence()
         .filter { if (tasksOnly) !it.archived else it.archived == showArchived }
+        // Task-owned conversations live only under the scheduled-tasks view.
+        .filter { tasksOnly || it.id !in taskSessions }
         .filter { !tasksOnly || it.id in taskSessions }
         .filter { tasksOnly || personaFilter == null || sessionPersonaKey(it) == personaFilter }
         .filter { matchesSession(it, term, taskSessions[it.id]?.second) }
@@ -94,7 +97,8 @@ internal fun buildSessionHistory(
     }
     val remaining = sorted.filterNot { session -> pinned.any { it.id == session.id } }
 
-    val taskGroups = if (showArchived) {
+    val taskOrderIndex = taskOrder.withIndex().associate { it.value to it.index }
+    val taskGroups = if (showArchived || !tasksOnly) {
         emptyList()
     } else {
         remaining
@@ -108,7 +112,11 @@ internal fun buildSessionHistory(
                     sessions = entries,
                 )
             }
-            .sortedWith(compareBy<SessionTaskGroup> { it.taskName }.thenBy { it.taskId })
+            .sortedWith(
+                compareBy<SessionTaskGroup> { taskOrderIndex[it.taskId] ?: Int.MAX_VALUE }
+                    .thenBy { it.taskName }
+                    .thenBy { it.taskId },
+            )
     }
 
     val taskSessionIds = taskGroups.flatMap { group -> group.sessions.map { it.id } }.toSet()
@@ -152,6 +160,31 @@ internal fun sessionPersonaOptions(
     .map(::sessionPersonaKey)
     .distinct()
     .sortedWith(compareBy<String> { it != "default" }.thenBy { it.removePrefix("persona:") })
+
+internal const val DRAWER_CHIP_ALL = "all"
+internal const val DRAWER_CHIP_TASKS = "tasks"
+internal const val DRAWER_CHIP_ARCHIVED = "archived"
+
+/**
+ * Orders the drawer filter chips: saved user order first, with unknown or
+ * newly added chips appended in their default position order.
+ */
+internal fun orderDrawerChips(
+    personaKeys: List<String>,
+    savedOrder: List<String>,
+): List<String> {
+    val defaults = buildList {
+        add(DRAWER_CHIP_ALL)
+        addAll(personaKeys)
+        add(DRAWER_CHIP_TASKS)
+        add(DRAWER_CHIP_ARCHIVED)
+    }
+    if (savedOrder.isEmpty()) return defaults
+    val available = defaults.toSet()
+    val ordered = savedOrder.filter { it in available }.distinct().toMutableList()
+    defaults.filterNot { it in ordered }.forEach(ordered::add)
+    return ordered
+}
 
 internal fun sessionHistoryDate(
     session: SessionSummary,

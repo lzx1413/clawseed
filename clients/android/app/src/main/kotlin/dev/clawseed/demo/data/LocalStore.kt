@@ -140,6 +140,37 @@ class LocalStore(private val context: Context) {
         return array.toString()
     }
 
+    // --- Drawer filter chip order ---
+    private val KEY_DRAWER_CHIP_ORDER = stringPreferencesKey("drawer_chip_order")
+
+    val drawerChipOrder: Flow<List<String>> = store.data.map { prefs ->
+        decodeStringList(prefs[KEY_DRAWER_CHIP_ORDER].orEmpty())
+    }
+
+    suspend fun setDrawerChipOrder(keys: List<String>) {
+        store.edit { prefs ->
+            prefs[KEY_DRAWER_CHIP_ORDER] = encodeStringList(keys)
+        }
+    }
+
+    private fun decodeStringList(value: String): List<String> {
+        if (value.isBlank()) return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(value)
+            buildList {
+                for (index in 0 until array.length()) {
+                    array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeStringList(values: List<String>): String {
+        val array = org.json.JSONArray()
+        values.filter { it.isNotBlank() }.forEach(array::put)
+        return array.toString()
+    }
+
     // --- Draft message ---
     private val KEY_DRAFT = stringPreferencesKey("draft_message")
 

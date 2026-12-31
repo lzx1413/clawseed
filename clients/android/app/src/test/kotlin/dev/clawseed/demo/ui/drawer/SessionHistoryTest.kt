@@ -19,6 +19,7 @@ class SessionHistoryTest {
         personaFilter: String? = null,
         showArchived: Boolean = false,
         tasksOnly: Boolean = false,
+        taskOrder: List<String> = emptyList(),
     ) = buildSessionHistory(
         sessions,
         query,
@@ -29,6 +30,7 @@ class SessionHistoryTest {
         personaFilter = personaFilter,
         showArchived = showArchived,
         tasksOnly = tasksOnly,
+        taskOrder = taskOrder,
     )
 
     private fun idsOf(history: SessionHistory): List<String> =
@@ -193,15 +195,53 @@ class SessionHistoryTest {
             listOf(taskSession, regular),
             query = "morning",
             taskSessions = tasks,
+            tasksOnly = true,
         )
         assertEquals(listOf("task-session"), history.taskGroups.single().sessions.map { it.id })
         assertEquals("Morning briefing", history.taskGroups.single().taskName)
         assertEquals("morning", history.taskGroups.single().taskId)
         assertTrue(history.timeGroups.isEmpty())
 
-        val unfiltered = history(listOf(taskSession, regular), taskSessions = tasks)
-        assertEquals(listOf("regular"), unfiltered.timeGroups.flatMap { it.sessions }.map { it.id })
-        assertEquals(listOf("task-session"), unfiltered.taskGroups.flatMap { it.sessions }.map { it.id })
+        // Task-owned sessions stay out of the regular history views.
+        val all = history(listOf(taskSession, regular), taskSessions = tasks)
+        assertEquals(listOf("regular"), idsOf(all))
+        assertTrue(all.taskGroups.isEmpty())
+        val persona = history(
+            listOf(taskSession, regular),
+            taskSessions = tasks,
+            personaFilter = "persona:Research",
+        )
+        assertTrue(persona.visibleSessions.isEmpty())
+        assertTrue(persona.taskGroups.isEmpty())
+
+        val tasksView = history(listOf(taskSession, regular), taskSessions = tasks, tasksOnly = true)
+        assertEquals(listOf("task-session"), idsOf(tasksView))
+        assertEquals(listOf("task-session"), tasksView.taskGroups.flatMap { it.sessions }.map { it.id })
+    }
+
+    @Test fun taskGroupsFollowSavedOrderWithNewTasksAppendedByName() {
+        fun taskSession(id: String, time: String) =
+            SessionSummary(id, lastActivity = time, messageCount = 1)
+        val sessions = listOf(
+            taskSession("alpha-session", "2026-09-07T03:00:00Z"),
+            taskSession("zeta-session", "2026-09-07T02:00:00Z"),
+            taskSession("mid-session", "2026-09-07T01:00:00Z"),
+        )
+        val tasks = mapOf(
+            "alpha-session" to ("task:alpha" to "Alpha"),
+            "zeta-session" to ("task:zeta" to "Zeta"),
+            "mid-session" to ("task:mid" to "Mid"),
+        )
+        val defaultOrder = history(sessions, taskSessions = tasks, tasksOnly = true)
+        assertEquals(listOf("alpha", "mid", "zeta"), defaultOrder.taskGroups.map { it.taskId })
+
+        val saved = history(
+            sessions,
+            taskSessions = tasks,
+            tasksOnly = true,
+            taskOrder = listOf("zeta", "alpha"),
+        )
+        assertEquals(listOf("zeta", "alpha", "mid"), saved.taskGroups.map { it.taskId })
     }
 
     @Test fun tasksOnlyHistoryShowsAllActiveTaskSessionsEvenWhenPinned() {
@@ -280,6 +320,24 @@ class SessionHistoryTest {
             SessionSummary("e", persona = "Empty"),
         )
         assertEquals(listOf("default", "persona:Other", "persona:Research"), sessionPersonaOptions(sessions))
+    }
+
+    @Test fun drawerChipsDefaultOrderAndRespectSavedOrder() {
+        val personas = listOf("default", "persona:Research")
+        assertEquals(
+            listOf("all", "default", "persona:Research", "tasks", "archived"),
+            orderDrawerChips(personas, emptyList()),
+        )
+        val saved = listOf("tasks", "archived", "persona:Research", "default", "all")
+        assertEquals(saved, orderDrawerChips(personas, saved))
+        // Unknown/deleted keys are dropped and new personas are appended.
+        assertEquals(
+            listOf("all", "default", "persona:Research", "persona:New", "tasks", "archived"),
+            orderDrawerChips(
+                listOf("default", "persona:Research", "persona:New"),
+                listOf("all", "persona:Deleted"),
+            ),
+        )
     }
 
     @Test fun firstPersistedMessageMakesSessionVisibleWithoutWaitingForReply() {

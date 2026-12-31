@@ -27,6 +27,7 @@
     <string name="drawer_save_failed">Could not save history preferences. Please retry.</string>
     <string name="drawer_group_expanded">Expanded</string>
     <string name="drawer_group_collapsed">Collapsed</string>
+    <string name="drawer_reorder_task_group">Drag to reorder scheduled task groups</string>
     <string name="drawer_pinned_section">Pinned</string>
     <string name="drawer_persona_actions">Persona conversation actions</string>
     <string name="drawer_delete_persona_sessions">Delete all conversations</string>

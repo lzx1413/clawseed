@@ -34,6 +34,7 @@ class ScheduledTaskStore(private val context: Context) {
     }
 
     private val KEY_TASKS = stringPreferencesKey("tasks_json")
+    private val KEY_TASK_ORDER = stringPreferencesKey("task_order_json")
 
     private data class DecodedTasks(val tasks: List<ScheduledTask>, val complete: Boolean)
 
@@ -59,6 +60,18 @@ class ScheduledTaskStore(private val context: Context) {
     }
 
     suspend fun tasksAsList(): List<ScheduledTask> = tasks.first()
+
+    /** User-defined display order for scheduled-task session groups (task IDs). */
+    val taskOrder: Flow<List<String>> = store.data.map { prefs ->
+        val raw = prefs[KEY_TASK_ORDER] ?: return@map emptyList()
+        runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveTaskOrder(taskIds: List<String>) = mutex.withLock {
+        store.edit { prefs ->
+            prefs[KEY_TASK_ORDER] = json.encodeToString(taskIds.distinct())
+        }
+    }
 
     /** Read the current tasks while holding [mutex]; returns null if the stored JSON is damaged. */
     private suspend fun readLocked(): List<ScheduledTask>? {

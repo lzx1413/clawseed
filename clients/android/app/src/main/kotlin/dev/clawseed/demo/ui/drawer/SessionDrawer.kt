@@ -24,6 +24,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +47,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -80,31 +84,42 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.clawseed.demo.R
+import dev.clawseed.demo.data.LocalStore
 import dev.clawseed.demo.ui.components.ClawSeedChoiceChip
 import dev.clawseed.demo.ui.components.ClawSeedArchiveIcon
 import dev.clawseed.demo.ui.components.ClawSeedUnarchiveIcon
 import dev.clawseed.sdk.core.model.SessionSummary
 import dev.clawseed.demo.scheduled.ScheduledTaskStore
 import dev.clawseed.demo.scheduled.isAi
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -126,7 +141,16 @@ fun SessionDrawer(
     viewModel: SessionsViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val taskDefinitions by ScheduledTaskStore(LocalContext.current).tasks.collectAsState(initial = emptyList())
+    val context = LocalContext.current
+    val taskStore = remember { ScheduledTaskStore(context) }
+    val taskDefinitions by taskStore.tasks.collectAsState(initial = emptyList())
+    val storedTaskOrder by taskStore.taskOrder.collectAsState(initial = emptyList())
+    var pendingTaskOrder by remember { mutableStateOf<List<String>?>(null) }
+    val taskOrder = pendingTaskOrder ?: storedTaskOrder
+    LaunchedEffect(storedTaskOrder) {
+        if (pendingTaskOrder == storedTaskOrder) pendingTaskOrder = null
+    }
+    val scope = rememberCoroutineScope()
     val taskSessions = remember(taskDefinitions) {
         taskDefinitions
             .filter { it.isAi && it.sessionMode in setOf(
@@ -143,7 +167,7 @@ fun SessionDrawer(
     var expandedTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val history = remember(
         uiState.sessions, query, uiState.pinnedSessionIds, taskSessions,
-        personaFilter, showArchived, showTasks,
+        personaFilter, showArchived, showTasks, taskOrder,
     ) {
         buildSessionHistory(
             uiState.sessions,
@@ -153,10 +177,44 @@ fun SessionDrawer(
             personaFilter = if (showArchived || showTasks) null else personaFilter,
             showArchived = showArchived,
             tasksOnly = showTasks,
+            taskOrder = taskOrder,
         )
+    }
+    val listState = rememberLazyListState()
+    var draggingTaskId by remember { mutableStateOf<String?>(null) }
+    var dragPointerY by remember { mutableFloatStateOf(0f) }
+    val latestTaskGroups by rememberUpdatedState(history.taskGroups)
+    fun finishTaskDrag() {
+        if (draggingTaskId == null) return
+        draggingTaskId = null
+        val orderedIds = pendingTaskOrder ?: return
+        val knownIds = taskDefinitions.map { it.id }
+        val fullOrder = orderedIds + knownIds.filterNot { it in orderedIds }
+        pendingTaskOrder = fullOrder
+        scope.launch { taskStore.saveTaskOrder(fullOrder) }
     }
     val personaOptions = remember(uiState.sessions) {
         sessionPersonaOptions(uiState.sessions)
+    }
+    val localStore = remember { LocalStore(context) }
+    val storedChipOrder by localStore.drawerChipOrder.collectAsState(initial = emptyList())
+    var pendingChipOrder by remember { mutableStateOf<List<String>?>(null) }
+    val orderedChips = remember(personaOptions, storedChipOrder, pendingChipOrder) {
+        orderDrawerChips(personaOptions, pendingChipOrder ?: storedChipOrder)
+    }
+    LaunchedEffect(storedChipOrder) {
+        if (pendingChipOrder == storedChipOrder) pendingChipOrder = null
+    }
+    val chipBounds = remember { mutableStateMapOf<String, Rect>() }
+    val chipScrollState = rememberScrollState()
+    var draggingChipKey by remember { mutableStateOf<String?>(null) }
+    var dragChipPointerX by remember { mutableFloatStateOf(0f) }
+    val latestOrderedChips by rememberUpdatedState(orderedChips)
+    fun finishChipDrag() {
+        if (draggingChipKey == null) return
+        draggingChipKey = null
+        val ordered = pendingChipOrder ?: return
+        scope.launch { localStore.setDrawerChipOrder(ordered) }
     }
     val taskSessionCount = remember(uiState.sessions, taskSessions) {
         uiState.sessions.count { !it.archived && it.messageCount > 0 && it.id in taskSessions }
@@ -364,63 +422,121 @@ fun SessionDrawer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(chipScrollState, enabled = draggingChipKey == null)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ClawSeedChoiceChip(
-                    selected = !showArchived && !showTasks && personaFilter == null,
-                    onClick = {
-                        personaFilter = null
-                        showTasks = false
-                        showArchived = false
-                        expandedTaskIds = emptySet()
-                        clearSelection()
-                    },
-                    label = { Text(stringResource(R.string.drawer_filter_all)) },
-                )
-                personaOptions.forEach { key ->
-                    val label = if (key == "default") {
-                        stringResource(R.string.drawer_default_persona)
-                    } else {
-                        key.removePrefix("persona:")
+                orderedChips.forEach { chipKey ->
+                    key(chipKey) {
+                    val selected = when (chipKey) {
+                        DRAWER_CHIP_ALL -> !showArchived && !showTasks && personaFilter == null
+                        DRAWER_CHIP_TASKS -> showTasks
+                        DRAWER_CHIP_ARCHIVED -> showArchived
+                        else -> !showArchived && !showTasks && personaFilter == chipKey
                     }
-                    val selected = !showArchived && !showTasks && personaFilter == key
-                    ClawSeedChoiceChip(
-                        selected = selected,
-                        onClick = {
-                            personaFilter = if (selected) null else key
-                            showTasks = false
-                            showArchived = false
-                            expandedTaskIds = emptySet()
-                            clearSelection()
-                        },
-                        label = { Text(label) },
-                    )
+                    val onClick: () -> Unit = when (chipKey) {
+                        DRAWER_CHIP_ALL -> {
+                            {
+                                personaFilter = null
+                                showTasks = false
+                                showArchived = false
+                                expandedTaskIds = emptySet()
+                                clearSelection()
+                            }
+                        }
+                        DRAWER_CHIP_TASKS -> {
+                            {
+                                showTasks = !showTasks
+                                showArchived = false
+                                personaFilter = null
+                                expandedTaskIds = emptySet()
+                                clearSelection()
+                            }
+                        }
+                        DRAWER_CHIP_ARCHIVED -> {
+                            {
+                                showArchived = !showArchived
+                                showTasks = false
+                                personaFilter = null
+                                expandedTaskIds = emptySet()
+                                clearSelection()
+                            }
+                        }
+                        else -> {
+                            {
+                                personaFilter = if (selected) null else chipKey
+                                showTasks = false
+                                showArchived = false
+                                expandedTaskIds = emptySet()
+                                clearSelection()
+                            }
+                        }
+                    }
+                    val label: @Composable () -> Unit = {
+                        when (chipKey) {
+                            DRAWER_CHIP_ALL -> Text(stringResource(R.string.drawer_filter_all))
+                            DRAWER_CHIP_TASKS -> Text(stringResource(R.string.drawer_tasks_chip, taskSessionCount))
+                            DRAWER_CHIP_ARCHIVED -> Text(stringResource(R.string.drawer_archived_chip, archivedCount))
+                            "default" -> Text(stringResource(R.string.drawer_default_persona))
+                            else -> Text(chipKey.removePrefix("persona:"))
+                        }
+                    }
+                    val dragging = draggingChipKey == chipKey
+                        Box(
+                            modifier = Modifier.onGloballyPositioned { chipBounds[chipKey] = it.boundsInRoot() },
+                        ) {
+                            ClawSeedChoiceChip(
+                                selected = selected,
+                                onClick = onClick,
+                                label = label,
+                                modifier = Modifier
+                                    .zIndex(if (dragging) 1f else 0f)
+                                    .graphicsLayer {
+                                        val bounds = chipBounds[chipKey]
+                                        translationX = if (dragging && bounds != null) {
+                                            dragChipPointerX - bounds.center.x
+                                        } else {
+                                            0f
+                                        }
+                                        shadowElevation = if (dragging) 8f else 0f
+                                    }
+                                    .pointerInput(chipKey) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                chipBounds[chipKey]?.let { bounds ->
+                                                    draggingChipKey = chipKey
+                                                    dragChipPointerX = bounds.center.x
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (draggingChipKey != chipKey) {
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                change.consume()
+                                                dragChipPointerX += dragAmount.x
+                                                val targetKey = chipBounds.entries.firstOrNull { (key, bounds) ->
+                                                    key != chipKey &&
+                                                        dragChipPointerX >= bounds.left &&
+                                                        dragChipPointerX <= bounds.right
+                                                }?.key ?: return@detectDragGesturesAfterLongPress
+                                                val ids = latestOrderedChips.toMutableList()
+                                                val from = ids.indexOf(chipKey)
+                                                val to = ids.indexOf(targetKey)
+                                                if (from >= 0 && to >= 0 && from != to) {
+                                                    ids.removeAt(from)
+                                                    ids.add(to, chipKey)
+                                                    pendingChipOrder = ids
+                                                }
+                                            },
+                                            onDragEnd = { finishChipDrag() },
+                                            onDragCancel = { finishChipDrag() },
+                                        )
+                                    },
+                            )
+                        }
+                    }
                 }
-                ClawSeedChoiceChip(
-                    selected = showTasks,
-                    onClick = {
-                        showTasks = !showTasks
-                        showArchived = false
-                        personaFilter = null
-                        expandedTaskIds = emptySet()
-                        clearSelection()
-                    },
-                    label = { Text(stringResource(R.string.drawer_tasks_chip, taskSessionCount)) },
-                )
-                ClawSeedChoiceChip(
-                    selected = showArchived,
-                    onClick = {
-                        showArchived = !showArchived
-                        showTasks = false
-                        personaFilter = null
-                        expandedTaskIds = emptySet()
-                        clearSelection()
-                    },
-                    label = { Text(stringResource(R.string.drawer_archived_chip, archivedCount)) },
-                )
             }
             if (uiState.error != null) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -465,7 +581,7 @@ fun SessionDrawer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
                         if (history.pinned.isNotEmpty()) {
                             item(key = "pinned-header", contentType = "section") {
                                 HistorySectionHeader(
@@ -480,6 +596,15 @@ fun SessionDrawer(
                         history.taskGroups.forEach { group ->
                             val expanded = group.taskId in expandedTaskIds
                             item(key = "task-header:${group.taskId}", contentType = "task-header") {
+                                val headerKey = "task-header:${group.taskId}"
+                                val draggedInfo = if (draggingTaskId == group.taskId) {
+                                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == headerKey }
+                                } else {
+                                    null
+                                }
+                                val translationY = draggedInfo?.let {
+                                    dragPointerY - (it.offset + it.size / 2f)
+                                } ?: 0f
                                 TaskGroupHeader(
                                     label = group.taskName,
                                     count = group.sessions.size,
@@ -491,6 +616,46 @@ fun SessionDrawer(
                                             expandedTaskIds + group.taskId
                                         }
                                     },
+                                    modifier = Modifier
+                                        .zIndex(if (draggingTaskId == group.taskId) 1f else 0f)
+                                        .graphicsLayer {
+                                            this.translationY = translationY
+                                            shadowElevation = if (draggingTaskId == group.taskId) 8f else 0f
+                                        },
+                                    reorderHandleModifier = if (showTasks) Modifier.pointerInput(group.taskId) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                val info = listState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == headerKey }
+                                                if (info != null) {
+                                                    draggingTaskId = group.taskId
+                                                    dragPointerY = info.offset + info.size / 2f
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (draggingTaskId != group.taskId) return@detectDragGestures
+                                                change.consume()
+                                                dragPointerY += dragAmount.y
+                                                val target = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                    val key = info.key as? String
+                                                    key != null && key.startsWith("task-header:") && key != headerKey &&
+                                                        dragPointerY >= info.offset &&
+                                                        dragPointerY <= info.offset + info.size
+                                                } ?: return@detectDragGestures
+                                                val targetId = (target.key as String).removePrefix("task-header:")
+                                                val currentIds = latestTaskGroups.map { it.taskId }.toMutableList()
+                                                val from = currentIds.indexOf(group.taskId)
+                                                val to = currentIds.indexOf(targetId)
+                                                if (from >= 0 && to >= 0 && from != to) {
+                                                    currentIds.removeAt(from)
+                                                    currentIds.add(to, group.taskId)
+                                                    pendingTaskOrder = currentIds
+                                                }
+                                            },
+                                            onDragEnd = { finishTaskDrag() },
+                                            onDragCancel = { finishTaskDrag() },
+                                        )
+                                    } else null,
                                 )
                             }
                             if (expanded) {
@@ -619,10 +784,13 @@ private fun TaskGroupHeader(
     count: Int,
     expanded: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    reorderHandleModifier: Modifier? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(modifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -649,6 +817,21 @@ private fun TaskGroupHeader(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp),
         )
+        if (reorderHandleModifier != null) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(40.dp)
+                    .then(reorderHandleModifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Menu,
+                    contentDescription = stringResource(R.string.drawer_reorder_task_group),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
