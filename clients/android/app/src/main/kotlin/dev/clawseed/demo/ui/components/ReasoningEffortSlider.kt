@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,7 +43,7 @@ fun ReasoningEffortSlider(
             Text(title)
             Text(currentLabel, style = MaterialTheme.typography.labelLarge)
         }
-        Slider(
+        ClawSeedSlider(
             value = position.toFloat(),
             onValueChange = { position = it.roundToInt().coerceIn(labels.indices) },
             onValueChangeFinished = { if (position != currentIndex) onSelect(position) },

@@ -192,6 +192,24 @@ class AppColorsTest {
         }
     }
 
+    @Test fun themeTransitionInterpolatesSchemesAndEndpoints() {
+        val light = appColorScheme(false)
+        val dark = appColorScheme(true)
+        assertSame(light, lerpColorScheme(light, dark, 0f))
+        assertSame(dark, lerpColorScheme(light, dark, 1f))
+        val half = lerpColorScheme(light, dark, 0.5f)
+        assertEquals(androidx.compose.ui.graphics.lerp(light.surface, dark.surface, 0.5f), half.surface)
+        assertEquals(androidx.compose.ui.graphics.lerp(light.primary, dark.primary, 0.5f), half.primary)
+        assertEquals(androidx.compose.ui.graphics.lerp(light.outlineVariant, dark.outlineVariant, 0.5f), half.outlineVariant)
+
+        val lightRoles = clawSeedColors(light, AppAccent.Mist)
+        val darkRoles = clawSeedColors(dark, AppAccent.Mist)
+        assertEquals(
+            androidx.compose.ui.graphics.lerp(lightRoles.userBubble, darkRoles.userBubble, 0.25f),
+            lerpClawSeedColors(lightRoles, darkRoles, 0.25f).userBubble,
+        )
+    }
+
     @Test fun customAccentResolvesFromStoredHue() {
         assertEquals(AppAccent.custom(200f), AppAccent.fromId(AppAccent.CustomId, 200f))
         assertEquals(AppAccent.Mist, AppAccent.fromId("mist", 123f))

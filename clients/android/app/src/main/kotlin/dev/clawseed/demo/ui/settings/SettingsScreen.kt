@@ -51,8 +51,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
+import dev.clawseed.demo.ui.components.ClawSeedSlider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1845,7 +1845,7 @@ private fun CompactionSlider(
             Text(title, modifier = Modifier.weight(1f))
             Text(label, style = MaterialTheme.typography.labelLarge)
         }
-        Slider(
+        ClawSeedSlider(
             value = position.toFloat(),
             onValueChange = { position = it.roundToInt() },
             onValueChangeFinished = { if (position != value) onCommit(position) },

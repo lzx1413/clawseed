@@ -1,5 +1,8 @@
 package dev.clawseed.demo.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.shadow.Shadow
@@ -54,9 +57,34 @@ object ClawSeedShadows {
         offset = DpOffset.Zero,
     )
 }
+/**
+ * Motion tokens: short, quiet, and follow-the-finger. Feedback stays under
+ * 160 ms so it reads as immediate; structural moves take 240–340 ms so their
+ * direction is legible. Springs give sliders and thumbs a small settling
+ * overshoot without feeling bouncy.
+ */
 object ClawSeedMotion {
     const val Press = 100
+    const val Quick = 160
     const val State = 150
+    const val Standard = 240
     const val Expand = 250
     const val Sheet = 300
+    const val Emphasized = 340
+    const val Theme = 320
+
+    /** M3 standard easing: fast out, slow in. */
+    val StandardEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+
+    /** Long-tail deceleration for things that slide and settle. */
+    val GlideEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+
+    /** Selected pill/thumb settles with a barely visible overshoot. */
+    fun <T> thumbSpring(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 380f)
+
+    /** Press feedback: quick down, no overshoot. */
+    fun <T> pressSpring(): SpringSpec<T> = spring(dampingRatio = 0.68f, stiffness = 600f)
+
+    /** Selected swatch ring/check pops in. */
+    fun <T> selectSpring(): SpringSpec<T> = spring(dampingRatio = 0.64f, stiffness = 420f)
 }

@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -133,6 +134,24 @@ class UnifiedComponentsTest {
         val first = compose.onNodeWithText("Light theme").fetchSemanticsNode().boundsInRoot
         val last = compose.onNodeWithText("System theme").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue("Large labels should use vertical segments", first.bottom <= last.top)
+    }
+
+    @Test fun segmentedPillDragsTheCapsuleToTheNearestSegment() {
+        compose.setContent { ClawSeedTheme {
+            var selected by remember { mutableIntStateOf(0) }
+            ClawSeedSegmentedPill(listOf("One", "Two", "Three"), selected, { selected = it },
+                Modifier.width(300.dp).testTag("pill"))
+        } }
+        compose.onNodeWithTag("pill").performTouchInput {
+            swipe(
+                start = Offset(width * 0.15f, center.y),
+                end = Offset(width * 0.9f, center.y),
+                durationMillis = 250,
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Three").assertIsSelected()
+        compose.onNodeWithText("One").assertIsNotSelected()
     }
 
 }

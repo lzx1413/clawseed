@@ -15,6 +15,7 @@ import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ClawSeedTextField
 import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
+import dev.clawseed.demo.ui.components.ClawSeedSlider
 import dev.clawseed.demo.ui.components.ModelReasoningSelector
 import dev.clawseed.demo.ui.components.displayedEffort
 import dev.clawseed.demo.ui.components.normalizeReasoningEffort
@@ -68,7 +69,6 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import dev.clawseed.demo.ui.components.ClawSeedPageBar
 import dev.clawseed.demo.ui.components.ClawSeedPageTitle
@@ -874,7 +874,7 @@ private fun PersonaEditor(
                         Text(iterationsTitle)
                         Text(sliderValue.toString(), style = MaterialTheme.typography.labelLarge)
                     }
-                    Slider(
+                    ClawSeedSlider(
                         value = sliderIndex,
                         onValueChange = { sliderIndex = it },
                         onValueChangeFinished = {

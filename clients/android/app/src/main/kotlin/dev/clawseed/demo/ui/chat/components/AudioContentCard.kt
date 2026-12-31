@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import android.net.Uri
 import dev.clawseed.demo.R
+import dev.clawseed.demo.ui.components.ClawSeedSlider
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.theme.ClawSeedShapes
 import dev.clawseed.sdk.core.model.MediaReference
@@ -93,7 +94,7 @@ internal fun AudioContentCard(
         Column(modifier = Modifier.weight(1f)) {
             Text(title ?: stringResource(R.string.msg_audio_default_title), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (durationMs > 0) {
-                androidx.compose.material3.Slider(
+                ClawSeedSlider(
                     value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
                     onValueChange = { positionMs = it.toLong(); player.seekTo(positionMs) },
                     valueRange = 0f..durationMs.toFloat(),

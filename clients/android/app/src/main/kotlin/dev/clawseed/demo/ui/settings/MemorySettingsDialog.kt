@@ -8,7 +8,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -19,6 +18,7 @@ import dev.clawseed.demo.R
 import dev.clawseed.demo.ui.components.ClawSeedButton
 import dev.clawseed.demo.ui.components.ClawSeedFormDialog
 import dev.clawseed.demo.ui.components.ClawSeedOutlinedButton
+import dev.clawseed.demo.ui.components.ClawSeedSlider
 import dev.clawseed.demo.ui.components.ClawSeedTextButton
 import dev.clawseed.demo.ui.components.ProviderModelSelector
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
@@ -80,7 +80,7 @@ internal fun MemorySettingsDialog(onDismiss: () -> Unit, viewModel: SettingsView
                     SettingsSwitchRow(stringResource(R.string.memory_auto_organize), organize, { organize = it })
                     if (organize) {
                         Text(stringResource(R.string.memory_organize_interval, organizeDays.toInt()))
-                        Slider(value = organizeDays, onValueChange = { organizeDays = it }, valueRange = 1f..7f, steps = 5)
+                        ClawSeedSlider(value = organizeDays, onValueChange = { organizeDays = it }, valueRange = 1f..7f, steps = 5)
                     }
                     ClawSeedTextButton(enabled = !organizing, onClick = {
                         if (organizing) return@ClawSeedTextButton

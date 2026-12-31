@@ -2,11 +2,18 @@ package dev.clawseed.demo.ui.settings
 
 import android.app.Activity
 import android.os.SystemClock
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -19,13 +26,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,8 +53,12 @@ import dev.clawseed.demo.ui.components.ClawSeedSegmentedPill
 import dev.clawseed.demo.ui.components.SettingsGroup
 import dev.clawseed.demo.ui.components.SettingsRow
 import dev.clawseed.demo.ui.components.SettingsSwitchRow
+import dev.clawseed.demo.ui.feel.Haptic
+import dev.clawseed.demo.ui.feel.LocalFeel
 import dev.clawseed.demo.ui.theme.AppAccent
+import dev.clawseed.demo.ui.theme.ClawSeedMotion
 import dev.clawseed.demo.ui.theme.ClawSeedSizes
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -239,34 +250,80 @@ private fun ThemeSwatches(
     modifier: Modifier = Modifier,
     onSelect: (AppAccent) -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val feel = LocalFeel.current
     Row(modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
         options.forEach { accent ->
             val isSelected = accent == selected
             val label = stringResource(accent.label)
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val pressScale by animateFloatAsState(
+                targetValue = if (pressed) 0.88f else 1f,
+                animationSpec = ClawSeedMotion.pressSpring(),
+                label = "swatchPress",
+            )
+            val selectScale by animateFloatAsState(
+                targetValue = if (isSelected) 1.06f else 1f,
+                animationSpec = ClawSeedMotion.selectSpring(),
+                label = "swatchSelect",
+            )
+            val checkProgress by animateFloatAsState(
+                targetValue = if (isSelected) 1f else 0f,
+                animationSpec = tween(ClawSeedMotion.Quick, easing = ClawSeedMotion.StandardEasing),
+                label = "swatchCheck",
+            )
+            val borderWidth by animateDpAsState(
+                targetValue = if (isSelected) 2.dp else 1.dp,
+                animationSpec = tween(ClawSeedMotion.Quick, easing = ClawSeedMotion.StandardEasing),
+                label = "swatchBorderWidth",
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (isSelected) colors.primary else colors.outlineVariant,
+                animationSpec = tween(ClawSeedMotion.Quick, easing = ClawSeedMotion.StandardEasing),
+                label = "swatchBorderColor",
+            )
             Box(
                 Modifier
                     .weight(1f)
                     .height(ClawSeedSizes.TouchTarget)
-                    .clip(CircleShape)
-                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(accent) })
+                    .selectable(
+                        selected = isSelected,
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = {
+                            if (!isSelected) feel.play(Haptic.Tick)
+                            onSelect(accent)
+                        },
+                    )
                     .semantics { contentDescription = label },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
                         .size(30.dp)
+                        .graphicsLayer {
+                            val scale = pressScale * selectScale
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .background(accent.swatch, CircleShape)
-                        .border(
-                            if (isSelected) 2.dp else 1.dp,
-                            if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            CircleShape,
-                        ),
+                        .border(borderWidth, borderColor, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (isSelected) {
-                        Icon(Icons.Default.Check, null, Modifier.size(14.dp),
-                            tint = if (accent.swatch.luminance() > 0.5f) Color.Black else Color.White)
-                    }
+                    Icon(
+                        Icons.Default.Check, null,
+                        Modifier
+                            .size(14.dp)
+                            .graphicsLayer {
+                                alpha = checkProgress
+                                val scale = 0.5f + 0.5f * checkProgress
+                                scaleX = scale
+                                scaleY = scale
+                            },
+                        tint = if (accent.swatch.luminance() > 0.5f) Color.Black else Color.White,
+                    )
                 }
             }
         }
@@ -286,14 +343,27 @@ private fun HueSlider(
     onHueCommit: (Float) -> Unit,
 ) {
     val wheel = remember { (0..360 step 15).map { AppAccent.custom(it.toFloat()).swatch } }
-    val thumb = AppAccent.custom(hue).swatch
     val surface = MaterialTheme.colorScheme.surface
     val outline = MaterialTheme.colorScheme.outlineVariant
     val label = stringResource(R.string.settings_accent_hue)
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val shown = dragging ?: hue
+    val scope = rememberCoroutineScope()
+    val knob = remember { Animatable(hue.coerceIn(0f, 360f)) }
+    var draggingHue by remember { mutableStateOf<Float?>(null) }
+    val knobScale by animateFloatAsState(
+        targetValue = if (draggingHue != null) 1.16f else 1f,
+        animationSpec = ClawSeedMotion.pressSpring(),
+        label = "hueKnobScale",
+    )
     val hueNow by rememberUpdatedState(onHue)
     val hueCommit by rememberUpdatedState(onHueCommit)
+    val shown = draggingHue ?: knob.value
+
+    LaunchedEffect(hue) {
+        val target = hue.coerceIn(0f, 360f)
+        if (draggingHue == null && abs(knob.value - target) > 0.01f && abs(knob.targetValue - target) > 0.01f) {
+            knob.animateTo(target, tween(ClawSeedMotion.Standard, easing = ClawSeedMotion.GlideEasing))
+        }
+    }
 
     fun hueAt(x: Float, width: Float, pad: Float): Float =
         ((x - pad) / (width - 2 * pad)).coerceIn(0f, 1f) * 360f
@@ -304,29 +374,46 @@ private fun HueSlider(
             .pointerInput(Unit) {
                 val pad = 14.dp.toPx()
                 detectTapGestures { offset ->
-                    hueCommit(hueAt(offset.x, size.width.toFloat(), pad))
+                    val target = hueAt(offset.x, size.width.toFloat(), pad)
+                    scope.launch {
+                        knob.animateTo(target, tween(ClawSeedMotion.Standard, easing = ClawSeedMotion.GlideEasing))
+                    }
+                    hueCommit(target)
                 }
             }
             .pointerInput(Unit) {
                 val pad = 14.dp.toPx()
                 detectHorizontalDragGestures(
-                    onDragStart = { offset -> dragging = hueAt(offset.x, size.width.toFloat(), pad) },
-                    onDragEnd = {
-                        dragging?.let(hueCommit)
-                        dragging = null
+                    onDragStart = { offset ->
+                        val target = hueAt(offset.x, size.width.toFloat(), pad)
+                        draggingHue = target
+                        scope.launch { knob.snapTo(target) }
+                        hueNow(target)
                     },
-                    onDragCancel = { dragging = null },
+                    onDragEnd = {
+                        draggingHue?.let { last ->
+                            scope.launch { knob.snapTo(last) }
+                            hueCommit(last)
+                        }
+                        draggingHue = null
+                    },
+                    onDragCancel = {
+                        draggingHue?.let { last ->
+                            scope.launch { knob.snapTo(last) }
+                        }
+                        draggingHue = null
+                    },
                 ) { change, _ ->
                     change.consume()
                     val target = hueAt(change.position.x, size.width.toFloat(), pad)
-                    dragging = target
+                    draggingHue = target
                     hueNow(target)
                 }
             }
             .semantics {
                 contentDescription = label
-                stateDescription = "${shown.roundToInt()}°"
-                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..360f)
+                stateDescription = "${(draggingHue ?: hue).roundToInt()}°"
+                progressBarRangeInfo = ProgressBarRangeInfo((draggingHue ?: hue).coerceIn(0f, 360f), 0f..360f)
                 setProgress { target ->
                     hueCommit(target.coerceIn(0f, 360f))
                     true
@@ -337,16 +424,19 @@ private fun HueSlider(
         val trackHeight = 12.dp.toPx()
         val left = pad
         val right = size.width - pad
+        val shownHue = draggingHue ?: knob.value
         drawRoundRect(
             brush = Brush.horizontalGradient(wheel, startX = left, endX = right),
             topLeft = Offset(left, (size.height - trackHeight) / 2f),
             size = Size(right - left, trackHeight),
             cornerRadius = CornerRadius(trackHeight / 2f),
         )
-        val knobX = left + (shown / 360f) * (right - left)
-        drawCircle(surface, radius = 14.dp.toPx(), center = Offset(knobX, center.y))
-        drawCircle(outline, radius = 14.dp.toPx(), center = Offset(knobX, center.y), style = Stroke(1.dp.toPx()))
-        drawCircle(thumb, radius = 10.dp.toPx(), center = Offset(knobX, center.y))
+        val knobX = left + (shownHue.coerceIn(0f, 360f) / 360f) * (right - left)
+        val thumb = AppAccent.custom(shownHue).swatch
+        drawCircle(surface, radius = 14.dp.toPx() * knobScale, center = Offset(knobX, center.y))
+        drawCircle(outline, radius = 14.dp.toPx() * knobScale, center = Offset(knobX, center.y),
+            style = Stroke(1.dp.toPx()))
+        drawCircle(thumb, radius = 10.dp.toPx() * knobScale, center = Offset(knobX, center.y))
     }
 }
 

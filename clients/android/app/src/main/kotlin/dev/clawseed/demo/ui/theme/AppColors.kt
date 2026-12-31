@@ -128,6 +128,63 @@ internal fun clawSeedColors(scheme: ColorScheme, accent: AppAccent): ClawSeedCol
     )
 }
 
+/** Blends two theme schemes for the short light/dark/accent transition. */
+internal fun lerpColorScheme(from: ColorScheme, to: ColorScheme, fraction: Float): ColorScheme {
+    if (fraction <= 0f) return from
+    if (fraction >= 1f) return to
+    fun blend(a: Color, b: Color): Color = androidx.compose.ui.graphics.lerp(a, b, fraction)
+    return from.copy(
+        primary = blend(from.primary, to.primary),
+        onPrimary = blend(from.onPrimary, to.onPrimary),
+        primaryContainer = blend(from.primaryContainer, to.primaryContainer),
+        onPrimaryContainer = blend(from.onPrimaryContainer, to.onPrimaryContainer),
+        inversePrimary = blend(from.inversePrimary, to.inversePrimary),
+        secondary = blend(from.secondary, to.secondary),
+        onSecondary = blend(from.onSecondary, to.onSecondary),
+        secondaryContainer = blend(from.secondaryContainer, to.secondaryContainer),
+        onSecondaryContainer = blend(from.onSecondaryContainer, to.onSecondaryContainer),
+        tertiary = blend(from.tertiary, to.tertiary),
+        onTertiary = blend(from.onTertiary, to.onTertiary),
+        tertiaryContainer = blend(from.tertiaryContainer, to.tertiaryContainer),
+        onTertiaryContainer = blend(from.onTertiaryContainer, to.onTertiaryContainer),
+        background = blend(from.background, to.background),
+        onBackground = blend(from.onBackground, to.onBackground),
+        surface = blend(from.surface, to.surface),
+        onSurface = blend(from.onSurface, to.onSurface),
+        surfaceVariant = blend(from.surfaceVariant, to.surfaceVariant),
+        onSurfaceVariant = blend(from.onSurfaceVariant, to.onSurfaceVariant),
+        surfaceTint = blend(from.surfaceTint, to.surfaceTint),
+        inverseSurface = blend(from.inverseSurface, to.inverseSurface),
+        inverseOnSurface = blend(from.inverseOnSurface, to.inverseOnSurface),
+        error = blend(from.error, to.error),
+        onError = blend(from.onError, to.onError),
+        errorContainer = blend(from.errorContainer, to.errorContainer),
+        onErrorContainer = blend(from.onErrorContainer, to.onErrorContainer),
+        outline = blend(from.outline, to.outline),
+        outlineVariant = blend(from.outlineVariant, to.outlineVariant),
+        scrim = blend(from.scrim, to.scrim),
+        surfaceBright = blend(from.surfaceBright, to.surfaceBright),
+        surfaceDim = blend(from.surfaceDim, to.surfaceDim),
+        surfaceContainer = blend(from.surfaceContainer, to.surfaceContainer),
+        surfaceContainerHigh = blend(from.surfaceContainerHigh, to.surfaceContainerHigh),
+        surfaceContainerHighest = blend(from.surfaceContainerHighest, to.surfaceContainerHighest),
+        surfaceContainerLow = blend(from.surfaceContainerLow, to.surfaceContainerLow),
+        surfaceContainerLowest = blend(from.surfaceContainerLowest, to.surfaceContainerLowest),
+    )
+}
+
+internal fun lerpClawSeedColors(from: ClawSeedColors, to: ClawSeedColors, fraction: Float): ClawSeedColors {
+    if (fraction <= 0f) return from
+    if (fraction >= 1f) return to
+    fun blend(a: Color, b: Color): Color = androidx.compose.ui.graphics.lerp(a, b, fraction)
+    return ClawSeedColors(
+        primaryActionLabel = blend(from.primaryActionLabel, to.primaryActionLabel),
+        primaryActionBorder = blend(from.primaryActionBorder, to.primaryActionBorder),
+        userBubble = blend(from.userBubble, to.userBubble),
+        inputRestingBorder = blend(from.inputRestingBorder, to.inputRestingBorder),
+    )
+}
+
 private val LightPrimaryActionLabel = Color(0xFF24505F)
 private val LightPrimaryActionBorder = Color(0xFF2F5D6E)
 private val LightUserBubble = Color(0xFFC6CFDB)

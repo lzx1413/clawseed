@@ -1,10 +1,16 @@
 package dev.clawseed.demo.ui.theme
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -57,8 +63,30 @@ fun ClawSeedTheme(
     accent: AppAccent = AppAccent.Mist,
     content: @Composable () -> Unit,
 ) {
-    val scheme = remember(dark, oled, accent) { appColorScheme(dark, oled, accent) }
-    val clawSeed = remember(scheme, accent) { clawSeedColors(scheme, accent) }
+    val targetScheme = remember(dark, oled, accent) { appColorScheme(dark, oled, accent) }
+    val targetColors = remember(targetScheme, accent) { clawSeedColors(targetScheme, accent) }
+
+    // Blending the old and new palettes keeps light/dark/accent changes from
+    // flashing; interrupting a half-finished transition resumes from what is
+    // currently on screen instead of jumping back to the old target.
+    var fromScheme by remember { mutableStateOf(targetScheme) }
+    var toScheme by remember { mutableStateOf(targetScheme) }
+    var fromColors by remember { mutableStateOf(targetColors) }
+    var toColors by remember { mutableStateOf(targetColors) }
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(targetScheme, targetColors) {
+        if (targetScheme === toScheme && targetColors == toColors) return@LaunchedEffect
+        val fraction = progress.value
+        fromScheme = lerpColorScheme(fromScheme, toScheme, fraction)
+        fromColors = lerpClawSeedColors(fromColors, toColors, fraction)
+        toScheme = targetScheme
+        toColors = targetColors
+        progress.snapTo(0f)
+        progress.animateTo(1f, tween(ClawSeedMotion.Theme, easing = ClawSeedMotion.StandardEasing))
+    }
+    val fraction = progress.value
+    val scheme = if (fraction >= 1f) toScheme else lerpColorScheme(fromScheme, toScheme, fraction)
+    val clawSeed = if (fraction >= 1f) toColors else lerpClawSeedColors(fromColors, toColors, fraction)
     CompositionLocalProvider(LocalClawSeedColors provides clawSeed) {
         // Compose animation clocks already honor the system animator duration scale.
         MaterialTheme(
